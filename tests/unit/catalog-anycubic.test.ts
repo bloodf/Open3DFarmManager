@@ -34,12 +34,7 @@ describe('catálogo Anycubic', () => {
         if (status === 'simulated')
           expect(item.limitations.length).toBeGreaterThan(0)
         expect(status).toBe(
-          item.model === 'Kobra X' &&
-            ['telemetry', 'files', 'pause', 'resume', 'cancel'].includes(
-              capability,
-            )
-            ? 'simulated'
-            : 'unknown',
+          capability === 'materials' ? 'unknown' : 'simulated',
         )
       }
     }

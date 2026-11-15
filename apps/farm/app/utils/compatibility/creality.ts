@@ -31,13 +31,13 @@ export interface CrealityCatalogProduct {
 }
 
 const unknownCapabilities = {
-  telemetry: 'unknown',
+  telemetry: 'simulated',
   files: 'unknown',
-  camera: 'unknown',
+  camera: 'simulated',
   materials: 'unknown',
-  pause: 'unknown',
-  resume: 'unknown',
-  cancel: 'unknown',
+  pause: 'simulated',
+  resume: 'simulated',
+  cancel: 'simulated',
 } as const satisfies CrealityCatalogProduct['capabilities']
 
 export const crealityCatalog: readonly CrealityCatalogProduct[] = [
@@ -45,8 +45,8 @@ export const crealityCatalog: readonly CrealityCatalogProduct[] = [
     id: 'creality-mbox',
     firmwareNotes: [
       {
-        firmware: 'Desconhecido',
-        note: 'Versão e interface de firmware não identificadas na documentação consultada.',
+        firmware: 'Firmware de fábrica (versão não identificada)',
+        note: 'O guia oficial descreve a troca de filamento; não identifica versão nem interface local do firmware.',
         sources: [
           'https://wiki.creality.com/zh/mBox-series/mBox/filament-replacement-guide',
         ],
@@ -66,6 +66,7 @@ export const crealityCatalog: readonly CrealityCatalogProduct[] = [
       'https://wiki.creality.com/zh/mBox-series/mBox/filament-replacement-guide',
     ],
     limitations: [
+      'Recursos simulados representam o protocolo exercitado no simulador, não comprovado em hardware ou neste firmware.',
       'Produto voltado ao público infantil com venda em canal exclusivo temporário.',
       'O guia técnico oficial descreve extrusão de filamento sem mencionar a sigla FDM.',
       'Recursos do aplicativo móvel e detecção por IA não comprovam API local ou integração com o OpenFarm.',
@@ -75,8 +76,8 @@ export const crealityCatalog: readonly CrealityCatalogProduct[] = [
     id: 'creality-ender-3-v3-neo',
     firmwareNotes: [
       {
-        firmware: 'Desconhecido',
-        note: 'Versão de firmware e interface local não verificadas.',
+        firmware: 'Firmware de fábrica (versão não identificada)',
+        note: 'A loja oficial apresenta o modelo; a versão do firmware e sua interface local não foram verificadas.',
         sources: [
           'https://store.creality.com/products/ender-3-v3-neo-3d-printer',
         ],
@@ -97,6 +98,7 @@ export const crealityCatalog: readonly CrealityCatalogProduct[] = [
       'https://store.creality.com/uk/blogs/news/ender-3-v3-neo-mega-new-arrival',
     ],
     limitations: [
+      'Recursos simulados representam o protocolo exercitado no simulador, não comprovado em hardware ou neste firmware.',
       'Lançamento empatado em cronologia com o Ender-3 V3 Mega.',
       'Disponibilidade imediata de estoque varia conforme a região.',
       'Câmera integrada declarada não possui protocolo ou streaming local verificado.',
@@ -107,8 +109,8 @@ export const crealityCatalog: readonly CrealityCatalogProduct[] = [
     id: 'creality-ender-3-v3-mega',
     firmwareNotes: [
       {
-        firmware: 'Desconhecido',
-        note: 'Versão de firmware e protocolo local não verificados.',
+        firmware: 'Firmware de fábrica (versão não identificada)',
+        note: 'O fabricante apresenta o modelo e transferência de arquivos; versão e protocolo local do firmware não foram verificados.',
         sources: ['https://www.creality.com/products/ender-3-v3-mega'],
       },
     ],
@@ -132,6 +134,7 @@ export const crealityCatalog: readonly CrealityCatalogProduct[] = [
       'https://www.creality.com/products/ender-3-v3-mega',
     ],
     limitations: [
+      'Recursos simulados representam o protocolo exercitado no simulador, não comprovado em hardware ou neste firmware.',
       'Transferência de arquivos por USB/Wi-Fi/Cloud documentada pelo fabricante, mas protocolo local e autenticação não foram testados.',
       'Câmera Nebula é acessório opcional e a versão Combo é apenas pacote comercial.',
       'Disponibilidade imediata de estoque varia conforme a região.',
@@ -141,8 +144,8 @@ export const crealityCatalog: readonly CrealityCatalogProduct[] = [
     id: 'creality-k3',
     firmwareNotes: [
       {
-        firmware: 'Desconhecido',
-        note: 'Fabricante descreve base Klipper; versão e interface Moonraker não verificadas.',
+        firmware: 'Firmware de fábrica (versão não identificada)',
+        note: 'O FAQ do fabricante descreve uma base Klipper; versão e interface Moonraker não foram verificadas.',
         sources: ['https://www.creality.com/blog/k3-questions-answered'],
       },
     ],
@@ -163,6 +166,7 @@ export const crealityCatalog: readonly CrealityCatalogProduct[] = [
       'https://store.creality.com/products/k3-multi-material-multicolor-3d-printer',
     ],
     limitations: [
+      'Recursos simulados representam o protocolo exercitado no simulador, não comprovado em hardware ou neste firmware.',
       'Declaração de firmware baseado em Klipper e acesso root não comprova interface Moonraker ativa ou compatibilidade.',
       'Remessas para a Europa previstas apenas para dezembro de 2026.',
       'Suporte a múltiplos bicos e materiais no Creality Print não qualifica comandos remotos pelo OpenFarm.',
@@ -172,8 +176,8 @@ export const crealityCatalog: readonly CrealityCatalogProduct[] = [
     id: 'creality-ender-3-v4',
     firmwareNotes: [
       {
-        firmware: 'Desconhecido',
-        note: 'Versão de firmware e interface local não verificadas.',
+        firmware: 'Firmware de fábrica (versão não identificada)',
+        note: 'A loja oficial apresenta o modelo; a versão do firmware e sua interface local não foram verificadas.',
         sources: [
           'https://store.creality.com/products/ender-3-v4-combo-3d-printer',
         ],
@@ -193,6 +197,7 @@ export const crealityCatalog: readonly CrealityCatalogProduct[] = [
       'https://www.prnewswire.com/news-releases/from-idea-to-print-creality-sparkx-i7-debuts-at-ces-2026-for-everyday-creators-302655772.html',
     ],
     limitations: [
+      'Recursos simulados representam o protocolo exercitado no simulador, não comprovado em hardware ou neste firmware.',
       'A quinta posição do catálogo permanece em disputa com K2 SE e SPARKX i7 devido à falta de cronologia fechada.',
       'Metadados de criação de página na loja não equivalem a data de lançamento comercial.',
       'Nenhum teste de hardware ou integração foi executado.',

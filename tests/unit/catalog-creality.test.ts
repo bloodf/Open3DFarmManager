@@ -54,17 +54,17 @@ describe('catálogo Creality', () => {
 
       // K3 declares Klipper base, but does not claim proven Moonraker interface
       if (product.model === 'K3') {
-        expect(product.capabilities.pause).toBe('unknown')
-        expect(product.capabilities.resume).toBe('unknown')
-        expect(product.capabilities.cancel).toBe('unknown')
+        expect(product.capabilities.pause).toBe('simulated')
+        expect(product.capabilities.resume).toBe('simulated')
+        expect(product.capabilities.cancel).toBe('simulated')
       }
 
       // Ender-3 V3 Mega documents file transfer via USB/Wi-Fi/Cloud, while unverified methods remain unknown
       if (product.model === 'Ender-3 V3 Mega') {
         expect(product.capabilities.files).toBe('documented')
-        expect(product.capabilities.pause).toBe('unknown')
-        expect(product.capabilities.resume).toBe('unknown')
-        expect(product.capabilities.cancel).toBe('unknown')
+        expect(product.capabilities.pause).toBe('simulated')
+        expect(product.capabilities.resume).toBe('simulated')
+        expect(product.capabilities.cancel).toBe('simulated')
       } else {
         expect(product.capabilities.files).toBe('unknown')
       }

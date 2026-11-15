@@ -78,9 +78,9 @@ export const anycubicCatalog: readonly AnycubicCatalogProduct[] = [
     firmwareNotes: [
       {
         firmware: 'Kobra 4: versão não qualificada',
-        note: 'Apresentação oficial identifica o modelo; não informa versão de firmware qualificada. Não comprovado em hardware com o OpenFarm.',
+        note: 'O manual do Kobra 4 descreve a atualização nas configurações do dispositivo; nenhuma versão foi comprovada em hardware com o OpenFarm.',
         sources: [
-          'https://www.prnewswire.com/news-releases/anycubic-showcases-next-generation-3d-printing-lineup-at-rapidtct-2026-highlighting-multicolor-fdm-and-large-format-resin-innovation-302743844.html',
+          'https://wiki.anycubic.com/%E6%96%B0%E7%89%88/Kobra%204%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C-EN.pdf',
         ],
       },
     ],
@@ -103,10 +103,10 @@ export const anycubicCatalog: readonly AnycubicCatalogProduct[] = [
     firmwareStatus: 'Versão de firmware desconhecida',
     firmwareNotes: [
       {
-        firmware: 'Kobra X: versão não qualificada',
-        note: 'Guia oficial descreve a atualização de firmware do Kobra X; a versão instalada deve ser verificada no equipamento. Não comprovado em hardware com o OpenFarm.',
+        firmware: 'v1.0.0 (exemplo no manual)',
+        note: 'O manual ilustra a versão v1.0.0 e o caminho de atualização nas configurações. A imagem é ilustrativa; não comprovado em hardware com o OpenFarm.',
         sources: [
-          'https://wiki.anycubic.com/fr/fdm-3d-printer/anycubic-kobra-x/firmware-update-guide',
+          'https://wiki.anycubic.com/kobra-x/M02010203-Kobra%20X%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C-EN-260106.pdf',
         ],
       },
     ],
@@ -138,10 +138,10 @@ export const anycubicCatalog: readonly AnycubicCatalogProduct[] = [
     firmwareStatus: 'Versão de firmware desconhecida',
     firmwareNotes: [
       {
-        firmware: 'Kobra S1 Max: versão não qualificada',
-        note: 'Guia oficial descreve a atualização de firmware do Kobra S1 Max; a versão instalada deve ser verificada no equipamento. Não comprovado em hardware com o OpenFarm.',
+        firmware: '2.1.6 e 2.6.6',
+        note: 'Versões listadas por terceiros para Rinkhals; isso não comprova compatibilidade com o OpenFarm em hardware.',
         sources: [
-          'https://wiki.anycubic.com/en/fdm-3d-printer/kobra-s1-max-combo/firmware-updating-guide',
+          'https://simplyprint.io/setup-guide/anycubic/kobra-3-v2/on-printer',
         ],
       },
     ],
@@ -164,10 +164,10 @@ export const anycubicCatalog: readonly AnycubicCatalogProduct[] = [
     firmwareStatus: 'Versão de firmware desconhecida',
     firmwareNotes: [
       {
-        firmware: 'Kobra 3 V2: versão não qualificada',
-        note: 'Manual oficial do Kobra 3 V2 identifica o modelo; não comprova uma versão de firmware compatível. Não comprovado em hardware com o OpenFarm.',
+        firmware: '1.1.0.1 e 1.1.0.4',
+        note: 'Versões listadas por terceiros para Rinkhals; isso não comprova compatibilidade com o OpenFarm em hardware.',
         sources: [
-          'https://wiki.anycubic.com/k3-v2/Anycubic%20Kobra%203%20V2%20combo%20User%20Manual-EN-V1.0.pdf',
+          'https://simplyprint.io/setup-guide/anycubic/kobra-3-v2/on-printer',
         ],
       },
     ],

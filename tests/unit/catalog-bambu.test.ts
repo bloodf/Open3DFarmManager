@@ -28,7 +28,7 @@ describe('Bambu catalog', () => {
         camera: ['H2C', 'P2S', 'H2S'].includes(product.model)
           ? 'simulated'
           : 'unknown',
-        materials: 'unknown',
+        materials: 'simulated',
         pause: 'simulated',
         resume: 'simulated',
         cancel: 'simulated',

@@ -9,10 +9,16 @@ defineEmits<{ select: [printer: Printer] }>()
   <ul v-if="printers.length">
     <li v-for="(printer, index) in printers" :key="index">
       {{
-        printer.name ||
-        printer.model ||
-        (printer.vendor === 'bambu' ? 'Bambu Lab' : 'Moonraker')
+        {
+          bambu: 'Bambu Lab',
+          moonraker: 'Moonraker',
+          creality: 'Creality',
+          anycubic: 'Anycubic',
+        }[printer.vendor]
       }}
+      <span v-if="printer.name || printer.model">
+        · {{ printer.name || printer.model }}</span
+      >
       · {{ printer.host }}
       <button type="button" @click="$emit('select', printer)">
         Selecionar {{ printer.name || printer.host }}

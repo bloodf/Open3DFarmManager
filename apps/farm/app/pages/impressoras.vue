@@ -203,18 +203,6 @@ async function searchPrinters(host?: string) {
 function selectDiscovery(
   printer: Extract<DiscoveryResult, { ok: true }>['printers'][number],
 ) {
-  if (printer.vendor === 'creality' || printer.vendor === 'anycubic') {
-    closeKobraSession()
-    onboardingFamily.value =
-      printer.vendor === 'creality' ? 'creality-native' : 'anycubic-lan'
-    if (printer.vendor === 'creality') crealityHost.value = printer.host
-    else {
-      anycubicHost.value = printer.host
-      anycubicUsername.value = ''
-      anycubicPassword.value = ''
-    }
-    return
-  }
   const prefill = discoveryPrefill(printer)
   closeKobraSession()
   onboardingFamily.value = prefill.family
@@ -223,6 +211,15 @@ function selectDiscovery(
     bambuIp.value = prefill.ip
     bambuSerial.value = prefill.serial
     bambuAccessCode.value = ''
+  } else if (prefill.family === 'creality-native') {
+    crealityHost.value = prefill.host
+  } else if (prefill.family === 'anycubic-lan') {
+    anycubicHost.value = prefill.host
+    anycubicPort.value = prefill.port
+    anycubicModelId.value = prefill.modelId
+    anycubicDeviceId.value = prefill.deviceId
+    anycubicUsername.value = ''
+    anycubicPassword.value = ''
   } else {
     moonrakerOrigin.value = prefill.origin
     moonrakerApiKey.value = ''

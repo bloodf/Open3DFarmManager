@@ -75,7 +75,7 @@ describe('catálogo Klipper/Moonraker', () => {
       expect(c.resume).toBe('simulated')
       expect(c.cancel).toBe('simulated')
       expect(c.camera).toBe('simulated')
-      expect(c.files).toBe('unknown')
+      expect(c.files).toBe('simulated')
       expect(c.materials).toBe('unknown')
       for (const status of Object.values(c)) {
         expect(capabilityStatusLabels[status]).toBeTruthy()

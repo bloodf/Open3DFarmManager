@@ -5,7 +5,7 @@ export type KlipperCatalogProduct = AnycubicCatalogProduct
 
 const simulatedControl = {
   telemetry: 'simulated',
-  files: 'unknown',
+  files: 'simulated',
   camera: 'simulated',
   materials: 'unknown',
   pause: 'simulated',
@@ -14,7 +14,7 @@ const simulatedControl = {
 } as const satisfies KlipperCatalogProduct['capabilities']
 
 const commonLimitations = [
-  'Telemetria, câmera, pausar, retomar e cancelar foram exercitados apenas contra simuladores Klipper/Moonraker em loopback, nunca em hardware.',
+  'Telemetria, envio e listagem de arquivos, câmera, pausar, retomar e cancelar foram exercitados apenas contra simuladores Klipper/Moonraker em loopback, nunca em hardware.',
   'Macros anunciadas e comandos de carregar e descarregar filamento foram exercitados em simulador Moonraker; dependem das macros configuradas e não são comprovados em hardware.',
   'O rótulo Simulado não habilita comandos nem concede autoridade de controle; qualquer comando exige autorização própria do OpenFarm.',
 ] as const
@@ -48,7 +48,7 @@ export const klipperCatalog: readonly KlipperCatalogProduct[] = [
     limitations: [
       ...commonLimitations,
       'Câmera depende das entradas de webcam configuradas no Moonraker; a leitura da lista de webcams é a única integração coberta.',
-      'Arquivos e materiais permanecem desconhecidos: não há integração comprovada de envio de arquivos nem de materiais pelo produto.',
+      'Materiais permanecem desconhecidos; envio e listagem de arquivos foram exercitados em simulador Moonraker.',
       'Configurações personalizadas, macros e plugins do usuário podem alterar o comportamento esperado.',
     ],
   },

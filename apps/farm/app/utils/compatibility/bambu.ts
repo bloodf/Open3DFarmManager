@@ -34,7 +34,7 @@ const capabilities = {
   telemetry: 'simulated',
   files: 'simulated',
   camera: 'unknown',
-  materials: 'unknown',
+  materials: 'simulated',
   pause: 'simulated',
   resume: 'simulated',
   cancel: 'simulated',
@@ -59,7 +59,7 @@ const common = {
   limitations: [
     'A data indica a publicação do anúncio, não a disponibilidade em cada região.',
     'Recursos comerciais não comprovam acesso por terceiros ou compatibilidade com o OpenFarm.',
-    'Telemetria, envio de arquivos e comandos foram simulados; não comprovado em hardware. Comandos exigem ativação LAN.',
+    'Telemetria, materiais AMS, envio de arquivos e comandos foram simulados; não comprovado em hardware. Comandos exigem ativação LAN.',
   ],
 } satisfies Omit<
   BambuCatalogProduct,

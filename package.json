@@ -69,6 +69,6 @@
     "@open3dfarmmanager/farm-protocol": "*",
     "@open3dfarmmanager/shared": "*",
     "@open3dfarmmanager/sim-tools": "*",
-    "postgres": "4.1.1"
+    "postgres": "4.2.0"
   }
 }

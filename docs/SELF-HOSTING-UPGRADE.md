@@ -1,87 +1,142 @@
-# Self-hosted upgrades
+# Self-hosted upgrade procedure
 
-Use a complete deployment Compose file containing `postgres`, `connector`, and the application. The repository database-only Compose file is insufficient. Every data mount must use an explicitly named volume. Keep the same Compose project, environment file, and volume names across releases. Keep credentials outside this repository.
+This is the single ordered procedure for upgrading a self-hosted Open3DFarmManager deployment. Follow the steps in order. Steps 1 and 2 are isolated and do not touch the live installation; steps 3 to 6 do.
 
-The application image must interpolate `${O3DFM_VERSION}` and its environment must forward `${NUXT_DATABASE_MIGRATIONS}`. The command sets the latter to `apply`. Use immutable release tags. Configure `/readyz` to validate database readiness.
+## Before you start
+
+- Use a complete deployment Compose file that defines the `postgres`, `connector`, and application services. The database-only Compose file in this repository is not enough.
+- Every data mount must be an explicitly named volume. Keep the same Compose project name, environment file, and volume names across releases.
+- Keep credentials and deployment files outside this repository (for example under `/private`).
+- The application image must interpolate `${O3DFM_VERSION}` and forward `${NUXT_DATABASE_MIGRATIONS}` into its environment. Use immutable release tags.
+- Configure `/readyz` to validate database readiness. Readiness must return `checks.database=ok`.
+- Pause application writers before step 4. Do not run concurrent upgrades, and do not edit deployment configuration during an upgrade.
+
+Tools used in this procedure: Node.js and pnpm at the project's pinned versions, Docker with Compose and Buildx, and `pg_dump` / `pg_restore` available to the operator.
+
+## Entry points
+
+| Script                                  | Use it?                                                                     | Purpose                                                                                                          |
+| --------------------------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `scripts/self-host-upgrade.ts`          | **Yes, for production upgrades.**                                           | Operator CLI. Validates the deployment, takes a backup, pulls, starts and waits for readiness.                   |
+| `scripts/self-host/upgrade.ts`          | No. It is a library module.                                                 | Exports the `upgrade()` function that the CLI calls. It has no command-line entry point; do not run it directly. |
+| `scripts/self-host/rehearse-upgrade.ts` | Yes, step 2.                                                                | Isolated rehearsal against a disposable PostgreSQL 17 database. Never touches the live deployment.               |
+| `scripts/connector-config-migrate.ts`   | Yes, step 3, only if the Connector runtime config needs a schema migration. | Migrates one Connector runtime config file to the current schema in place.                                       |
+| `scripts/connector-config-backup.ts`    | Used by the real rehearsal; optional for operators.                         | Validates and copies Connector configuration files for backup and restore.                                       |
+
+## 1. Dry-run the upgrade plan
+
+Create the backup directory first. Choose a new backup filename; existing files are never overwritten. Reserve at least 1 GiB, plus enough space for the database dump and the image layers.
 
 ```sh
 node scripts/self-host-upgrade.ts --version v2 --compose /private/deploy.yml --backup /private/backups/pre-v2.dump --dry-run
-node scripts/self-host-upgrade.ts --version v2 --compose /private/deploy.yml --backup /private/backups/pre-v2.dump
 ```
 
-Create the backup directory first. Use a new backup filename; existing files are never overwritten. Reserve at least 1 GiB and enough additional space for your database dump and image layers. Pause application writers before upgrading. Do not run concurrent upgrades or edit deployment configuration during an upgrade. Dry run prints the plan without contacting Docker.
+The dry run validates the version, the paths, and that the readiness URL uses loopback. It prints the plan (preflight, backup, pull, start with migrations, readiness wait) and does not contact Docker.
 
-The command validates the rendered deployment, checks backup disk space, dumps PostgreSQL, rechecks volume names, pulls images, starts services, and waits for readiness. It never removes volumes. Connector data stays in its existing volume. Command stderr and rendered environment are not printed.
+## 2. Rehearse the upgrade in isolation
 
-On failure, execution stops. Keep the backup and all volumes. Stop application writers, select the previous release, and restore the dump with `pg_restore` into the dedicated database using your database administrator procedure. Start the previous release and verify `/readyz` before reopening access. A failed dump may leave a partial file: never use it as a confirmed backup. Restoring data can discard writes made after the backup; coordinate downtime and retain forensic copies first.
-
-## Ensaio isolado antes do upgrade
-
-Configure a imagem imutável da versão de destino e execute com um backup PostgreSQL em formato customizado (`pg_dump -Fc`):
+Take a PostgreSQL custom-format backup of the current database (`pg_dump -Fc`), then rehearse against the immutable image of the target version:
 
 ```sh
 export O3DFM_REHEARSAL_IMAGE=registry.example.org/open3dfarmmanager:v2
 node scripts/self-host/rehearse-upgrade.ts --backup /private/backups/pre-v2.dump --to v2
-# A opção --image registry.example.org/open3dfarmmanager:v2 substitui a variável.
+# --image registry.example.org/open3dfarmmanager:v2 overrides the environment variable.
 ```
 
-A imagem deve seguir o contrato de `apps/farm/Dockerfile`: iniciar a aplicação, conter suas próprias migrações e aceitar `NUXT_DATABASE_ENABLED`, `NUXT_DATABASE_DATABASE_URL` e `NUXT_DATABASE_MIGRATIONS=apply`. A prontidão deve retornar `checks.database=ok` em `/readyz`. O ensaio não usa o código de migração do checkout para simular outra versão.
+Requirements and behaviour:
 
-O comando gera um Compose privado com projeto `o3dfm-rehearse-<UUID>`, PostgreSQL 17 e rede interna sem portas publicadas. Não lê o Compose de produção, não monta o backup nem volumes existentes e não inicia o Connector. O backup é lido em memória e enviado à entrada de `pg_restore --exit-on-error --no-owner --no-acl`. Reserve RAM suficiente para o arquivo e espaço para os dados restaurados e as imagens. Use apenas backups confiáveis: a restauração executa SQL no banco descartável. O Docker deve estar disponível e conseguir obter as duas imagens.
+- The image tag must equal `--to`. The backup must be a `pg_dump -Fc` file (it must start with `PGDMP`). Use only trusted backups: the restore executes SQL in the disposable database.
+- The image must follow the contract in `apps/farm/Dockerfile`: it starts the application, contains its own migrations, and accepts `NUXT_DATABASE_ENABLED`, `NUXT_DATABASE_DATABASE_URL`, and `NUXT_DATABASE_MIGRATIONS=apply`. The rehearsal does not use the checkout's migration code to simulate another version.
+- The command creates a private Compose project `o3dfm-rehearse-<UUID>` with PostgreSQL 17 on an internal network with no published ports. It does not read the production Compose file, mount the backup, or mount existing volumes, and it does not start the Connector.
+- The backup is read into memory and piped to `pg_restore --exit-on-error --no-owner --no-acl`. Reserve enough RAM for the file and enough disk for the restored data and images.
+- Docker must be running and able to obtain both images. Images already fetched stay in Docker for reuse.
+- After the restore, the rehearsal counts rows in every non-system table and computes a SHA-256 over the `farm.configuration_*` records, ordered by JSON content. It then starts the new image with migrations enabled, waits for readiness, stops the application, and reads the same data again. `public.open3dfarm_migrations` is excluded because the upgrade changes its history.
+- The JSON report contains counts, mismatches, and checksums. It contains no configuration records.
+- Tables that are new and empty do not change the configuration checksum. A lost table, a changed count for an existing table, or a changed configuration checksum makes the command exit with code 1. Review intentional changes yourself; the rehearsal never approves them.
+- The command always removes its own volume and network, including after a failed restore or migration. If cleanup fails, it exits with code 1 and reports the project name and the retained manifest. Recover only with that exact project and manifest:
 
-Após restaurar, o ensaio conta as linhas das tabelas não sistêmicas e calcula SHA-256 dos registros de `farm.configuration_*`, ordenados por conteúdo JSON. Inicia a nova imagem com migrações habilitadas, aguarda a prontidão e para a aplicação antes de repetir a leitura. O relatório JSON contém contagens, divergências e checksums, sem registros de configuração. A tabela `public.open3dfarm_migrations` fica fora da comparação porque o upgrade altera seu histórico. Tabelas novas aparecem no relatório; tabelas de configuração novas e vazias não alteram o checksum. Perda de tabela, alteração de contagem existente ou mudança na configuração faz o comando sair com código 1. Mudanças intencionais exigem análise do operador; o ensaio não as aprova automaticamente.
+  ```sh
+  docker compose --project-name <reported-project> -f <reported-manifest> down --volumes --remove-orphans
+  ```
 
-O comando remove o volume e a rede do próprio projeto mesmo quando a restauração ou a migração falha. Se a limpeza falhar, retorna código 1 e informa o projeto e o manifesto temporário retido. Use exclusivamente esse manifesto e esse projeto para recuperar a limpeza, com `docker compose --project-name <projeto-informado> -f <manifesto-informado> down --volumes --remove-orphans`. Não use o Compose de produção nesse comando. Imagens obtidas permanecem no Docker para reutilização.
+  Never use the production Compose file for this recovery.
 
-Este ensaio verifica dados e configuração persistidos no banco. Não valida permissões de produção, arquivos privados do Connector, hardware ou funcionamento dos comandos de impressão. O dump de uma única base não inclui papéis globais de PostgreSQL; referências a papéis ausentes fazem a restauração ou migração falhar, em vez de produzir um resultado positivo incompleto. Preserve a configuração externa do Connector e o backup original para o upgrade real.
+What the rehearsal does not prove: production permissions, private Connector files, hardware, or printer commands. A single-database dump does not include PostgreSQL global roles; a missing role makes the restore or migration fail, which is the intended outcome.
 
-## Ensaio real com duas revisões Docker (opt-in)
+## 3. Migrate the Connector runtime config (only if required)
+
+Run this step only when the target release requires a newer Connector runtime config schema. Test it on a copy first, because the script rewrites its file in place:
 
 ```sh
-pnpm run test:upgrade-rehearsal # informa skip; não acessa Docker
+cp /private/connector/runtime.json /private/connector/runtime.copy.json
+node scripts/connector-config-migrate.ts /private/connector/runtime.copy.json
+```
+
+Behaviour:
+
+- The script takes exactly one argument: the runtime config path. It reads a private JSON file (limited to 64 KiB) and migrates it to the current schema.
+- If the file is not already at the current schema version, the migrated content is written to a temporary file with mode `0600`, the original is copied to `<path>.bak` (or `<path>.<UUID>.bak` if that name exists), and the temporary file is renamed over the original. Existing backups are never overwritten.
+- On success it prints nothing and exits with code 0. On failure it prints a short error message and exits with code 1.
+
+If the migration is needed, run it on the live file during the paused-writer window, with the Connector stopped, and keep the `.bak` file. If the upgrade later fails, restore the original Connector config from `.bak` together with the database restore in the rollback section.
+
+## 4. Run the upgrade
+
+Confirm writers are paused, then run the upgrade:
+
+```sh
+node scripts/self-host-upgrade.ts --version v2 --compose /private/deploy.yml --backup /private/backups/pre-v2.dump
+```
+
+The command, in order:
+
+1. Renders the Compose configuration and checks that the application service uses an image tagged with `--version` and has `NUXT_DATABASE_MIGRATIONS=apply`. It sets `O3DFM_VERSION` and `NUXT_DATABASE_MIGRATIONS=apply` for every Compose call.
+2. Records the named volumes used by the `postgres` and `connector` services. The Connector's data directory must be a named volume mounted at the path given by its `--data-dir` argument.
+3. Checks that at least 1 GiB is free on the backup directory's filesystem.
+4. Dumps PostgreSQL with `pg_dump -Fc` from inside the `postgres` service into the backup file. The file is created exclusively with mode `0600`.
+5. Renders the configuration again and refuses to continue if the volume names changed.
+6. Pulls images, starts services with `up -d`, and polls `/readyz` for up to about one minute.
+
+Behaviour to know:
+
+- The command never removes volumes, and it refuses any `down` or `-v` Compose invocation.
+- The Connector data stays in its existing volume.
+- Command stderr and the rendered environment are not printed.
+- On success it prints `Upgrade ready; backup retained`. Keep the backup.
+
+## 5. Verify the result
+
+- Confirm `/readyz` returns `checks.database=ok` through the access path your operators use.
+- Compare row counts and Connector configuration with the rehearsal report, using the same checks as step 2 where possible.
+- Reopen application access only after readiness passes.
+
+## 6. Roll back on failure
+
+On failure, execution stops. Do not delete the backup or any volume.
+
+1. Stop application writers.
+2. Select the previous release in the Compose file (its immutable tag). Do not edit other deployment configuration.
+3. If you migrated the Connector config in step 3, restore the original file from its `.bak` copy.
+4. Restore the dump with `pg_restore` into the dedicated database, following your database administrator procedure.
+5. Start the previous release and verify `/readyz` before reopening access.
+
+A failed dump may leave a partial file. Never treat it as a confirmed backup. Restoring discards writes made after the backup, so coordinate downtime and keep forensic copies of the current volumes and logs before you restore.
+
+## Last recorded real rehearsal (15 Nov 2026)
+
+The real rehearsal is opt-in and does not run in `check:all`:
+
+```sh
+pnpm run test:upgrade-rehearsal                       # reports skip; does not access Docker
 OPENFARM_DOCKER_REHEARSAL=1 pnpm run test:upgrade-rehearsal
 ```
 
-Use Node e pnpm nas versões do projeto, Docker com Compose e Buildx e pelo menos
-10 GiB livres. O teste constrói `origin/main~1` e `HEAD` a partir de arquivos Git,
-registra os SHAs completos e usa tags exclusivas. Não usa serviços de produção.
-`check:all` não inclui este ensaio. A referência anterior deve ser ancestral do
-checkout; o relatório registra a revisão efetivamente utilizada.
+Requirements: the project's Node and pnpm versions, Docker with Compose and Buildx, and at least 10 GiB free. The test builds `origin/main~1` and `HEAD` from Git revisions, records the full SHAs, and uses unique tags. The previous reference must be an ancestor of the checkout. It does not use production services.
 
-O teste cria uma conta, uma farm e a associação de proprietário pela API normal
-`/api/auth/bootstrap` da versão anterior. Para os escritores, chama o caminho de
-backup e upgrade de `scripts/self-host/upgrade.ts` e verifica prontidão e contagens
-antes/depois. As imagens são locais: a etapa de pull valida sua existência em vez
-de consultar um registro. O dump customizado também é restaurado em outra base
-descartável e seu snapshot é comparado com o original.
+The test creates an account, a farm, and the owner membership through the normal `/api/auth/bootstrap` endpoint of the previous release. For the writers, it calls the backup and upgrade path in `scripts/self-host/upgrade.ts` and checks readiness and counts before and after. The images are local: the pull step checks that they exist and does not query a registry. The custom-format dump is also restored into another disposable database, and its snapshot is compared with the original.
 
-Um volume separado guarda um arquivo privado de coleta v1 do Connector, sem
-credenciais reais. O utilitário `scripts/connector-config-backup.ts` valida e copia
-esse arquivo para backup e restauração; o teste compara bytes e SHA-256 após
-recriar os serviços com a imagem atual. O serviço que mantém esse volume é passivo:
-o ensaio comprova persistência da configuração, sem iniciar coleta nem conexões a
-impressoras. Não comprova hardware nem upgrade de firmware.
+A separate volume holds a private v1 Connector collection file without real credentials. `scripts/connector-config-backup.ts` validates and copies that file for backup and restore; the test compares bytes and SHA-256 after recreating services with the current image. That service is passive: the test proves configuration persistence only, without starting collection or connecting to printers. It does not prove hardware or firmware upgrades.
 
-Cada execução usa projeto, rede interna, volumes, tags e builder BuildKit próprios.
-O bloco de limpeza remove os serviços, os volumes, a rede, as tags e o builder,
-inclusive em falhas. Não executa prune global. Os logs e os relatórios
-`baseline.json`, `report.json` e `cleanup.json` ficam em um diretório privado fora
-do checkout, informado na saída. `OPENFARM_REHEARSAL_EVIDENCE` permite escolher esse
-diretório. Se a limpeza falhar, o manifesto é retido e o teste falha.
+Each run uses its own project, internal network, volumes, tags, and BuildKit builder. Cleanup removes the services, volumes, network, tags, and builder, even on failure. It never runs a global prune. Logs and the `baseline.json`, `report.json`, and `cleanup.json` reports are written to a private directory outside the checkout; the path is printed. Set `OPENFARM_REHEARSAL_EVIDENCE` to choose that directory. If cleanup fails, the manifest is retained and the test fails.
 
-### Evidência executada em 15/11/2026
-
-No Docker OrbStack deste ambiente, o ensaio construiu a revisão anterior
-`bdeba78d49fc46b724f2922c5969712edd3a188b` (`origin/main~1`) e a revisão atual
-`8ed8e3d8004d5fd6e1ba94c903bbe5daa014472a`. Ambas usaram o Dockerfile do produto
-e PostgreSQL 17. As 27 tabelas existentes conservaram suas contagens: uma conta,
-uma credencial, uma farm, uma associação de proprietário, uma sessão, dois
-registros de limite de autenticação e um watermark; as demais ficaram vazias.
-O dump foi restaurado com sucesso em uma segunda base descartável.
-
-A configuração de coleta v1 conservou o SHA-256
-`29fd631b5dd188ab0ae48d8109cb75b44ef4cce3edb202b42ece82b080fa3c06`.
-A restauração pelo utilitário do Connector produziu bytes idênticos aos do volume.
-O teste registra os SHAs e contagens novamente em cada execução; este resultado
-se aplica às revisões acima e aos dados descritos, sem afirmar cobertura de todas
-as versões antigas ou de configurações reais de produção.
+Recorded run on this environment (OrbStack Docker): previous revision `bdeba78d49fc46b724f2922c5969712edd3a188b` (`origin/main~1`) and current revision `8ed8e3d8004d5fd6e1ba94c903bbe5daa014472a`, both built with the product Dockerfile on PostgreSQL 17. All 27 existing tables kept their counts (one account, one credential, one farm, one owner membership, one session, two authentication rate-limit records, one watermark; the rest were empty). The dump restored successfully into a second disposable database. Connector collection v1 configuration kept SHA-256 `29fd631b5dd188ab0ae48d8109cb75b44ef4cce3edb202b42ece82b080fa3c06`, and the restore produced identical bytes. This result applies only to these revisions and this data; it does not cover every older version or real production configuration.

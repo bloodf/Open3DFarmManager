@@ -31,13 +31,13 @@ export interface AnycubicCatalogProduct {
 }
 
 const unknownCapabilities = {
-  telemetry: 'unknown',
-  files: 'unknown',
-  camera: 'unknown',
+  telemetry: 'simulated',
+  files: 'simulated',
+  camera: 'simulated',
   materials: 'unknown',
-  pause: 'unknown',
-  resume: 'unknown',
-  cancel: 'unknown',
+  pause: 'simulated',
+  resume: 'simulated',
+  cancel: 'simulated',
 } as const
 
 export const anycubicCatalog: readonly AnycubicCatalogProduct[] = [
@@ -50,19 +50,20 @@ export const anycubicCatalog: readonly AnycubicCatalogProduct[] = [
     firmwareStatus: 'Versão de firmware desconhecida',
     firmwareNotes: [
       {
-        firmware: 'Versão desconhecida',
-        note: 'Nenhuma versão foi qualificada em hardware; a fonte não comprova compatibilidade com o OpenFarm.',
+        firmware: 'Kobra 3 Max V2: versão não qualificada',
+        note: 'Página oficial do produto identifica o modelo; não informa versão de firmware qualificada. Não comprovado em hardware com o OpenFarm.',
         sources: [
           'https://us.anycubic3d.com/products/kobra-3-max-v2-combo-3d-printer',
         ],
       },
     ],
-    connection: 'Conexão e API desconhecidas',
+    connection: 'Ponte local KobraLink testada somente em simulação',
     capabilities: unknownCapabilities,
     sources: [
       'https://us.anycubic3d.com/products/kobra-3-max-v2-combo-3d-printer',
     ],
     limitations: [
+      'Capacidades simuladas na ponte KobraLink; não comprovadas em hardware.',
       'Modelo candidato; disponibilidade e integração não foram verificadas.',
       'Câmera e acessórios não comprovam integração.',
     ],
@@ -76,19 +77,20 @@ export const anycubicCatalog: readonly AnycubicCatalogProduct[] = [
     firmwareStatus: 'Versão de firmware desconhecida',
     firmwareNotes: [
       {
-        firmware: 'Versão desconhecida',
-        note: 'Nenhuma versão foi qualificada em hardware; a fonte não comprova compatibilidade com o OpenFarm.',
+        firmware: 'Kobra 4: versão não qualificada',
+        note: 'O manual do Kobra 4 descreve a atualização nas configurações do dispositivo; nenhuma versão foi comprovada em hardware com o OpenFarm.',
         sources: [
-          'https://www.prnewswire.com/news-releases/anycubic-showcases-next-generation-3d-printing-lineup-at-rapidtct-2026-highlighting-multicolor-fdm-and-large-format-resin-innovation-302743844.html',
+          'https://wiki.anycubic.com/%E6%96%B0%E7%89%88/Kobra%204%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C-EN.pdf',
         ],
       },
     ],
-    connection: 'Conexão e API desconhecidas',
+    connection: 'Ponte local KobraLink testada somente em simulação',
     capabilities: unknownCapabilities,
     sources: [
       'https://www.prnewswire.com/news-releases/anycubic-showcases-next-generation-3d-printing-lineup-at-rapidtct-2026-highlighting-multicolor-fdm-and-large-format-resin-innovation-302743844.html',
     ],
     limitations: [
+      'Capacidades simuladas na ponte KobraLink; não comprovadas em hardware.',
       'Apresentação em feira não comprova disponibilidade nem integração.',
     ],
   },
@@ -101,10 +103,10 @@ export const anycubicCatalog: readonly AnycubicCatalogProduct[] = [
     firmwareStatus: 'Versão de firmware desconhecida',
     firmwareNotes: [
       {
-        firmware: 'Versão desconhecida',
-        note: 'Nenhuma versão foi qualificada em hardware; a fonte não comprova compatibilidade com o OpenFarm.',
+        firmware: 'v1.0.0 (exemplo no manual)',
+        note: 'O manual ilustra a versão v1.0.0 e o caminho de atualização nas configurações. A imagem é ilustrativa; não comprovado em hardware com o OpenFarm.',
         sources: [
-          'https://wiki.anycubic.com/fr/fdm-3d-printer/anycubic-kobra-x/firmware-update-guide',
+          'https://wiki.anycubic.com/kobra-x/M02010203-Kobra%20X%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C-EN-260106.pdf',
         ],
       },
     ],
@@ -121,9 +123,10 @@ export const anycubicCatalog: readonly AnycubicCatalogProduct[] = [
       'https://www.prnewswire.com/apac/news-releases/anycubic-introduces-three-breakthrough-products-at-formnext-2025-marking-a-new-step-in-desktop-manufacturing-302620524.html',
     ],
     limitations: [
+      'Capacidades simuladas na ponte KobraLink; não comprovadas em hardware.',
       'A simulação não comprova suporte ao equipamento físico ou ao firmware.',
       'Arquivos e comandos estendidos, incluindo temperatura, ventilador, luz e velocidade, simulados pela ponte KobraLink; não comprovado em hardware.',
-      'Câmera não foi qualificada.',
+      'Câmera simulada; não comprovada em hardware.',
     ],
   },
   {
@@ -135,19 +138,22 @@ export const anycubicCatalog: readonly AnycubicCatalogProduct[] = [
     firmwareStatus: 'Versão de firmware desconhecida',
     firmwareNotes: [
       {
-        firmware: 'Versão desconhecida',
-        note: 'Nenhuma versão foi qualificada em hardware; a fonte não comprova compatibilidade com o OpenFarm.',
+        firmware: '2.1.6 e 2.6.6',
+        note: 'Versões listadas por terceiros para Rinkhals; isso não comprova compatibilidade com o OpenFarm em hardware.',
         sources: [
-          'https://wiki.anycubic.com/en/fdm-3d-printer/kobra-s1-max-combo/firmware-updating-guide',
+          'https://simplyprint.io/setup-guide/anycubic/kobra-3-v2/on-printer',
         ],
       },
     ],
-    connection: 'API e autenticação desconhecidas',
+    connection: 'Ponte local KobraLink testada somente em simulação',
     capabilities: unknownCapabilities,
     sources: [
       'https://www.prnewswire.com/apac/news-releases/anycubic-introduces-three-breakthrough-products-at-formnext-2025-marking-a-new-step-in-desktop-manufacturing-302620524.html',
     ],
-    limitations: ['Data de lançamento e integração não foram comprovadas.'],
+    limitations: [
+      'Capacidades simuladas na ponte KobraLink; não comprovadas em hardware.',
+      'Data de lançamento e integração não foram comprovadas.',
+    ],
   },
   {
     id: 'anycubic-kobra-3-v2',
@@ -158,17 +164,18 @@ export const anycubicCatalog: readonly AnycubicCatalogProduct[] = [
     firmwareStatus: 'Versão de firmware desconhecida',
     firmwareNotes: [
       {
-        firmware: 'Versão desconhecida',
-        note: 'Nenhuma versão foi qualificada em hardware; a fonte não comprova compatibilidade com o OpenFarm.',
+        firmware: '1.1.0.1 e 1.1.0.4',
+        note: 'Versões listadas por terceiros para Rinkhals; isso não comprova compatibilidade com o OpenFarm em hardware.',
         sources: [
-          'https://wiki.anycubic.com/k3-v2/Anycubic%20Kobra%203%20V2%20combo%20User%20Manual-EN-V1.0.pdf',
+          'https://simplyprint.io/setup-guide/anycubic/kobra-3-v2/on-printer',
         ],
       },
     ],
-    connection: 'API e autenticação desconhecidas',
+    connection: 'Ponte local KobraLink testada somente em simulação',
     capabilities: unknownCapabilities,
     sources: ['https://store.anycubic.com/products/kobra-3-v2'],
     limitations: [
+      'Capacidades simuladas na ponte KobraLink; não comprovadas em hardware.',
       'A quinta posição da matriz permanece incerta.',
       'A página do produto não comprova integração com o OpenFarm.',
     ],

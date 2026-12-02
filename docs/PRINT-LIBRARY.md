@@ -159,6 +159,9 @@ does not belong to answers 404 on reads and 403 on writes.
 - `GET /` lists items newest first. Filters `title`, `tag`, `printerModel`,
   `nozzle`, `material` and `slicer` combine; `limit` (max 100) and `cursor`
   page without skipping or repeating items when new ones arrive.
+- `GET /tags` suggests the farm's existing tags for the metadata editor,
+  optionally filtered by `prefix` and bounded by `limit` (see "Tag suggestions
+  API").
 - `GET /versions/{id}`, `GET /versions/{id}/thumbnail` (immutable cache
   headers, `ETag` is the file hash), `DELETE /versions/{id}` (soft delete),
   `GET /items/{id}/versions`.
@@ -223,8 +226,51 @@ checks callback rejection and audit statement behavior, not a live database
 rollback. Real PostgreSQL assertions are retained in
 `scripts/test-postgres-library.ts` for the deferred integration gate. No migration,
 PostgreSQL, browser, journey, hardware, or final acceptance run is part of this
-backend slice. Tag suggestions, item deletion, replay audit, and UI callers
-remain separate work, and #993 stays open.
+backend slice. Item deletion, replay audit, and UI callers remain separate work,
+and #993 stays open.
+
+### Tag suggestions API
+
+The backend core of [#993](https://github.com/bloodf/Open3DFarmManager/issues/993)
+also adds `GET /api/farms/{farmId}/library/tags`. It completes no part of #993
+and provides no #994 UI caller.
+
+The answer is `{ tags: string[] }`. Every authenticated member of the farm
+reads it. A farm the caller does not belong to answers 404, and a missing or
+expired session answers 401, as for the other library reads.
+
+`prefix` is optional. It is trimmed, accepts at most 64 characters, and
+refuses control and surrogate characters. An empty prefix offers every
+suggestion the farm has. `limit` defaults to 20 and must be an integer from 1
+to 50. Unknown or repeated query fields and invalid values answer 400.
+
+The prefix matches from the beginning of the tag, case-insensitively, as literal
+text: `%` and `_` are ordinary characters and never wildcard syntax. Exact
+duplicate tags are removed while the stored casing is kept, so `PLA` and `pla`
+are both offered when both are stored. The answer is ordered by the case-folded
+tag and then by the tag itself, with an explicit SQL `C` collation for the
+tie order, and the limit is applied in SQL.
+
+Suggestions come only from the items of that farm that the current list can
+expose: an item counts when it has a live, non-deleted version with its
+matching library blob, through the same tenant joins the search uses. The list
+does not exclude archived items or purged blob references, and this read
+invents no extra filter. An item whose versions are all deleted, and every item
+of another farm, suggest nothing. The read stores no file bytes, calls no
+Connector and no printer, changes no metadata revision and writes no receipt.
+The existing read grants already cover the query, so no schema or grant change
+was needed.
+
+The exact-file `tests/unit/library-routes.test.ts` proves the HTTP contract
+with the existing FakeLibrary and the store SQL with a SQL mock. That mock
+proves the farm scope, the visible-item joins, the literal prefix predicate,
+the collation order and the SQL bound. It does not prove PostgreSQL locking, a
+live database collation, or a real rollback. Real PostgreSQL expectations for
+this endpoint are retained in `scripts/test-postgres-library.ts` for the
+deferred integration gate and were not executed in this slice. No migration,
+PostgreSQL, browser, journey, hardware, or final acceptance run is part of this
+backend slice. The UI suggestion caller, item deletion and replay audit remain
+separate work, and #993 stays open.
 
 Connector mode goes through the Connector relay. The server cannot dial a
 Connector, so the Connector asks: it long-polls

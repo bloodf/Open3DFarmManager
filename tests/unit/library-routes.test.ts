@@ -20,6 +20,7 @@ import {
   type LibraryStore,
 } from '../../apps/farm/server/utils/library/routes.ts'
 import {
+  DEFAULT_TAG_SUGGESTION_LIMIT,
   PostgresLibrary,
   type LibraryItem,
   type LibraryItemMetadata,
@@ -365,6 +366,42 @@ class FakeLibrary {
           : null,
     }
   }
+  getTagSuggestions: LibraryStore['getTagSuggestions'] = async (input) => {
+    this.calls.push('getTagSuggestions')
+    if (!this.role(input)) return { ok: false, reason: 'forbidden' }
+    const prefix = (input.prefix ?? '').trim().toLowerCase()
+    const limit = input.limit ?? DEFAULT_TAG_SUGGESTION_LIMIT
+    // An item counts when it has a live version with its blob, as the search does.
+    const visible = this.items
+      .filter((item) => item.farmId === input.farmId)
+      .filter((item) =>
+        this.versions.some((version) => {
+          if (version.itemId !== item.id || version.deletedAt !== null)
+            return false
+          const blob = this.blobs.get(`${version.farmId}:${version.sha256}`)
+          return (
+            blob !== undefined &&
+            blob.location === version.storageLocation &&
+            blob.agentId === version.agentId
+          )
+        }),
+      )
+    const tags = [
+      ...new Set(
+        visible
+          .flatMap((item) => item.tags)
+          .filter((tag) => tag.toLowerCase().startsWith(prefix)),
+      ),
+    ]
+    // Case-folded first, then the stored text, like the SQL order.
+    tags.sort((a, b) => {
+      const folded = a.toLowerCase()
+      const other = b.toLowerCase()
+      if (folded !== other) return folded < other ? -1 : 1
+      return a < b ? -1 : 1
+    })
+    return { ok: true, tags: tags.slice(0, limit) }
+  }
   getVersion: LibraryStore['getVersion'] = async (input) => {
     if (!this.role(input)) return { ok: false, reason: 'forbidden' }
     const version = this.versions.find(
@@ -580,6 +617,8 @@ function operation(
   } else if (a === 'settings' && !b) {
     if (method === 'GET') return { op: 'settings', target: {} }
     if (method === 'PUT') return { op: 'settings-update', target: {} }
+  } else if (a === 'tags' && !b && method === 'GET') {
+    return { op: 'tags', target: {} }
   } else if (a === 'items' && b && !c) {
     if (method === 'GET') return { op: 'item-metadata', target: { itemId: b } }
     if (method === 'PATCH')
@@ -2093,4 +2132,290 @@ describe('PostgresLibrary metadata transaction', () => {
       expect(stub.committedAudits).toEqual([])
     },
   )
+})
+
+/** HTTP handler proof with FakeLibrary; this does not exercise PostgreSQL locks or collation. */
+describe('tag suggestions API', () => {
+  /** One item carries every case tag; a second item repeats 'PLA' exactly. */
+  async function seed() {
+    await put(gcode('tags'), 'tags.gcode', {
+      query: {
+        title: 'Tags',
+        tag: ['PLA', 'pla', 'PLASTIC', 'ABS', '%wild', '_under', 'a%b'],
+        ...useConnectorUpload,
+      },
+    })
+    await put(gcode('tags-again'), 'tags-again.gcode', {
+      query: { title: 'Tags again', tag: ['PLA'], ...useConnectorUpload },
+    })
+  }
+  const suggestions = async (
+    query: Record<string, string> = {},
+    as = 'owner',
+  ) =>
+    (await (await call('GET', '/tags', { as, query })).json()) as {
+      tags: string[]
+    }
+
+  test('every farm member reads the same bounded suggestions', async () => {
+    await seed()
+    for (const as of ['owner', 'admin', 'operator', 'viewer']) {
+      const response = await call('GET', '/tags', { as })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({
+        tags: ['%wild', '_under', 'a%b', 'ABS', 'PLA', 'pla', 'PLASTIC'],
+      })
+    }
+  })
+
+  test('another farm, a missing session and a bad farm id are refused', async () => {
+    await seed()
+    const outsider = await call('GET', '/tags', { as: 'outsider' })
+    expect(outsider.status).toBe(404)
+    expect(JSON.stringify(await outsider.json())).not.toContain('PLA')
+    expect((await call('GET', '/tags', { as: 'stranger' })).status).toBe(404)
+    expect((await call('GET', '/tags', { as: null })).status).toBe(401)
+    expect((await call('GET', '/tags', { farm: 'not-a-uuid' })).status).toBe(
+      400,
+    )
+  })
+
+  test('the default count is bounded and the limit is strict', async () => {
+    await put(gcode('many'), 'many.gcode', {
+      query: {
+        title: 'Many',
+        tag: Array.from(
+          { length: 22 },
+          (_, i) => `tag-${String(i).padStart(2, '0')}`,
+        ),
+        ...useConnectorUpload,
+      },
+    })
+    expect((await suggestions()).tags).toHaveLength(20)
+    expect((await suggestions()).tags[0]).toBe('tag-00')
+    expect((await suggestions({ limit: '1' })).tags).toEqual(['tag-00'])
+    expect((await suggestions({ limit: '50' })).tags).toHaveLength(22)
+    for (const limit of ['0', '51', 'abc', '1.5', ''])
+      expect((await call('GET', '/tags', { query: { limit } })).status).toBe(
+        400,
+      )
+  })
+
+  test('unknown, repeated and oversized query fields are refused', async () => {
+    expect(
+      (await call('GET', '/tags', { query: { color: 'red' } })).status,
+    ).toBe(400)
+    expect(
+      (await call('GET', '/tags', { query: { limit: ['1', '2'] } })).status,
+    ).toBe(400)
+    expect(
+      (await call('GET', '/tags', { query: { prefix: ['a', 'b'] } })).status,
+    ).toBe(400)
+    expect(
+      (await call('GET', '/tags', { query: { prefix: 'x'.repeat(65) } }))
+        .status,
+    ).toBe(400)
+    expect(
+      (await call('GET', '/tags', { query: { prefix: 'a\nb' } })).status,
+    ).toBe(400)
+  })
+
+  test('the prefix matches from the beginning, ignores case and stays literal', async () => {
+    await seed()
+    expect((await suggestions({ prefix: 'pl' })).tags).toEqual([
+      'PLA',
+      'pla',
+      'PLASTIC',
+    ])
+    expect((await suggestions({ prefix: 'PL' })).tags).toEqual([
+      'PLA',
+      'pla',
+      'PLASTIC',
+    ])
+    expect((await suggestions({ prefix: '  pl  ' })).tags).toEqual([
+      'PLA',
+      'pla',
+      'PLASTIC',
+    ])
+    expect((await suggestions({ prefix: 'abs' })).tags).toEqual(['ABS'])
+    // '%' and '_' are ordinary text, never wildcard syntax.
+    expect((await suggestions({ prefix: '%' })).tags).toEqual(['%wild'])
+    expect((await suggestions({ prefix: '_' })).tags).toEqual(['_under'])
+    expect((await suggestions({ prefix: 'a%' })).tags).toEqual(['a%b'])
+    expect((await suggestions({ prefix: 'z' })).tags).toEqual([])
+  })
+
+  test('an edited tag is suggested and the replaced one stops', async () => {
+    const uploaded = await (
+      await put(gcode('edit'), 'edit.gcode', {
+        query: { title: 'Editável', tag: ['antigo'], ...useConnectorUpload },
+      })
+    ).json<Uploaded>()
+    expect((await suggestions()).tags).toEqual(['antigo'])
+    const patched = await call('PATCH', `/items/${uploaded.item.id}`, {
+      body: { expectedMetadataRevision: 0, tags: ['novo'] },
+    })
+    expect(patched.status).toBe(200)
+    expect((await suggestions()).tags).toEqual(['novo'])
+  })
+
+  test('an item whose versions are all deleted suggests nothing', async () => {
+    const uploaded = await (
+      await put(gcode('gone'), 'gone.gcode', {
+        query: { title: 'Sumido', tag: ['sumido'], ...useConnectorUpload },
+      })
+    ).json<Uploaded>()
+    expect((await suggestions()).tags).toEqual(['sumido'])
+    await call('DELETE', `/versions/${uploaded.version.id}`)
+    expect((await suggestions()).tags).toEqual([])
+  })
+
+  test('the read touches no file bytes, no relay and no other store call', async () => {
+    await seed()
+    const blobRead = vi.spyOn(blobs, 'read')
+    const relayRead = vi.spyOn(connector, 'read')
+    const calls = store.calls.length
+    const response = await call('GET', '/tags')
+    expect(response.status).toBe(200)
+    expect(store.calls.slice(calls)).toEqual(['getTagSuggestions'])
+    expect(blobRead).not.toHaveBeenCalled()
+    expect(relayRead).not.toHaveBeenCalled()
+  })
+})
+
+/** Production store SQL/callback unit proof only; no PostgreSQL server or locking is exercised. */
+describe('PostgresLibrary tag suggestions SQL', () => {
+  const authority = {
+    sessionRecordId: 'sess_1',
+    policy: { idleTimeoutMs: 100 },
+    farmId: farmA,
+  }
+  function stubTagSql(
+    options: { member?: boolean; tags?: string[]; fail?: boolean } = {},
+  ) {
+    const queries: { query: string; values: unknown[] }[] = []
+    const settled: ('resolved' | 'rejected')[] = []
+    const tx = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const query = strings.join('?')
+      queries.push({ query, values })
+      if (query.includes('FROM farm.session_accounts'))
+        return [{ id: 'acct_1', sessionVersion: 1, disabled: false }]
+      if (query.includes('FROM farm.account_sessions'))
+        return [
+          {
+            id: 'sess_1',
+            accountId: 'acct_1',
+            accountVersion: 1,
+            createdAt: 1_000,
+            lastSeenAt: 1_000,
+            absoluteExpiresAt: 10_000,
+            revokedAt: null,
+          },
+        ]
+      if (query.includes('FROM farm.memberships'))
+        return options.member === false
+          ? []
+          : [{ role: 'owner', revoked_at: null }]
+      if (query.includes('unnest(i.tags)')) {
+        if (options.fail) throw new Error('connection reset')
+        return (options.tags ?? []).map((tag) => ({ tag }))
+      }
+      return []
+    }
+    const sql = {
+      begin: async (callback: (t: typeof tx) => Promise<unknown>) => {
+        try {
+          const result = await callback(tx)
+          settled.push('resolved')
+          return result
+        } catch (error) {
+          settled.push('rejected')
+          throw error
+        }
+      },
+    } as unknown as Sql
+    return { sql, queries, settled }
+  }
+  function libraryWithClock(sql: Sql) {
+    const times = [1_050, 1_060]
+    return new PostgresLibrary(sql, () => times.shift() ?? Number.NaN)
+  }
+  const suggestionQuery = (queries: ReturnType<typeof stubTagSql>['queries']) =>
+    queries.find(({ query }) => query.includes('unnest(i.tags)'))
+
+  test('the query stays inside the farm and the visible-item joins', async () => {
+    const stub = stubTagSql({ tags: ['PLA'] })
+    const result = await libraryWithClock(stub.sql).getTagSuggestions({
+      ...authority,
+      prefix: 'prefijo-x',
+      limit: 5,
+    })
+    expect(result).toEqual({ ok: true, tags: ['PLA'] })
+    expect(stub.settled).toEqual(['resolved'])
+    const query = suggestionQuery(stub.queries)!
+    // The farm, the live version and its item are the same tenant scope.
+    expect(query.query).toContain('i.farm_id=?::uuid')
+    expect(query.query).toContain('v.farm_id=i.farm_id')
+    expect(query.query).toContain('v.deleted_at IS NULL')
+    expect(query.query).toContain('v.item_id=i.id')
+    // Exact duplicates collapse in SQL and the stored casing stays.
+    expect(query.query).toContain('SELECT DISTINCT g AS tag')
+    // The prefix is literal text matched from the beginning.
+    expect(query.query).toContain('position(lower(?) in lower(g)) = 1')
+    expect(query.query).not.toContain('prefijo-x')
+    expect(query.values).toContain('prefijo-x')
+    expect(query.values).toContain(5)
+    // A deterministic order and the bound applied in SQL.
+    expect(query.query).toContain(
+      'ORDER BY lower(s.tag) COLLATE "C", s.tag COLLATE "C"',
+    )
+    expect(query.query).toContain('LIMIT ?')
+    // The blob join is the one the version columns use.
+    const blobJoin = stub.queries.find(({ query }) =>
+      query.includes('b.farm_id=v.farm_id'),
+    )!
+    expect(blobJoin.query).toContain('b.sha256=v.sha256')
+    expect(blobJoin.query).toContain('b.storage_location=v.storage_location')
+    expect(blobJoin.query).toContain('b.location_agent_id=v.location_agent_id')
+    // A read writes no library row and no audit row.
+    expect(stub.queries.map(({ query }) => query).join('\n')).not.toMatch(
+      /(?:UPDATE|INSERT INTO) farm\.library_/,
+    )
+  })
+
+  test('a farm the caller is not in reads no suggestion', async () => {
+    const stub = stubTagSql({ member: false })
+    const result = await libraryWithClock(stub.sql).getTagSuggestions(authority)
+    expect(result).toEqual({ ok: false, reason: 'forbidden' })
+    expect(suggestionQuery(stub.queries)).toBeUndefined()
+  })
+
+  test('a bad prefix or count is refused before any query', async () => {
+    const stub = stubTagSql()
+    const library = libraryWithClock(stub.sql)
+    const refused = { ok: false, reason: 'invalid-input' }
+    expect(
+      await library.getTagSuggestions({ ...authority, prefix: 'x'.repeat(65) }),
+    ).toEqual(refused)
+    expect(
+      await library.getTagSuggestions({ ...authority, prefix: 'a\nb' }),
+    ).toEqual(refused)
+    expect(await library.getTagSuggestions({ ...authority, limit: 0 })).toEqual(
+      refused,
+    )
+    expect(
+      await library.getTagSuggestions({ ...authority, limit: 51 }),
+    ).toEqual(refused)
+    expect(
+      await library.getTagSuggestions({ ...authority, limit: 1.5 }),
+    ).toEqual(refused)
+    expect(stub.queries).toEqual([])
+  })
+
+  test('a failing SQL statement still answers storage-unavailable', async () => {
+    const stub = stubTagSql({ fail: true })
+    const result = await libraryWithClock(stub.sql).getTagSuggestions(authority)
+    expect(result).toEqual({ ok: false, reason: 'storage-unavailable' })
+    expect(stub.settled).toEqual(['rejected'])
+  })
 })

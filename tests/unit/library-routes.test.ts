@@ -22,6 +22,7 @@ import {
 import {
   PostgresLibrary,
   type LibraryItem,
+  type LibraryItemMetadata,
   type LibraryLocation,
   type LibrarySettings,
   type LibraryVersion,
@@ -81,6 +82,55 @@ class FakeLibrary {
   /** Runs between the mode check and the insert, to simulate a concurrent switch. */
   beforeAdd: (() => void) | undefined
   readonly calls: string[] = []
+  metadata = new Map<string, { notes: string; metadataRevision: number }>()
+  metadataAudit: {
+    itemId: string
+    fields: string[]
+    prior: number
+    next: number
+  }[] = []
+
+  getItemMetadata: LibraryStore['getItemMetadata'] = async (input) => {
+    this.calls.push('getItemMetadata')
+    if (!this.role(input)) return { ok: false, reason: 'forbidden' }
+    const item = this.items.find(
+      (i) => i.id === input.itemId && i.farmId === input.farmId,
+    )
+    if (!item) return { ok: false, reason: 'not-found' }
+    const { farmId: _farmId, ...identity } = item
+    return { ok: true, item: { ...identity, ...this.metadata.get(item.id)! } }
+  }
+  updateItemMetadata: LibraryStore['updateItemMetadata'] = async (input) => {
+    this.calls.push('updateItemMetadata')
+    const role = this.role(input)
+    if (!role) return { ok: false, reason: 'forbidden' }
+    if (!MANAGERS.includes(role)) return { ok: false, reason: 'denied' }
+    const item = this.items.find(
+      (i) => i.id === input.itemId && i.farmId === input.farmId,
+    )
+    if (!item) return { ok: false, reason: 'not-found' }
+    const current = this.metadata.get(item.id)!
+    const patch = input.metadata
+    if (patch.expectedMetadataRevision !== current.metadataRevision)
+      return { ok: false, reason: 'stale-revision' }
+    if (patch.title !== undefined) item.title = patch.title
+    if (patch.tags !== undefined) item.tags = [...patch.tags]
+    const next = {
+      notes: patch.notes ?? current.notes,
+      metadataRevision: current.metadataRevision + 1,
+    }
+    this.metadata.set(item.id, next)
+    this.metadataAudit.push({
+      itemId: item.id,
+      fields: ['title', 'tags', 'notes'].filter((field) =>
+        Object.hasOwn(patch, field),
+      ),
+      prior: current.metadataRevision,
+      next: next.metadataRevision,
+    })
+    const { farmId: _farmId, ...identity } = item
+    return { ok: true, item: { ...identity, ...next } }
+  }
 
   private modeOf(farm: string): LibrarySettings {
     return (
@@ -219,6 +269,7 @@ class FakeLibrary {
         createdAt: ++this.tick,
       }
       this.items.push(item)
+      this.metadata.set(item.id, { notes: v.notes ?? '', metadataRevision: 0 })
     }
     const blob = existing ?? this.blobs.get(key)!
     const version = {
@@ -529,6 +580,10 @@ function operation(
   } else if (a === 'settings' && !b) {
     if (method === 'GET') return { op: 'settings', target: {} }
     if (method === 'PUT') return { op: 'settings-update', target: {} }
+  } else if (a === 'items' && b && !c) {
+    if (method === 'GET') return { op: 'item-metadata', target: { itemId: b } }
+    if (method === 'PATCH')
+      return { op: 'item-metadata-update', target: { itemId: b } }
   } else if (a === 'versions' && b && !c) {
     if (method === 'GET') return { op: 'get', target: { versionId: b } }
     if (method === 'DELETE') return { op: 'delete', target: { versionId: b } }
@@ -1371,6 +1426,249 @@ describe('farm boundary and session', () => {
   })
 })
 
+/** HTTP handler proof with FakeLibrary; this does not exercise PostgreSQL races or locks. */
+describe('item metadata API', () => {
+  let uploaded: Uploaded
+  const path = () => `/items/${uploaded.item.id}`
+  beforeEach(async () => {
+    uploaded = await (
+      await put(gcode('metadata'), 'original.gcode', {
+        query: { ...useConnectorUpload, notes: 'Snapshot original' },
+      })
+    ).json<Uploaded>()
+  })
+
+  test('every farm member reads the separate metadata DTO', async () => {
+    for (const as of ['owner', 'admin', 'operator', 'viewer']) {
+      const response = await call('GET', path(), { as })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(await response.json()).toEqual({
+        item: {
+          id: uploaded.item.id,
+          title: uploaded.item.title,
+          tags: uploaded.item.tags,
+          archived: uploaded.item.archived,
+          createdAt: uploaded.item.createdAt,
+          notes: 'Snapshot original',
+          metadataRevision: 0,
+        },
+      })
+    }
+  })
+
+  test.each([
+    ['owner', 200], ['admin', 200], ['operator', 403], ['viewer', 403],
+  ])('%s editing metadata answers %i', async (as, status) => {
+    const response = await call('PATCH', path(), {
+      as,
+      body: {
+        expectedMetadataRevision: 0,
+        title: '  Novo título  ',
+        tags: [' PLA ', 'PLA', 'pla', '  '],
+        notes: 'Notas editadas',
+      },
+    })
+    expect(response.status).toBe(status)
+    const read = await (await call('GET', path())).json<{ item: LibraryItemMetadata }>()
+    expect(read.item).toMatchObject(status === 200
+      ? { title: 'Novo título', tags: ['PLA', 'pla'], notes: 'Notas editadas', metadataRevision: 1 }
+      : { title: 'original', tags: [], notes: 'Snapshot original', metadataRevision: 0 })
+    expect(store.metadataAudit).toHaveLength(status === 200 ? 1 : 0)
+    expect(store.versions[0]).toMatchObject(uploaded.version)
+  })
+
+  test('strict patches refuse absent edits, immutable fields, invalid limits and revisions', async () => {
+    const invalid = [
+      {}, { expectedMetadataRevision: 0 }, { title: 'Sem revisão' },
+      { expectedMetadataRevision: -1, notes: '' },
+      { expectedMetadataRevision: 0.5, notes: '' },
+      { expectedMetadataRevision: Number.MAX_SAFE_INTEGER + 1, notes: '' },
+      { expectedMetadataRevision: '0', notes: '' },
+      { expectedMetadataRevision: 0, title: ' ' },
+      { expectedMetadataRevision: 0, title: 'x'.repeat(201) },
+      { expectedMetadataRevision: 0, tags: Array.from({ length: 33 }, (_, i) => `t${i}`) },
+      { expectedMetadataRevision: 0, tags: ['x'.repeat(65)] },
+      { expectedMetadataRevision: 0, tags: [1] },
+      { expectedMetadataRevision: 0, notes: 'x'.repeat(2001) },
+      { expectedMetadataRevision: 0, notes: null },
+      ...[
+        'id', 'farmId', 'actorId', 'role', 'archived', 'createdAt',
+        'metadataRevision', 'versionId', 'sha256', 'sizeBytes',
+        'storageLocation', 'metadata',
+      ].map((field) => ({
+        expectedMetadataRevision: 0, notes: 'refused', [field]: 'immutable',
+      })),
+    ]
+    for (const body of invalid)
+      expect((await call('PATCH', path(), { body })).status, JSON.stringify(body)).toBe(400)
+    expect(
+      (
+        await call('PATCH', path(), { body: '{', type: 'application/json' })
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await call('PATCH', path(), { body: '{"expectedMetadataRevision":0,"notes":"first","notes":"second"}', type: 'application/json' })
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await call('PATCH', path(), { body: ' '.repeat(32769), type: 'application/json' })
+      ).status,
+    ).toBe(413)
+    expect((await call('PATCH', path(), { body: '{}', type: 'text/plain' })).status).toBe(415)
+    expect(
+      (
+        await call('PATCH', path(), {
+          body: new Uint8Array([0xff]),
+          type: 'application/json',
+        })
+      ).status,
+    ).toBe(400)
+    expect(store.metadataAudit).toEqual([])
+    expect(store.calls).not.toContain('updateItemMetadata')
+  })
+
+  test('accepts the existing exact field limits and empty notes or tags', async () => {
+    const response = await call('PATCH', path(), {
+      body: {
+        expectedMetadataRevision: 0,
+        title: 'x'.repeat(200),
+        tags: Array.from({ length: 32 }, (_, i) => `${i}`.padEnd(64, 'x')),
+        notes: 'x'.repeat(2000),
+      },
+    })
+    expect(response.status).toBe(200)
+    expect(
+      (
+        await call('PATCH', path(), { body: { expectedMetadataRevision: 1, tags: [], notes: '' } })
+      ).status,
+    ).toBe(200)
+    expect(
+      (await (await call('GET', path())).json()).item,
+    ).toMatchObject({ tags: [], notes: '', metadataRevision: 2 })
+  })
+
+  test('a stale or competing revision answers 409 without another audit or retry', async () => {
+    const results = await Promise.all(
+      ['Primeiro', 'Segundo'].map((title) =>
+        call('PATCH', path(), {
+          body: { expectedMetadataRevision: 0, title },
+        }),
+      ),
+    )
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409])
+    expect(
+      store.metadataAudit,
+    ).toEqual([{ itemId: uploaded.item.id, fields: ['title'], prior: 0, next: 1 }])
+    expect(store.calls.filter((c) => c === 'updateItemMetadata')).toHaveLength(2)
+    expect(
+      (
+        await call('PATCH', path(), { body: { expectedMetadataRevision: 0, notes: 'stale' } })
+      ).status,
+    ).toBe(409)
+    expect(store.metadataAudit).toHaveLength(1)
+    const read = await (await call('GET', path())).json<{ item: LibraryItemMetadata }>()
+    expect(read.item.metadataRevision).toBe(1)
+    expect(read.item.notes).toBe('Snapshot original')
+    expect(['Primeiro', 'Segundo']).toContain(read.item.title)
+  })
+
+  test('accepted identical writes advance the revision and audit applied field names', async () => {
+    expect(
+      (
+        await call('PATCH', path(), { body: { expectedMetadataRevision: 0, notes: 'Snapshot original' } })
+      ).status,
+    ).toBe(200)
+    expect((await (await call('GET', path())).json()).item.metadataRevision).toBe(1)
+    expect(
+      store.metadataAudit,
+    ).toEqual([{ itemId: uploaded.item.id, fields: ['notes'], prior: 0, next: 1 }])
+  })
+
+  test('cross-farm, missing session and untrusted origin refuse metadata access without mutation', async () => {
+    expect((await call('GET', path(), { as: 'outsider' })).status).toBe(404)
+    expect(
+      (
+        await call('PATCH', path(), { as: 'outsider', body: { expectedMetadataRevision: 0, notes: 'x' } })
+      ).status,
+    ).toBe(403)
+    expect((await call('GET', path(), { as: null })).status).toBe(401)
+    expect(
+      (
+        await call('PATCH', path(), { body: { expectedMetadataRevision: 0, notes: 'x' }, headers: { origin: 'https://evil.test' } })
+      ).status,
+    ).toBe(403)
+    expect(
+      (
+        await call('PATCH', path(), { body: { expectedMetadataRevision: 0, notes: 'x' }, headers: { origin: '' } })
+      ).status,
+    ).toBe(403)
+    expect((await call('GET', '/items/not-a-uuid')).status).toBe(400)
+    expect((await call('GET', `/items/${randomUUID()}`)).status).toBe(404)
+    expect(store.metadataAudit).toEqual([])
+  })
+
+  test('edited tags are searchable and edits keep the existing cursor position', async () => {
+    await put(gcode('newer'), 'newer.gcode', { query: useConnectorUpload })
+    const page = await (await call('GET', '', { query: { limit: '1' } })).json<{ nextCursor: string }>()
+    const createdAt = uploaded.item.createdAt
+    expect(
+      (
+        await call('PATCH', path(), { body: { expectedMetadataRevision: 0, title: 'Editado', tags: ['Buscável'] } })
+      ).status,
+    ).toBe(200)
+    const found = await (await call('GET', '', { query: { tag: 'buscável' } })).json()
+    expect(found.items.map((i: LibraryItem) => i.id)).toEqual([uploaded.item.id])
+    const rest = await (await call('GET', '', { query: { limit: '1', cursor: page.nextCursor } })).json()
+    expect(rest.items.map((i: LibraryItem) => i.id)).toEqual([uploaded.item.id])
+    expect(rest.items[0].createdAt).toBe(createdAt)
+  })
+
+  test.each(['connector', 'server'] as const)('metadata in %s mode does not access bytes or rewrite immutable versions', async (storageMode) => {
+    await call('PUT', '/settings', { body: { storageMode } })
+    const item = await (await put(gcode(storageMode), `${storageMode}.gcode`, {
+      query: { ...(storageMode === 'connector' ? useConnectorUpload : {}), notes: 'Original da versão' },
+    })).json<Uploaded>()
+    const versionsBefore = structuredClone(store.versions)
+    const blobsBefore = [...store.blobs]
+    const diskBefore = await files()
+    const connectorBefore = [...connector.files].map(([hash, bytes]) => [hash, Buffer.from(bytes)])
+    const byteCalls = [
+      vi.spyOn(blobs, 'put'),
+      vi.spyOn(blobs, 'read'),
+      vi.spyOn(blobs, 'remove'),
+      vi.spyOn(connector, 'put'),
+      vi.spyOn(connector, 'read'),
+      vi.spyOn(connector, 'discard'),
+    ]
+    const target = `/items/${item.item.id}`
+    expect(
+      (
+        await call('PATCH', target, { body: { expectedMetadataRevision: 0, notes: 'Editado' } })
+      ).status,
+    ).toBe(200)
+    expect((await call('GET', target)).status).toBe(200)
+    for (const spy of byteCalls) expect(spy).not.toHaveBeenCalled()
+    for (const spy of byteCalls) spy.mockRestore()
+    expect(store.versions).toEqual(versionsBefore)
+    expect([...store.blobs]).toEqual(blobsBefore)
+    expect(await files()).toEqual(diskBefore)
+    expect([...connector.files]).toEqual(connectorBefore)
+    const added = await put(gcode(`${storageMode}-v2`), 'v2.gcode', { query: {
+      itemId: item.item.id, ...(storageMode === 'connector' ? useConnectorUpload : {}), notes: 'Snapshot da nova versão',
+    } })
+    expect(added.status).toBe(201)
+    expect(
+      (await (await call('GET', target)).json()).item,
+    ).toMatchObject({ notes: 'Editado', metadataRevision: 1 })
+    expect(
+      store.versions.find((v) => v.id === item.version.id)?.notes,
+    ).toBe('Original da versão')
+  })
+})
+
 /**
  * Unit mock of the postgres.js transaction contract: the begin callback's
  * resolution commits, its rejection rolls back. This proves the callback's
@@ -1466,5 +1764,156 @@ describe('PostgresLibrary authority recheck after a mutation', () => {
     const result = await library.softDeleteVersion(authority)
     expect(result).toEqual({ ok: false, reason: 'storage-unavailable' })
     expect(settled).toEqual(['rejected'])
+  })
+})
+
+/** Production store SQL/callback unit proof only; no PostgreSQL server or locking is exercised. */
+describe('PostgresLibrary metadata transaction', () => {
+  const itemId = '44444444-4444-4444-8444-444444444444'
+  const item: LibraryItemMetadata = {
+    id: itemId, title: 'Original', tags: ['PLA'], archived: false,
+    createdAt: 900, notes: 'Snapshot', metadataRevision: 0,
+  }
+  const authority = {
+    sessionRecordId: 'sess_1', policy: { idleTimeoutMs: 100 }, farmId: farmA, itemId,
+  }
+  function stubMetadataSql(options: {
+    role?: string
+    revision?: number
+    fail?: 'update' | 'audit'
+    conditionalMiss?: boolean
+  } = {}) {
+    const queries: { query: string; values: unknown[] }[] = []
+    const settled: ('resolved' | 'rejected')[] = []
+    const committedAudits: unknown[][] = []
+    let pendingAudits: unknown[][] = []
+    const tx = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const query = strings.join('?')
+      queries.push({ query, values })
+      if (query.includes('FROM farm.session_accounts'))
+        return [{ id: 'acct_1', sessionVersion: 1, disabled: false }]
+      if (query.includes('FROM farm.account_sessions')) return [{
+        id: 'sess_1', accountId: 'acct_1', accountVersion: 1, createdAt: 1_000,
+        lastSeenAt: 1_000, absoluteExpiresAt: 10_000, revokedAt: null,
+      }]
+      if (query.includes('FROM farm.memberships'))
+        return [{ role: options.role ?? 'owner', revoked_at: null }]
+      if (query.includes('FROM farm.library_items'))
+        return [{ ...item, metadataRevision: options.revision ?? 0 }]
+      if (query.includes('UPDATE farm.library_items')) {
+        if (options.fail === 'update') throw new Error('database unavailable')
+        if (options.conditionalMiss) return []
+        return [{ ...item, title: 'Novo', tags: ['PLA', 'pla'], notes: 'Snapshot', metadataRevision: 1 }]
+      }
+      if (query.includes('INSERT INTO farm.library_item_metadata_audit')) {
+        if (options.fail === 'audit') throw new Error('audit storage unavailable')
+        pendingAudits.push(values)
+      }
+      return []
+    }
+    const sql = {
+      begin: async (callback: (t: typeof tx) => Promise<unknown>) => {
+        pendingAudits = []
+        try {
+          const result = await callback(tx)
+          committedAudits.push(...pendingAudits)
+          settled.push('resolved')
+          return result
+        } catch (error) {
+          settled.push('rejected')
+          throw error
+        }
+      },
+    } as unknown as Sql
+    return { sql, queries, settled, committedAudits }
+  }
+  function libraryWithClock(sql: Sql, second = 1_060) {
+    const times = [1_050, second]
+    return new PostgresLibrary(sql, () => times.shift() ?? Number.NaN)
+  }
+  const metadata = {
+    expectedMetadataRevision: 0,
+    title: '  Novo  ',
+    tags: [' PLA ', 'PLA', 'pla'],
+  }
+
+  test.each(['owner', 'admin'])('%s uses row lock, conditional revision and trusted actor audit in one callback', async (role) => {
+    const stub = stubMetadataSql({ role })
+    const result = await libraryWithClock(stub.sql).updateItemMetadata({
+      ...authority,
+      metadata,
+    })
+    expect(result).toEqual({
+      ok: true,
+      item: {
+        ...item, title: 'Novo', tags: ['PLA', 'pla'], metadataRevision: 1,
+      },
+    })
+    expect(stub.settled).toEqual(['resolved'])
+    expect(
+      stub.queries.some(({ query }) => query.includes('FROM farm.library_items') && query.includes('FOR UPDATE')),
+    ).toBe(true)
+    const update = stub.queries.find(({ query }) =>
+      query.includes('UPDATE farm.library_items'),
+    )!
+    expect(update.query).toContain('metadata_revision=metadata_revision+1')
+    expect(update.query).toContain('AND metadata_revision=')
+    expect(update.query).not.toContain('created_at=')
+    expect(update.values).toContain('Novo')
+    expect(update.values).toContainEqual(['PLA', 'pla'])
+    expect(stub.committedAudits).toHaveLength(1)
+    expect(
+      stub.committedAudits[0],
+    ).toEqual([farmA, itemId, 'acct_1', 0, 1, ['title', 'tags'], 1_050])
+    expect(stub.queries.map(({ query }) => query).join('\n')).not.toMatch(/(?:UPDATE|INSERT INTO) farm\.library_(?:versions|blobs)/)
+  })
+
+  test.each(['operator', 'viewer'])('%s cannot reach item update or audit', async (role) => {
+    const stub = stubMetadataSql({ role })
+    expect(
+      await libraryWithClock(stub.sql).updateItemMetadata({ ...authority, metadata }),
+    ).toEqual({ ok: false, reason: 'denied' })
+    expect(
+      stub.queries.some(({ query }) => query.includes('UPDATE farm.library_items')),
+    ).toBe(false)
+    expect(stub.committedAudits).toEqual([])
+  })
+
+  test.each([{ revision: 1 }, { conditionalMiss: true }])('stale or missed conditional update has no audit: %j', async (options) => {
+    const stub = stubMetadataSql(options)
+    expect(
+      await libraryWithClock(stub.sql).updateItemMetadata({ ...authority, metadata }),
+    ).toEqual({ ok: false, reason: 'stale-revision' })
+    expect(stub.committedAudits).toEqual([])
+    expect(
+      stub.queries.some(({ query }) => query.includes('INSERT INTO farm.library_item_metadata_audit')),
+    ).toBe(false)
+  })
+
+  test.each([1_100, 1_040])('lost authority at %i rejects the callback after metadata and audit statements', async (second) => {
+    const stub = stubMetadataSql()
+    expect(
+      await libraryWithClock(stub.sql, second).updateItemMetadata({ ...authority, metadata }),
+    ).toEqual({ ok: false, reason: 'unauthorized' })
+    expect(stub.settled).toEqual(['rejected'])
+    expect(
+      stub.queries.some(({ query }) => query.includes('UPDATE farm.library_items')),
+    ).toBe(true)
+    expect(
+      stub.queries.some(({ query }) => query.includes('INSERT INTO farm.library_item_metadata_audit')),
+    ).toBe(true)
+    expect(stub.committedAudits).toEqual([])
+    expect(
+      stub.queries.some(({ query }) => query.includes('UPDATE farm.account_sessions')),
+    ).toBe(false)
+  })
+
+  test.each(['update', 'audit'] as const)('a SQL %s failure remains storage-unavailable and rejects the callback', async (fail) => {
+    const stub = stubMetadataSql({ fail })
+    expect(
+      await libraryWithClock(stub.sql).updateItemMetadata({ ...authority, metadata }),
+    ).toEqual({ ok: false, reason: 'storage-unavailable' })
+    expect(stub.settled).toEqual(['rejected'])
+    expect(stub.committedAudits).toEqual([])
   })
 })

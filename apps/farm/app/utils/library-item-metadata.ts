@@ -454,3 +454,110 @@ export function applySave(
       return { ...state, phase: 'stopped', alert: saveAlert[result.kind] }
   }
 }
+
+/** Fixed page of suggestions asked of the server; never all library items. */
+export const TAG_SUGGESTION_LIMIT = 20
+/** Pause after typing before asking for suggestions. */
+export const TAG_SUGGESTION_DEBOUNCE_MS = 300
+
+export function tagSuggestionsUrl(farmId: string, prefix: string) {
+  // URLSearchParams keeps %, _ and commas literal for the server's prefix match.
+  const query = new URLSearchParams({
+    prefix,
+    limit: String(TAG_SUGGESTION_LIMIT),
+  })
+  return `/api/farms/${encodeURIComponent(farmId)}/library/tags?${query}`
+}
+
+/** The last line of the tag text is the one suggestions complete or add. */
+export function lastTagLine(tagsText: string) {
+  const lines = tagsText.split(/\r\n|\r|\n/)
+  return lines[lines.length - 1]!
+}
+
+/**
+ * Prefix sent for the last tag line, trimmed like the server; null when the
+ * line could never match a valid tag, so nothing is requested.
+ */
+export function tagSuggestionPrefix(tagsText: string): string | null {
+  const prefix = lastTagLine(tagsText).trim()
+  if (prefix.length > METADATA_LIMITS.tag || CONTROL.test(prefix)) return null
+  return prefix
+}
+
+/** Identity of a suggestion request: farm, item and the exact prefix. */
+export function tagSuggestionKey(
+  farmId: string,
+  itemId: string,
+  prefix: string,
+) {
+  return `${metadataKey(farmId, itemId)}\u0000${prefix}`
+}
+
+/** Accepts only a bounded `{ tags }` list of valid, distinct tags. */
+export function parseTagSuggestions(body: unknown): string[] | null {
+  if (typeof body !== 'object' || body === null) return null
+  const tags = (body as { tags?: unknown }).tags
+  if (!isStringArray(tags) || tags.length > TAG_SUGGESTION_LIMIT) return null
+  if (
+    tags.some(
+      (tag) =>
+        !tag.trim() || tag.length > METADATA_LIMITS.tag || CONTROL.test(tag),
+    )
+  )
+    return null
+  return [...new Set(tags)]
+}
+
+export type TagSuggestionResult =
+  { kind: 'ok'; tags: string[] } | { kind: 'aborted' } | { kind: 'error' }
+
+/** One read-only GET; failures only hide suggestions, manual entry stays. */
+export async function loadTagSuggestions(
+  fetcher: MetadataFetch,
+  farmId: string,
+  prefix: string,
+  signal: AbortSignal,
+): Promise<TagSuggestionResult> {
+  try {
+    const body = await fetcher(tagSuggestionsUrl(farmId, prefix), {
+      signal,
+      retry: 0,
+      timeout: REQUEST_TIMEOUT_MS,
+    })
+    if (signal.aborted) return { kind: 'aborted' }
+    const tags = parseTagSuggestions(body)
+    return tags ? { kind: 'ok', tags } : { kind: 'error' }
+  } catch {
+    return signal.aborted ? { kind: 'aborted' } : { kind: 'error' }
+  }
+}
+
+/** Suggestions that would not duplicate a tag already on another line. */
+export function usableSuggestions(tags: string[], tagsText: string) {
+  const lines = tagsText.split(/\r\n|\r|\n/)
+  const others = new Set(parseTags(lines.slice(0, -1).join('\n')))
+  const current = lastTagLine(tagsText).trim()
+  return tags.filter((tag) => !others.has(tag) && tag !== current)
+}
+
+/**
+ * Puts `tag` on the last tag line of the editor's draft, leaving every other
+ * line, the title and notes untouched. Refuses (returns the same state) when
+ * the farm, item or last-line prefix changed since the suggestion was asked
+ * for, or when the tag would be an exact duplicate.
+ */
+export function selectTagSuggestion(
+  state: EditorState,
+  requestKey: string,
+  tag: string,
+): EditorState {
+  if (state.phase === 'stopped') return state
+  const prefix = tagSuggestionPrefix(state.draft.tagsText)
+  if (prefix === null || requestKey !== `${state.key}\u0000${prefix}`)
+    return state
+  if (!usableSuggestions([tag], state.draft.tagsText).length) return state
+  const text = state.draft.tagsText
+  const cut = text.length - lastTagLine(text).length
+  return editDraft(state, 'tagsText', `${text.slice(0, cut)}${tag}`)
+}

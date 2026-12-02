@@ -292,7 +292,9 @@ export class PostgresLibrary {
     return this.scoped<{ ok: true; item: LibraryItemMetadata }>(
       input,
       async (tx) => {
-        const rows = await tx<LibraryItemMetadata[]>`SELECT ${ITEM_COLUMNS(tx)}, notes, metadata_revision::float8 AS "metadataRevision"
+        const rows = await tx<
+          LibraryItemMetadata[]
+        >`SELECT ${ITEM_COLUMNS(tx)}, notes, metadata_revision::float8 AS "metadataRevision"
           FROM farm.library_items WHERE farm_id=${input.farmId}::uuid AND id=${input.itemId}::uuid`
         const item = rows[0]
         return item
@@ -323,7 +325,9 @@ export class PostgresLibrary {
         (!title || title.length > 200 || /[\p{Cc}\p{Cs}]/u.test(title))) ||
       (tags !== undefined &&
         (tags.length > 32 ||
-          tags.some((tag) => tag.length > 64 || /[\p{Cc}\p{Cs}]/u.test(tag)))) ||
+          tags.some(
+            (tag) => tag.length > 64 || /[\p{Cc}\p{Cs}]/u.test(tag),
+          ))) ||
       (patch.notes !== undefined && patch.notes.length > 2000)
     )
       return Promise.resolve({ ok: false, reason: 'invalid-input' } as const)
@@ -332,10 +336,13 @@ export class PostgresLibrary {
       async (tx, member, accountId, now) => {
         if (!managers.includes(member.role))
           return { ok: false as const, reason: 'denied' as const }
-        const rows = await tx<LibraryItemMetadata[]>`SELECT ${ITEM_COLUMNS(tx)}, notes, metadata_revision::float8 AS "metadataRevision"
+        const rows = await tx<
+          LibraryItemMetadata[]
+        >`SELECT ${ITEM_COLUMNS(tx)}, notes, metadata_revision::float8 AS "metadataRevision"
           FROM farm.library_items WHERE farm_id=${input.farmId}::uuid AND id=${input.itemId}::uuid FOR UPDATE`
         const current = rows[0]
-        if (!current) return { ok: false as const, reason: 'not-found' as const }
+        if (!current)
+          return { ok: false as const, reason: 'not-found' as const }
         if (current.metadataRevision !== patch.expectedMetadataRevision)
           return { ok: false as const, reason: 'stale-revision' as const }
         if (
@@ -343,12 +350,15 @@ export class PostgresLibrary {
           current.metadataRevision >= Number.MAX_SAFE_INTEGER
         )
           return { ok: false as const, reason: 'storage-unavailable' as const }
-        const updated = await tx<LibraryItemMetadata[]>`UPDATE farm.library_items
+        const updated = await tx<
+          LibraryItemMetadata[]
+        >`UPDATE farm.library_items
           SET title=${title ?? current.title}, tags=${tags ?? current.tags}, notes=${patch.notes ?? current.notes}, metadata_revision=metadata_revision+1
           WHERE farm_id=${input.farmId}::uuid AND id=${input.itemId}::uuid AND metadata_revision=${patch.expectedMetadataRevision}
           RETURNING ${ITEM_COLUMNS(tx)}, notes, metadata_revision::float8 AS "metadataRevision"`
         const item = updated[0]
-        if (!item) return { ok: false as const, reason: 'stale-revision' as const }
+        if (!item)
+          return { ok: false as const, reason: 'stale-revision' as const }
         await tx`INSERT INTO farm.library_item_metadata_audit (farm_id, item_id, actor_account_id, prior_revision, new_revision, applied_fields, occurred_at)
           VALUES (${input.farmId}::uuid, ${input.itemId}::uuid, ${accountId}, ${current.metadataRevision}, ${item.metadataRevision}, ${fields}, ${now})`
         return { ok: true as const, item }

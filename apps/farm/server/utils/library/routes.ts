@@ -221,7 +221,10 @@ async function readItemMetadataBody(request: Request): Promise<unknown> {
     throw createError({ status: 415, message: 'Envie os dados em JSON.' })
   const maxBytes = 32768
   const length = request.headers.get('content-length')
-  if (length !== null && (!/^\d{1,6}$/.test(length) || Number(length) > maxBytes))
+  if (
+    length !== null &&
+    (!/^\d{1,6}$/.test(length) || Number(length) > maxBytes)
+  )
     throw createError({ status: 413, message: 'Solicitação muito grande.' })
   const reader = request.body?.getReader()
   if (!reader) throw invalid()
@@ -231,7 +234,9 @@ async function readItemMetadataBody(request: Request): Promise<unknown> {
   try {
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
-        reject(createError({ status: 408, message: 'Tempo de envio esgotado.' }))
+        reject(
+          createError({ status: 408, message: 'Tempo de envio esgotado.' }),
+        )
         void reader.cancel().catch(() => {})
       }, 5000)
     })
@@ -572,7 +577,9 @@ export async function libraryRoutes(
   }
 
   if (operation === 'item-metadata-update') {
-    const body = itemMetadataBody.safeParse(await readItemMetadataBody(event.req))
+    const body = itemMetadataBody.safeParse(
+      await readItemMetadataBody(event.req),
+    )
     if (!body.success) throw invalid()
     const result = await runtime.store.updateItemMetadata({
       ...authority,

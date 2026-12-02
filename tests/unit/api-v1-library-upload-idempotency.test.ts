@@ -48,6 +48,7 @@ import {
   type NewLibraryVersion,
 } from '../../apps/farm/server/services/integration-library.ts'
 import { PostgresIntegrationLibrary } from '../../apps/farm/server/storage/integration-library-postgres.ts'
+import type { IntegrationGrant } from '../../apps/farm/server/services/integration-apps.ts'
 import type { IntegrationPrincipal } from '../../apps/farm/server/utils/integration-auth.ts'
 import { uploadIntegrationLibrary } from '../../apps/farm/server/utils/integration-library-http.ts'
 
@@ -73,7 +74,7 @@ const NEW_AGENT = '44444444-4444-4444-8444-444444444444'
 const APP = '55555555-5555-4555-8555-555555555555'
 
 function principalFor(farms: string[]): IntegrationPrincipal {
-  const scopes = ['library:read', 'library:write']
+  const scopes: IntegrationGrant['scopes'] = ['library:read', 'library:write']
   return {
     appId: APP,
     scopes,
@@ -201,7 +202,12 @@ describe('rowless adapter compatibility', () => {
         // Memory has no blob bytes: server findOrCreate also invokes rewrite.
         const writes = mode === 'server' ? 4 : 2
         expect(retain.mock.calls).toEqual(
-          Array.from({ length: writes }, () => [sha(bytes), bytes, mode, target]),
+          Array.from({ length: writes }, () => [
+            sha(bytes),
+            bytes,
+            mode,
+            target,
+          ]),
         )
         expect(state.kept).toEqual(Array.from({ length: writes }, () => bytes))
         expect(state.serverPut).toHaveBeenCalledTimes(
@@ -300,9 +306,7 @@ describe('content identity', () => {
     store.seed(older)
     const service = new IntegrationLibraryService(store)
     for (let attempt = 0; attempt < 2; attempt += 1)
-      expect((await uploaded(upload(service, bytes))).version.id).toBe(
-        older.id,
-      )
+      expect((await uploaded(upload(service, bytes))).version.id).toBe(older.id)
     expect(await versionCount(store)).toBe(2)
   })
 
@@ -556,9 +560,7 @@ describe('failures keep nothing', () => {
 
   it('answers library-busy unchanged', async () => {
     const store = storeWith()
-    vi.spyOn(store.uploads, 'findOrCreate').mockRejectedValue(
-      new LibraryBusy(),
-    )
+    vi.spyOn(store.uploads, 'findOrCreate').mockRejectedValue(new LibraryBusy())
     expect(
       await upload(new IntegrationLibraryService(store), gcode('busy')),
     ).toEqual({

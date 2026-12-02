@@ -33,6 +33,7 @@ import {
   type IntegrationLibraryUploads,
 } from '../../apps/farm/server/services/integration-library.ts'
 import { PostgresIntegrationLibrary } from '../../apps/farm/server/storage/integration-library-postgres.ts'
+import type { IntegrationGrant } from '../../apps/farm/server/services/integration-apps.ts'
 import type { IntegrationPrincipal } from '../../apps/farm/server/utils/integration-auth.ts'
 import {
   disposablePostgres,
@@ -104,7 +105,10 @@ describe.skipIf(!postgresReady)('client references with PostgreSQL', () => {
           ARRAY['events:subscribe', 'library:read', 'library:write']::text[], 1, ${owner})`
       await root`INSERT INTO farm.integration_webhooks (id, app_id, url, events, signing_secret, created_at)
         VALUES (${hook}, ${app}, 'https://example.invalid/client-ref', ARRAY[${EVENT}]::text[], 'client-ref-secret', 1)`
-      const scopes = ['library:read', 'library:write']
+      const scopes: IntegrationGrant['scopes'] = [
+        'library:read',
+        'library:write',
+      ]
       const principal: IntegrationPrincipal = {
         appId: app,
         scopes,

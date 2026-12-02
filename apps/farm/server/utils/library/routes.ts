@@ -188,7 +188,11 @@ const text = (max: number) =>
     .refine((value) => !/[\p{Cc}\p{Cs}]/u.test(value))
 const itemMetadataBody = z
   .strictObject({
-    expectedMetadataRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    expectedMetadataRevision: z
+      .number()
+      .int()
+      .min(0)
+      .max(Number.MAX_SAFE_INTEGER),
     title: text(200).optional(),
     tags: z
       .array(z.string().trim())
@@ -196,9 +200,7 @@ const itemMetadataBody = z
       .refine(
         (tags) =>
           tags.length <= 32 &&
-          tags.every(
-            (tag) => tag.length <= 64 && !/[\p{Cc}\p{Cs}]/u.test(tag),
-          ),
+          tags.every((tag) => tag.length <= 64 && !/[\p{Cc}\p{Cs}]/u.test(tag)),
       )
       .optional(),
     notes: z.string().max(2000).optional(),

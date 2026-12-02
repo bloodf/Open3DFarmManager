@@ -6,10 +6,13 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 #   bash scripts/test-local-ci.sh --changed-tests [--plan] <base-sha> <head-sha>
 # Runs only the test files added or modified between merge-base(base, head) and
 # head. Unchanged contracts, related files and whole suites are not run.
-# Postgres, E2E, journey, Go, RTSP, simulator and other acceptance tests stay
-# defined but are held until the owner declares the whole project complete
-# (the default-closed guard in .github/workflows/ci.yml). They are listed as
-# deferred, never reported as covered.
+# The same exact selection runs after the owner declares whole-project
+# completion; completion never widens it to check:all or a whole unit suite.
+# When no test file changed, the gate reports an explicit skip. Postgres, E2E,
+# journey, Go, RTSP, simulator and other acceptance tests stay defined but are
+# held until that declaration (the default-closed guard in
+# .github/workflows/ci.yml). They are listed as deferred, never reported as
+# covered.
 held_acceptance='Postgres, E2E, journey, Go, RTSP, simulator, image and desktop acceptance are held until the owner declares whole-project completion; deferred, not waived.'
 pg_marker='OPENFARM_PG_BIN|initdb|pg_ctl|helpers/[A-Za-z0-9_./-]*postgres'
 fail_closed() {
@@ -78,7 +81,7 @@ changed_tests() {
   done < "$list"
   rm -f "$list"
   printf 'Changed-test selection %s..%s\n' "$merge_base" "$head"
-  ((${#report[@]})) || report=('No changed test files.')
+  ((${#report[@]})) || report=('SKIPPED: no test file was added or modified; no unit test ran.')
   printf '%s\n' "${report[@]}" "$held_acceptance"
   if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
     { printf '### Changed-test selection\n\n'; printf -- '- `%s`\n' "${report[@]}"

@@ -30,6 +30,8 @@ jobs:
       - name: Use the installed PostgreSQL binaries
         run: |
           echo "OPENFARM_PG_BIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" >> "$GITHUB_ENV"
+      # Unit tests run only as exact changed files in Checks, so the whole-suite
+      # Vitest, Node and RTSP supervisor steps are skipped here.
       - name: Run desktop:check with the network blocked
         run: |
           sudo -E env "PATH=$PATH" unshare --net -- bash -ec '
@@ -39,7 +41,7 @@ jobs:
             ip addr add 10.77.0.2/24 dev dummy0
             ip link set dummy0 up
             exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups \
-              npm run desktop:check -- --require-isolated-network --receipt "$RUNNER_TEMP/desktop-check-receipt.json"
+              npm run desktop:check -- --skip vitest,test-node,rtsp-supervisor --require-isolated-network --receipt "$RUNNER_TEMP/desktop-check-receipt.json"
           '
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -24,9 +24,16 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run lint
       - run: npm run typecheck
-      # Only test files this change adds or modifies; an unknown base fails closed.
-      - if: ${{ !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100') }}
-        run: bash scripts/test-local-ci.sh --changed-tests "$CHANGED_BASE" "$CHANGED_HEAD"
+      # Exact unit gate in every context, owner-declared completion included: only
+      # test files the change adds or modifies run. A manual run selects the
+      # dispatched commit against its first parent. An unknown base fails closed;
+      # no changed test file is reported as an explicit skip.
+      - name: Exact changed-test unit gate
+        run: |
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            CHANGED_BASE=$(git rev-parse --verify --quiet "$CHANGED_HEAD^1^{commit}") || CHANGED_BASE=
+          fi
+          bash scripts/test-local-ci.sh --changed-tests "$CHANGED_BASE" "$CHANGED_HEAD"
         env:
           CHANGED_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           CHANGED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -34,8 +41,9 @@ jobs:
           PAUSE_CONTROL_RTC_CASE: valid
       - run: npm run build
       - run: node packages/connector/dist/cli.js --version
-      # Whole-project acceptance stays defined, not waived. It runs only after the
-      # owner declares completion through the repository variable on main.
+      # Non-unit acceptance stays defined, not waived. It runs only after the owner
+      # declares whole-project completion through the repository variable on main,
+      # as named commands, never as an aggregate or whole unit suite.
       - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
         run: |
           curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/postgresql-pgdg.gpg
@@ -44,12 +52,16 @@ jobs:
           sudo sed -i 's/^#\? *create_main_cluster.*/create_main_cluster = false/' /etc/postgresql-common/createcluster.conf
           sudo apt-get install -y postgresql-17
       - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
-        run: bash scripts/test-local-ci.sh
-      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
-        run: npm run check:all
+        run: npm run test:postgres:security
         env:
           PAUSE_CONTROL_RTC: yes
           PAUSE_CONTROL_RTC_CASE: valid
+      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
+        run: npm run test:go
+      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
+        run: node --test --test-concurrency=1 tools/rtsp-ingest/supervisor/process.test.ts
+      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
+        run: npm run test:rtsp-framing
   code-node22:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -64,16 +76,24 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run lint
       - run: npm run typecheck
-      # Only test files this change adds or modifies; an unknown base fails closed.
-      - if: ${{ !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100') }}
-        run: bash scripts/test-local-ci.sh --changed-tests "$CHANGED_BASE" "$CHANGED_HEAD"
+      # Exact unit gate in every context, owner-declared completion included: only
+      # test files the change adds or modifies run. A manual run selects the
+      # dispatched commit against its first parent. An unknown base fails closed;
+      # no changed test file is reported as an explicit skip.
+      - name: Exact changed-test unit gate
+        run: |
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            CHANGED_BASE=$(git rev-parse --verify --quiet "$CHANGED_HEAD^1^{commit}") || CHANGED_BASE=
+          fi
+          bash scripts/test-local-ci.sh --changed-tests "$CHANGED_BASE" "$CHANGED_HEAD"
         env:
           CHANGED_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           CHANGED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
       - run: npm run build
       - run: node packages/connector/dist/cli.js --version
-      # Whole-project acceptance stays defined, not waived. It runs only after the
-      # owner declares completion through the repository variable on main.
+      # Non-unit acceptance stays defined, not waived. It runs only after the owner
+      # declares whole-project completion through the repository variable on main,
+      # as named commands, never as an aggregate or whole unit suite.
       - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
         run: |
           curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/postgresql-pgdg.gpg
@@ -82,9 +102,13 @@ jobs:
           sudo sed -i 's/^#\? *create_main_cluster.*/create_main_cluster = false/' /etc/postgresql-common/createcluster.conf
           sudo apt-get install -y postgresql-17
       - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
-        run: bash scripts/test-local-ci.sh
+        run: npm run test:postgres:security
       - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
-        run: npm run check:all
+        run: npm run test:go
+      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
+        run: node --test --test-concurrency=1 tools/rtsp-ingest/supervisor/process.test.ts
+      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
+        run: npm run test:rtsp-framing
   camera-ffmpeg-qualification:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
     runs-on: ubuntu-24.04

@@ -18,10 +18,20 @@ import {
   type StorageMode,
   type StorageUsage,
 } from './quota.ts'
+import {
+  normalizeItemMetadataPatch,
+  readItemMetadata,
+  updateItemMetadata,
+  validTag,
+  type ItemMetadataPatch,
+  type LibraryItemMetadata,
+} from './item-metadata.ts'
 import { DEFAULT_RETENTION_DAYS, lockLibraryBlob } from './retention.ts'
 
 export { DEFAULT_QUOTA_BYTES } from './quota.ts'
 export { DEFAULT_RETENTION_DAYS }
+export { MAX_TAG_LENGTH } from './item-metadata.ts'
+export type { LibraryItemMetadata }
 export type { StorageMode }
 export type LibraryFailure = {
   ok: false
@@ -106,17 +116,7 @@ export interface LibraryItem {
   archived: boolean
   createdAt: number
 }
-/** Mutable item metadata, separate from immutable version snapshots. */
-export interface LibraryItemMetadata extends LibraryItem {
-  notes: string
-  metadataRevision: number
-}
-export interface UpdateItemMetadataInput {
-  expectedMetadataRevision: number
-  title?: string
-  tags?: string[]
-  notes?: string
-}
+export type UpdateItemMetadataInput = ItemMetadataPatch
 export interface AddVersionInput {
   /** Existing item to add a version to; otherwise a new item is created from `title`. */
   itemId?: string
@@ -149,15 +149,10 @@ const sha256Pattern = /^[0-9a-f]{64}$/
 const writers = ['owner', 'admin', 'operator']
 const managers = ['owner', 'admin']
 const MAX_PAGE = 100
-/** Longest accepted tag, and the same bound for a suggestion prefix. */
-export const MAX_TAG_LENGTH = 64
 /** Suggestions returned when the caller does not ask for a count. */
 export const DEFAULT_TAG_SUGGESTION_LIMIT = 20
 /** Most suggestions one request may ask for. */
 export const MAX_TAG_SUGGESTION_LIMIT = 50
-/** A tag or a suggestion prefix: bounded length, no control or surrogate characters. */
-const validTag = (value: string) =>
-  value.length <= MAX_TAG_LENGTH && !/[\p{Cc}\p{Cs}]/u.test(value)
 
 /** Session lapsed or the clock regressed while the action ran; rejects the transaction. */
 class AuthorityLost extends Error {}
@@ -302,11 +297,11 @@ export class PostgresLibrary {
     return this.scoped<{ ok: true; item: LibraryItemMetadata }>(
       input,
       async (tx) => {
-        const rows = await tx<
-          LibraryItemMetadata[]
-        >`SELECT ${ITEM_COLUMNS(tx)}, notes, metadata_revision::float8 AS "metadataRevision"
-          FROM farm.library_items WHERE farm_id=${input.farmId}::uuid AND id=${input.itemId}::uuid`
-        const item = rows[0]
+        const item = await readItemMetadata(tx, {
+          farmId: input.farmId,
+          itemId: input.itemId,
+          visibility: 'all',
+        })
         return item
           ? { ok: true as const, item }
           : { ok: false as const, reason: 'not-found' as const }
@@ -317,58 +312,35 @@ export class PostgresLibrary {
   updateItemMetadata(
     input: Authority & { itemId: string; metadata: UpdateItemMetadataInput },
   ) {
-    const patch = input.metadata
-    const title = patch.title?.trim()
-    const tags =
-      patch.tags === undefined
-        ? undefined
-        : [...new Set(patch.tags.map((tag) => tag.trim()).filter(Boolean))]
-    const fields = (['title', 'tags', 'notes'] as const).filter(
-      (field) => patch[field] !== undefined,
-    )
-    if (
-      !uuid.test(input.itemId) ||
-      !Number.isSafeInteger(patch.expectedMetadataRevision) ||
-      patch.expectedMetadataRevision < 0 ||
-      fields.length === 0 ||
-      (title !== undefined &&
-        (!title || title.length > 200 || /[\p{Cc}\p{Cs}]/u.test(title))) ||
-      (tags !== undefined &&
-        (tags.length > 32 || tags.some((tag) => !validTag(tag)))) ||
-      (patch.notes !== undefined && patch.notes.length > 2000)
-    )
+    const patch = normalizeItemMetadataPatch(input.metadata)
+    if (!uuid.test(input.itemId) || !patch)
       return Promise.resolve({ ok: false, reason: 'invalid-input' } as const)
     return this.scoped<{ ok: true; item: LibraryItemMetadata }>(
       input,
       async (tx, member, accountId, now) => {
         if (!managers.includes(member.role))
           return { ok: false as const, reason: 'denied' as const }
-        const rows = await tx<
-          LibraryItemMetadata[]
-        >`SELECT ${ITEM_COLUMNS(tx)}, notes, metadata_revision::float8 AS "metadataRevision"
-          FROM farm.library_items WHERE farm_id=${input.farmId}::uuid AND id=${input.itemId}::uuid FOR UPDATE`
-        const current = rows[0]
-        if (!current)
-          return { ok: false as const, reason: 'not-found' as const }
-        if (current.metadataRevision !== patch.expectedMetadataRevision)
-          return { ok: false as const, reason: 'stale-revision' as const }
-        if (
-          !Number.isSafeInteger(current.metadataRevision) ||
-          current.metadataRevision >= Number.MAX_SAFE_INTEGER
-        )
-          return { ok: false as const, reason: 'storage-unavailable' as const }
-        const updated = await tx<
-          LibraryItemMetadata[]
-        >`UPDATE farm.library_items
-          SET title=${title ?? current.title}, tags=${tags ?? current.tags}, notes=${patch.notes ?? current.notes}, metadata_revision=metadata_revision+1
-          WHERE farm_id=${input.farmId}::uuid AND id=${input.itemId}::uuid AND metadata_revision=${patch.expectedMetadataRevision}
-          RETURNING ${ITEM_COLUMNS(tx)}, notes, metadata_revision::float8 AS "metadataRevision"`
-        const item = updated[0]
-        if (!item)
-          return { ok: false as const, reason: 'stale-revision' as const }
-        await tx`INSERT INTO farm.library_item_metadata_audit (farm_id, item_id, actor_account_id, prior_revision, new_revision, applied_fields, occurred_at)
-          VALUES (${input.farmId}::uuid, ${input.itemId}::uuid, ${accountId}, ${current.metadataRevision}, ${item.metadataRevision}, ${fields}, ${now})`
-        return { ok: true as const, item }
+        const result = await updateItemMetadata(tx, {
+          target: {
+            farmId: input.farmId,
+            itemId: input.itemId,
+            visibility: 'all',
+          },
+          patch,
+          audit: async (scoped, receipt) => {
+            await scoped`INSERT INTO farm.library_item_metadata_audit (farm_id, item_id, actor_account_id, prior_revision, new_revision, applied_fields, occurred_at)
+          VALUES (${receipt.farmId}::uuid, ${receipt.itemId}::uuid, ${accountId}, ${receipt.priorRevision}, ${receipt.newRevision}, ${[...receipt.fields]}, ${now})`
+          },
+        })
+        if (result.ok) return result
+        // The session shape keeps an exhausted revision as storage-unavailable.
+        return {
+          ok: false as const,
+          reason:
+            result.reason === 'revision-exhausted'
+              ? ('storage-unavailable' as const)
+              : result.reason,
+        }
       },
     )
   }

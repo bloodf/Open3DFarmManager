@@ -3,6 +3,7 @@ import type { Sql } from 'postgres'
 import {
   LibraryBusy,
   LibraryQuotaExceeded,
+  type IntegrationItemMetadataStore,
   type IntegrationLibraryStore,
   type LibraryAudit,
   type LibraryItemView,
@@ -19,6 +20,10 @@ import {
   quotaBasis,
   type StorageMode,
 } from '../utils/library/quota.ts'
+import {
+  readItemMetadata,
+  updateItemMetadata,
+} from '../utils/library/item-metadata.ts'
 import { lockLibraryBlob } from '../utils/library/retention.ts'
 import { LIBRARY_RELAY_MAX_READ } from '../../../../packages/farm-protocol/src/library-relay.ts'
 
@@ -101,6 +106,13 @@ function keepBlob(sql: Sql, file: LibraryFile, createdAt: number) {
     INSERT INTO farm.library_blobs (farm_id, sha256, size_bytes, storage_location, agent_id, created_at)
     VALUES (${file.farmId}::uuid, ${file.sha256}, ${file.sizeBytes}, ${file.mode}, ${file.agentId}, ${createdAt})
     ON CONFLICT (farm_id, sha256, storage_location, location_agent_id) DO UPDATE SET purged_at = NULL`
+}
+
+/** One app audit row, on the pool or inside a transaction. */
+async function insertAuditRow(sql: Sql, entry: LibraryAudit, now: number) {
+  await sql`
+      INSERT INTO farm.integration_audit (farm_id, app_id, printer_assignment_id, actor_kind, actor_id, action, resource_type, resource_id, outcome, occurred_at, details)
+      VALUES (${entry.farmId}::uuid, ${entry.appId}::uuid, NULL, 'app', ${entry.appId}, ${entry.action}, ${entry.resourceType}, ${entry.resourceId}, ${entry.outcome}, ${now}, ${sql.json(entry.details)})`
 }
 
 /**
@@ -483,8 +495,35 @@ export class PostgresIntegrationLibrary implements IntegrationLibraryStore {
   }
 
   async insertAudit(entry: LibraryAudit, now: number) {
-    await this.sql`
-      INSERT INTO farm.integration_audit (farm_id, app_id, printer_assignment_id, actor_kind, actor_id, action, resource_type, resource_id, outcome, occurred_at, details)
-      VALUES (${entry.farmId}::uuid, ${entry.appId}::uuid, NULL, 'app', ${entry.appId}, ${entry.action}, ${entry.resourceType}, ${entry.resourceId}, ${entry.outcome}, ${now}, ${this.sql.json(entry.details)})`
+    await insertAuditRow(this.sql, entry, now)
+  }
+
+  /**
+   * Mutable item metadata through the shared library item functions. Archived
+   * items are concealed. The change and its app audit row commit in one
+   * transaction; an audit failure rejects it and nothing is kept.
+   */
+  readonly itemMetadata: IntegrationItemMetadataStore = {
+    farmOf: async (itemId) => {
+      const rows = await this.sql<{ farmId: string }[]>`
+        SELECT farm_id::text AS "farmId" FROM farm.library_items
+        WHERE id = ${itemId}::uuid AND archived = false`
+      return rows[0]?.farmId ?? null
+    },
+    read: ({ farmId, itemId }) =>
+      readItemMetadata(this.sql, {
+        farmId,
+        itemId,
+        visibility: 'unarchived',
+      }),
+    update: ({ farmId, itemId, patch, audit, now }) =>
+      this.sql.begin((tx) =>
+        updateItemMetadata(tx as unknown as Sql, {
+          target: { farmId, itemId, visibility: 'unarchived' },
+          patch,
+          audit: (scoped, receipt) =>
+            insertAuditRow(scoped, audit(receipt), now),
+        }),
+      ),
   }
 }

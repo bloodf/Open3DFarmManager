@@ -137,6 +137,9 @@ const writers = ['owner', 'admin', 'operator']
 const managers = ['owner', 'admin']
 const MAX_PAGE = 100
 
+/** Session lapsed or the clock regressed while the action ran; rejects the transaction. */
+class AuthorityLost extends Error {}
+
 const ITEM_COLUMNS = (tx: Sql) =>
   tx`id, title, tags, archived, created_at::float8 AS "createdAt"`
 /** `lite` drops the thumbnail payload (up to 256 KiB per version) from lists. */
@@ -220,12 +223,14 @@ export class PostgresLibrary {
           now,
           input.policy,
         )
-        if (now < firstAt || !current.ok)
-          return { ok: false as const, reason: 'unauthorized' as const }
+        // Throwing (not returning) makes the driver roll back the action's writes.
+        if (now < firstAt || !current.ok) throw new AuthorityLost()
         await tx`UPDATE farm.account_sessions SET last_seen_at=${current.touchAt} WHERE id=${input.sessionRecordId}`
         return result
       })
-    } catch {
+    } catch (error) {
+      if (error instanceof AuthorityLost)
+        return { ok: false, reason: 'unauthorized' }
       return { ok: false, reason: 'storage-unavailable' }
     } finally {
       this.inflight--

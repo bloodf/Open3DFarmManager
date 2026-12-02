@@ -352,6 +352,11 @@ const policies: RoutePolicy[] = [
     scopes: ['library:read'],
   },
   {
+    method: 'GET',
+    path: /^\/library\/[^/]+\/versions$/,
+    scopes: ['library:read'],
+  },
+  {
     method: 'PATCH',
     path: /^\/library\/[^/]+\/metadata$/,
     scopes: ['library:write'],

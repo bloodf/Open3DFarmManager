@@ -531,6 +531,58 @@ response, read the item again and decide whether to send a new change.
 Versions, hashes, sizes and extracted file metadata never change, and no file
 or Connector is read, in either storage mode.
 
+### Library item versions
+
+`GET /library/{itemId}/versions` (`library:read`) is an additive v1 route
+that lists an item's immutable versions. It needs a farm-wide grant for the
+item's farm, checked before any version is read. Each entry has exactly the
+`LibraryVersion` shape of `latest`; raw file metadata, thumbnails, file
+locations, Connector IDs and file bytes are never included.
+
+```json
+{
+  "data": [
+    {
+      "id": "…",
+      "itemId": "…",
+      "versionNumber": 3,
+      "sha256": "…",
+      "sizeBytes": 128,
+      "storageLocation": "server",
+      "originalName": "bracket.gcode",
+      "kind": "gcode",
+      "plateCount": 1,
+      "createdAt": 1767225600000
+    }
+  ],
+  "nextCursor": "…"
+}
+```
+
+Versions are ordered by `versionNumber` descending, with `id` descending
+breaking ties. Deleted versions are not listed. `limit` is 1-100 (default 50)
+and `cursor` is the previous page's `nextCursor`; no other query parameter is
+accepted and each may appear once. `nextCursor` is `null` on the last page,
+and a page past the last version has an empty `data`. Pages are keyset
+pages: a version uploaded while paging appears only when the list is read
+from the start again and never repeats an earlier row, and a version deleted
+while paging is skipped. A cursor is bound to its item.
+
+| Status | When                                                                                                                                     |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 200    | One page of versions, possibly empty.                                                                                                    |
+| 400    | `invalid-request`: item ID not a UUID, unknown or repeated query parameter, bad `limit`, or a malformed cursor or one from another item. |
+| 401    | `invalid-token`.                                                                                                                         |
+| 403    | `insufficient-scope`: the token lacks `library:read`.                                                                                    |
+| 404    | `not-found`: unknown, archived or other-farm item, or a printer-only grant. Existence is not revealed.                                   |
+| 503    | `service-unavailable`: library storage is unavailable.                                                                                   |
+
+The list reads version metadata only, in both storage modes; no file,
+Connector or printer is contacted. A listed version's file may already have
+been purged by retention, so a listing never promises the file is still
+available: a replay of such a version is still refused. Item metadata changes
+do not change versions.
+
 ### Resin artifacts
 
 `GET /library?farmId=…` publishes `resinArtifactFormats`. Each entry

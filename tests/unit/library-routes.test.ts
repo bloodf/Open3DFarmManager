@@ -19,13 +19,15 @@ import {
   type LibraryRuntime,
   type LibraryStore,
 } from '../../apps/farm/server/utils/library/routes.ts'
-import type {
-  LibraryItem,
-  LibraryLocation,
-  LibrarySettings,
-  LibraryVersion,
-  StorageMode,
+import {
+  PostgresLibrary,
+  type LibraryItem,
+  type LibraryLocation,
+  type LibrarySettings,
+  type LibraryVersion,
+  type StorageMode,
 } from '../../apps/farm/server/utils/library/store.ts'
+import type { Sql } from 'postgres'
 import type { AuthRuntime } from '../../apps/farm/server/utils/auth/runtime.ts'
 import { serveTestServer, type TestServer } from './serve.ts'
 
@@ -1366,5 +1368,103 @@ describe('farm boundary and session', () => {
     )
     expect(noOrigin.status).toBe(403)
     expect(store.settings.size).toBe(0)
+  })
+})
+
+/**
+ * Unit mock of the postgres.js transaction contract: the begin callback's
+ * resolution commits, its rejection rolls back. This proves the callback's
+ * control flow only; actual PostgreSQL rollback and locking are not exercised.
+ */
+describe('PostgresLibrary authority recheck after a mutation', () => {
+  const session = {
+    id: 'sess_1',
+    accountId: 'acct_1',
+    accountVersion: 1,
+    createdAt: 1_000,
+    lastSeenAt: 1_000,
+    absoluteExpiresAt: 10_000,
+    revokedAt: null,
+  }
+  const versionId = '44444444-4444-4444-8444-444444444444'
+  const authority = {
+    sessionRecordId: session.id,
+    policy: { idleTimeoutMs: 100 },
+    farmId: farmA,
+    versionId,
+  }
+
+  function stubSql(failVersionUpdate = false) {
+    const queries: string[] = []
+    const settled: ('resolved' | 'rejected')[] = []
+    const tx = async (strings: TemplateStringsArray) => {
+      const query = strings.join('?')
+      queries.push(query)
+      if (query.includes('FROM farm.session_accounts'))
+        return [{ id: 'acct_1', sessionVersion: 1, disabled: false }]
+      if (query.includes('FROM farm.account_sessions')) return [session]
+      if (query.includes('FROM farm.memberships'))
+        return [{ role: 'owner', revoked_at: null }]
+      if (query.includes('UPDATE farm.library_versions')) {
+        if (failVersionUpdate) throw new Error('connection reset')
+        return [{ deletedAt: 1_050 }]
+      }
+      return []
+    }
+    const sql = {
+      begin: async (callback: (t: typeof tx) => Promise<unknown>) => {
+        try {
+          const result = await callback(tx)
+          settled.push('resolved')
+          return result
+        } catch (error) {
+          settled.push('rejected')
+          throw error
+        }
+      },
+    } as unknown as Sql
+    return { sql, queries, settled }
+  }
+  /** First reading authorizes; the second is taken after the action ran. */
+  const clockOf = (...times: number[]) => {
+    const queue = [...times]
+    return () => queue.shift() ?? Number.NaN
+  }
+
+  test('a session still valid after the delete resolves the callback and touches the session', async () => {
+    const { sql, queries, settled } = stubSql()
+    const library = new PostgresLibrary(sql, clockOf(1_050, 1_060))
+    const result = await library.softDeleteVersion(authority)
+    expect(result).toEqual({ ok: true, deletedAt: 1_050 })
+    expect(settled).toEqual(['resolved'])
+    expect(queries.at(-1)).toContain('UPDATE farm.account_sessions')
+  })
+
+  test('a session that idles out during the delete rejects the callback and answers unauthorized', async () => {
+    const { sql, queries, settled } = stubSql()
+    // 1_100 - lastSeenAt 1_000 reaches the 100 ms idle timeout.
+    const library = new PostgresLibrary(sql, clockOf(1_050, 1_100))
+    const result = await library.softDeleteVersion(authority)
+    expect(result).toEqual({ ok: false, reason: 'unauthorized' })
+    expect(settled).toEqual(['rejected'])
+    expect(queries.join('\n')).toContain('UPDATE farm.library_versions')
+    expect(queries.join('\n')).not.toContain('UPDATE farm.account_sessions')
+  })
+
+  test('a clock that moves backwards during the delete rejects the callback and answers unauthorized', async () => {
+    const { sql, settled } = stubSql()
+    // 1_040 still passes the session policy alone; only the regression refuses it.
+    const library = new PostgresLibrary(sql, clockOf(1_050, 1_040))
+    const result = await library.softDeleteVersion(authority)
+    expect(result).toEqual({ ok: false, reason: 'unauthorized' })
+    expect(settled).toEqual(['rejected'])
+  })
+
+  test('a failing SQL statement still answers storage-unavailable', async () => {
+    const { sql, settled } = stubSql(true)
+    const library = new PostgresLibrary(sql, clockOf(1_050, 1_060))
+    const result = await library.softDeleteVersion(authority)
+    expect(result).toEqual({ ok: false, reason: 'storage-unavailable' })
+    expect(settled).toEqual(['rejected'])
   })
 })

@@ -572,4 +572,279 @@ describe.skipIf(!postgresReady)('with PostgreSQL', () => {
       expect(disk(f.second).has(sha(bytes))).toBe(true)
     },
   )
+
+  // #994: the durable library.version.created capture of migration 0133.
+  describe('#994: library.version.created webhook capture', () => {
+    const EVENT = 'library.version.created'
+    const CAPTURE = '0133_library_version_created_webhook'
+
+    /** An app with one webhook subscription and one grant, as the owner made it. */
+    async function subscriber(
+      f: { farm: string; owner: string },
+      grant: {
+        farmId?: string
+        printer?: string
+        scope?: string
+        event?: string
+      } = {},
+    ) {
+      const app = randomUUID()
+      const grantId = randomUUID()
+      const hook = randomUUID()
+      await root`INSERT INTO farm.integration_apps (id, farm_id, name, sandbox, created_at, created_by)
+        VALUES (${app}, ${f.farm}, 'rv 994 hook', false, 1, ${f.owner})`
+      await root`INSERT INTO farm.integration_app_grants (id, app_id, farm_id, printer_assignment_id, scopes, created_at, created_by)
+        VALUES (${grantId}, ${app}, ${grant.farmId ?? f.farm}, ${grant.printer ?? null},
+          ARRAY[${grant.scope ?? 'events:subscribe'}]::text[], 1, ${f.owner})`
+      await root`INSERT INTO farm.integration_webhooks (id, app_id, url, events, signing_secret, created_at)
+        VALUES (${hook}, ${app}, 'https://example.invalid/rv-994', ARRAY[${grant.event ?? EVENT}]::text[], 'rv-994-secret', 1)`
+      return { app, grant: grantId, hook }
+    }
+
+    /** The farm's queued library.version.created rows, one per subscription. */
+    const queued = (farm: string) =>
+      root<
+        {
+          subscription: string
+          event: string
+          printer: string | null
+          status: string
+          body: Record<string, unknown>
+        }[]
+      >`
+        SELECT subscription_id::text AS subscription, event_id::text AS event,
+          printer_id::text AS printer, status, body
+        FROM farm.integration_webhook_outbox
+        WHERE farm_id = ${farm} AND body->>'type' = ${EVENT}
+        ORDER BY subscription_id`.then((rows) => [...rows])
+
+    const printerOf = async (farm: string) => {
+      const [row] = await root<{ id: string }[]>`
+        SELECT id::text AS id FROM farm.printer_assignments WHERE farm_id = ${farm}`
+      return row!.id
+    }
+
+    /**
+     * A blob, item and version row, as the integration upload inserts them.
+     * Each statement binds only the values it uses.
+     */
+    const versionRow = (farm: string, agent: string) => {
+      const item = randomUUID()
+      const version = randomUUID()
+      const digest = sha(Buffer.from(randomUUID()))
+      const insert = (uploadedBy: string): [string, string[]][] => [
+        [
+          `INSERT INTO farm.library_items (id, farm_id, title, tags, created_by, created_at)
+            VALUES ($1::uuid, $2::uuid, 'rv 994 row', '{}', $3, 1)`,
+          [item, farm, uploadedBy],
+        ],
+        [
+          `INSERT INTO farm.library_blobs (farm_id, sha256, size_bytes, storage_location, agent_id, created_at)
+            VALUES ($1::uuid, $2, 16, 'connector', $3::uuid, 1)`,
+          [farm, digest, agent],
+        ],
+        [
+          `INSERT INTO farm.library_versions (id, farm_id, item_id, version_number, sha256, size_bytes, storage_location, agent_id, original_name, kind, plate_count, metadata, notes, uploaded_by, created_at)
+            VALUES ($1::uuid, $2::uuid, $3::uuid, 1, $4, 16, 'connector', $5::uuid, 'row.gcode', 'gcode', 1, '{}', '', $6, 1)`,
+          [version, farm, item, digest, agent, uploadedBy],
+        ],
+      ]
+      return { version, insert }
+    }
+
+    it('#994: a new integration upload queues one exact event for each farm-wide subscriber only', async () => {
+      const f = await farmFixture()
+      const other = randomUUID()
+      await root`INSERT INTO farm.farms (id, sandbox) VALUES (${other}, false)`
+      const farmWide = await subscriber(f)
+      const second = await subscriber(f)
+      const printerOnly = await subscriber(f, {
+        printer: await printerOf(f.farm),
+      })
+      const foreign = await subscriber(f, { farmId: other })
+      const unscoped = await subscriber(f, { scope: 'library:read' })
+      const unsubscribed = await subscriber(f, { event: 'inventory.changed' })
+      const disabled = await subscriber(f)
+      await root`UPDATE farm.integration_app_grants SET disabled_at = 2, disabled_reason = 'revoked'
+        WHERE id = ${disabled.grant}`
+      const revoked = await subscriber(f)
+      await root`UPDATE farm.integration_apps SET revoked_at = 2 WHERE id = ${revoked.app}`
+
+      const library = new IntegrationLibraryService(
+        new PostgresIntegrationLibrary(api),
+      )
+      const bytes = gcode(`created ${f.farm}`)
+      const uploaded = await f.upload(library, bytes)
+      if (!uploaded.ok) throw new Error(uploaded.problem)
+      expect(uploaded.value.deduplicated).toBe(false)
+
+      const rows = await queued(f.farm)
+      expect(rows.map(({ subscription }) => subscription).sort()).toEqual(
+        [farmWide.hook, second.hook].sort(),
+      )
+      for (const ineligible of [
+        printerOnly,
+        foreign,
+        unscoped,
+        unsubscribed,
+        disabled,
+        revoked,
+      ])
+        expect(rows.map(({ subscription }) => subscription)).not.toContain(
+          ineligible.hook,
+        )
+      // One event id for the one inserted version, shared by its subscribers.
+      expect(new Set(rows.map(({ event }) => event)).size).toBe(1)
+      for (const row of rows) {
+        expect(row.printer).toBeNull()
+        expect(row.status).toBe('pending')
+        // Exactly the advertised envelope and five data fields.
+        expect(row.body).toEqual({
+          id: row.event,
+          type: EVENT,
+          occurredAt: expect.any(Number),
+          data: {
+            farmId: f.farm,
+            itemId: uploaded.value.item.id,
+            versionId: uploaded.value.version.id,
+            storageMode: uploaded.value.storageMode,
+            sha256: sha(bytes),
+          },
+        })
+      }
+      // Nothing for another farm's subscribers.
+      expect(await queued(other)).toEqual([])
+
+      // A repeated upload returns the existing version and queues nothing new.
+      const repeated = await f.upload(library, bytes)
+      if (!repeated.ok) throw new Error(repeated.problem)
+      expect(repeated.value.deduplicated).toBe(true)
+      expect(repeated.value.version.id).toBe(uploaded.value.version.id)
+      expect(await queued(f.farm)).toEqual(rows)
+
+      // A version deletion is an update, never a creation event.
+      await root`UPDATE farm.library_versions SET deleted_at = ${Date.now()}
+        WHERE id = ${uploaded.value.version.id}`
+      expect(await queued(f.farm)).toEqual(rows)
+    })
+
+    it('#994: a rolled-back integration version leaves no queued event', async () => {
+      const f = await farmFixture()
+      const hook = await subscriber(f)
+      const row = versionRow(f.farm, f.first)
+      const rollback = new Error('rv-994 rollback')
+      let inside: { subscription: string }[] = []
+      await expect(
+        root.begin(async (tx) => {
+          // The inherited integration login role, as the upload path runs.
+          await tx`SET LOCAL ROLE rv_940f_api`
+          for (const [statement, values] of row.insert('integration'))
+            await tx.unsafe(statement, values)
+          await tx`RESET ROLE`
+          const captured = await tx`
+            SELECT subscription_id::text AS subscription
+            FROM farm.integration_webhook_outbox
+            WHERE farm_id = ${f.farm} AND body #>> '{data,versionId}' = ${row.version}`
+          inside = captured.map(({ subscription }) => ({
+            subscription: String(subscription),
+          }))
+          throw rollback
+        }),
+      ).rejects.toBe(rollback)
+      // Captured in the version's own transaction, and gone with it.
+      expect(inside).toEqual([{ subscription: hook.hook }])
+      expect(await queued(f.farm)).toEqual([])
+      expect(
+        await root`SELECT 1 FROM farm.library_versions WHERE id = ${row.version}`,
+      ).toHaveLength(0)
+    })
+
+    it('#994: session, seed and marker-only versions queue no event', async () => {
+      const f = await farmFixture()
+      await subscriber(f)
+
+      // The farm library role, even with the integration marker: the marker
+      // alone never authorizes the capture.
+      const marked = versionRow(f.farm, f.first)
+      await root.begin(async (tx) => {
+        await tx`SET LOCAL ROLE farm_library`
+        for (const [statement, values] of marked.insert('integration'))
+          await tx.unsafe(statement, values)
+      })
+      // A session upload (account uploader) and a sandbox seed row.
+      for (const uploadedBy of [f.owner, 'sandbox']) {
+        const other = versionRow(f.farm, f.first)
+        await root.begin(async (tx) => {
+          for (const [statement, values] of other.insert(uploadedBy))
+            await tx.unsafe(statement, values)
+        })
+      }
+      // The integration role without the marker.
+      const unmarked = versionRow(f.farm, f.first)
+      await root.begin(async (tx) => {
+        await tx`SET LOCAL ROLE rv_940f_api`
+        for (const [statement, values] of unmarked.insert('sandbox'))
+          await tx.unsafe(statement, values)
+      })
+      expect(
+        await root`SELECT 1 FROM farm.library_versions WHERE farm_id = ${f.farm}`,
+      ).toHaveLength(4)
+      expect(await queued(f.farm)).toEqual([])
+    })
+
+    // Last in this database: rolls 0133 back, then forward again.
+    it('#994: rolling 0133 back removes only its capture and keeps queued events', async () => {
+      const f = await farmFixture()
+      await subscriber(f)
+      const library = new IntegrationLibraryService(
+        new PostgresIntegrationLibrary(api),
+      )
+      const before = await f.upload(library, gcode(`before down ${f.farm}`))
+      if (!before.ok) throw new Error(before.problem)
+      const kept = await queued(f.farm)
+      expect(kept).toHaveLength(1)
+      const triggers = () =>
+        root<{ table: string; name: string }[]>`
+          SELECT c.relname AS table, t.tgname AS name
+          FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'farm' AND NOT t.tgisinternal
+          ORDER BY c.relname, t.tgname`.then((rows) => [...rows])
+      const all = await triggers()
+      expect(all).toContainEqual({
+        table: 'library_versions',
+        name: 'integration_library_version_created',
+      })
+
+      const catalog = await loadMigrationCatalog()
+      const position = catalog.findIndex(({ id }) => id === CAPTURE)
+      expect(position).toBeGreaterThanOrEqual(0)
+      const through = (index: number) => catalog.slice(0, index + 1)
+      for (let index = catalog.length - 1; index >= position; index--)
+        await runMigrations(root, through(index), {
+          kind: 'down',
+          expectedLastId: catalog[index]!.id,
+        })
+      try {
+        if (position === catalog.length - 1)
+          // Every other trigger, including the existing capture, is kept.
+          expect(await triggers()).toEqual(
+            all.filter(
+              ({ name }) => name !== 'integration_library_version_created',
+            ),
+          )
+        expect(
+          await root`SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'farm' AND p.proname = 'integration_library_version_capture'`,
+        ).toHaveLength(0)
+        expect(await queued(f.farm)).toEqual(kept)
+        const after = await f.upload(library, gcode(`after down ${f.farm}`))
+        if (!after.ok) throw new Error(after.problem)
+        expect(await queued(f.farm)).toEqual(kept)
+      } finally {
+        await runMigrations(root, catalog, { kind: 'up' })
+      }
+      expect(await triggers()).toEqual(all)
+    })
+  })
 })

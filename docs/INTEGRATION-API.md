@@ -804,6 +804,51 @@ production WebSocket inbox and physical printers require separate
 validation. The Node contract entry point runs the Vitest suite and
 propagates failures.
 
+### Sandbox library demo
+
+A newly created Compose sandbox seeds one demo library item with two versions.
+Both files are synthetic and recorded as purged from the Connector: no file is
+stored, neither version can be replayed, and no printer is involved. Version 1
+(`sandbox-thumbnail.gcode`) has a stored thumbnail; version 2
+(`sandbox-thumbnail-v2.gcode`) has none. The seed runs only when the sandbox is
+created, so an existing sandbox does not gain version 2 by being restarted.
+`node scripts/sandbox.ts down` followed by a new start recreates it, and deletes
+all of that sandbox's data.
+
+The commands below are examples for a later manual acceptance run; they were not
+executed when this section was written. Set `API` to the sandbox's
+`/api/integrations/v1` base URL, `CA` to its TLS certificate, `FARM_ID` to
+`farmId` from the sandbox's `client.json`, and `TOKEN` to an access token for
+that client (see [Authenticate](#authenticate)).
+
+```sh
+# 1. Find the item: its latest.originalName is sandbox-thumbnail-v2.gcode.
+#    Follow nextCursor if it is not on the first page, then set ITEM_ID.
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" "$API/library?farmId=$FARM_ID"
+
+# 2. Read the metadata, then change it with the metadataRevision just read.
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" "$API/library/$ITEM_ID/metadata"
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" -X PATCH \
+  -H 'Content-Type: application/json' \
+  -d "{\"expectedMetadataRevision\":$REVISION,\"notes\":\"Sandbox acceptance\"}" \
+  "$API/library/$ITEM_ID/metadata"
+
+# 3. First page: version 2 and a nextCursor. Set CURSOR to it.
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" "$API/library/$ITEM_ID/versions?limit=1"
+
+# 4. Second page: version 1 and a null nextCursor. Set VERSION_ID to its id.
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" \
+  "$API/library/$ITEM_ID/versions?limit=1&cursor=$CURSOR"
+
+# 5. Fetch version 1's thumbnail.
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" \
+  --output thumbnail.png "$API/library/versions/$VERSION_ID/thumbnail"
+```
+
+The page results assume nobody has added or deleted versions of the demo item.
+A run of these commands exercises the sandbox API only; it is not evidence of
+hardware behaviour or file delivery.
+
 ## Versioning and compatibility
 
 The major version is in the path (`/api/integrations/v1`). Compatible additions

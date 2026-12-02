@@ -585,6 +585,36 @@ been purged by retention, so a listing never promises the file is still
 available: a replay of such a version is still refused. Item metadata changes
 do not change versions.
 
+### Delete a library version
+
+`DELETE /library/versions/{versionId}` (`library:write`) is an additive v1
+route that soft-deletes one version. It needs a farm-wide grant for the
+version's farm and takes no query and no body. Only the deletion mark changes,
+with an app audit entry (`library.changed` on the version, `operation`
+`version.deleted`) in the same transaction. No file, Connector copy, print or
+printer command is touched; the farm's retention purges the file after its
+retention window and keeps files that unresolved jobs still use.
+
+A version is in use while an integration print job that names it is held
+(until rejected or expired), or submitted without its original job envelope,
+or with that envelope pending, sending, sent, delivered, started or
+`outcome-unknown`. A `failed` envelope whose detail is `outcome-unknown`, and
+any other or future state, also keep it. Only a known final state of the
+original job envelope (`completed`, `cancelled`, `refused`, `rejected`,
+`expired` or a known `failed`) releases a job; acknowledgements of actions such
+as cancel do not. Every matching job must be released.
+
+| Status | When                                                                                                      |
+| ------ | --------------------------------------------------------------------------------------------------------- |
+| 204    | The version is marked deleted. Empty body, `Cache-Control: no-store`.                                     |
+| 400    | `invalid-request`: version ID not a UUID, or a query string.                                              |
+| 401    | `invalid-token`.                                                                                          |
+| 403    | `insufficient-scope`: the token lacks `library:write`.                                                    |
+| 404    | `not-found`: unknown, already deleted or other-farm version, or a printer-only grant.                     |
+| 409    | `library-version-in-use`: an unresolved print job uses the version. Nothing changed; retry after it ends. |
+| 429    | `rate-limited`.                                                                                           |
+| 503    | `service-unavailable`: library storage, or the deletion's audit entry, could not be stored.               |
+
 ### Resin artifacts
 
 `GET /library?farmId=…` publishes `resinArtifactFormats`. Each entry

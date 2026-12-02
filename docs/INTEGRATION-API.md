@@ -531,6 +531,60 @@ response, read the item again and decide whether to send a new change.
 Versions, hashes, sizes and extracted file metadata never change, and no file
 or Connector is read, in either storage mode.
 
+### Library item versions
+
+`GET /library/{itemId}/versions` (`library:read`) is an additive v1 route
+that lists an item's immutable versions. It needs a farm-wide grant for the
+item's farm, checked before any version is read. Each entry has exactly the
+`LibraryVersion` shape of `latest`; raw file metadata, thumbnails, file
+locations, Connector IDs and file bytes are never included.
+
+```json
+{
+  "data": [
+    {
+      "id": "…",
+      "itemId": "…",
+      "versionNumber": 3,
+      "sha256": "…",
+      "sizeBytes": 128,
+      "storageLocation": "server",
+      "originalName": "bracket.gcode",
+      "kind": "gcode",
+      "plateCount": 1,
+      "createdAt": 1767225600000
+    }
+  ],
+  "nextCursor": "…"
+}
+```
+
+Versions are ordered by `versionNumber` descending, with `id` descending
+breaking ties. Deleted versions are not listed. `limit` is 1-100 (default 50)
+and `cursor` is the previous page's `nextCursor`; no other query parameter is
+accepted and each may appear once. `nextCursor` is `null` on the last page,
+and a page past the last version has an empty `data`. Pages are keyset
+pages: a version uploaded while paging appears only when the list is read
+from the start again and never repeats an earlier row, and a version deleted
+while paging is skipped. A cursor is bound to its item, and its version
+number must be 1-2147483647 (the stored integer range); any other cursor
+answers 400.
+
+| Status | When                                                                                                                                     |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 200    | One page of versions, possibly empty.                                                                                                    |
+| 400    | `invalid-request`: item ID not a UUID, unknown or repeated query parameter, bad `limit`, or a malformed cursor or one from another item. |
+| 401    | `invalid-token`.                                                                                                                         |
+| 403    | `insufficient-scope`: the token lacks `library:read`.                                                                                    |
+| 404    | `not-found`: unknown, archived or other-farm item, or a printer-only grant. Existence is not revealed.                                   |
+| 503    | `service-unavailable`: library storage is unavailable.                                                                                   |
+
+The list reads version metadata only, in both storage modes; no file,
+Connector or printer is contacted. A listed version's file may already have
+been purged by retention, so a listing never promises the file is still
+available: a replay of such a version is still refused. Item metadata changes
+do not change versions.
+
 ### Resin artifacts
 
 `GET /library?farmId=…` publishes `resinArtifactFormats`. Each entry
@@ -749,6 +803,50 @@ The fixture uses in-memory stores and a test inbox. The Compose sandbox,
 production WebSocket inbox and physical printers require separate
 validation. The Node contract entry point runs the Vitest suite and
 propagates failures.
+
+### Sandbox library demo
+
+A newly created Compose sandbox seeds one demo library item with two versions.
+Both files are synthetic and recorded as purged from the Connector: no file is
+stored, neither version can be replayed, and no printer is involved. Version 1
+(`sandbox-thumbnail.gcode`) has a stored thumbnail; version 2
+(`sandbox-thumbnail-v2.gcode`) has none. The demo is seeded only when a sandbox is
+newly created. Restarting an existing sandbox does not add version 2, and the
+existing sandbox's data must be preserved.
+
+The commands below are examples for a later manual acceptance run; they were not
+executed when this section was written. Set `API` to the sandbox's
+`/api/integrations/v1` base URL, `CA` to its TLS certificate, `FARM_ID` to
+`farmId` from the sandbox's `client.json`, and `TOKEN` to an access token for
+that client (see [Authenticate](#authenticate)).
+
+```sh
+# 1. Find the item: its latest.originalName is sandbox-thumbnail-v2.gcode.
+#    Follow nextCursor if it is not on the first page, then set ITEM_ID.
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" "$API/library?farmId=$FARM_ID"
+
+# 2. Read the metadata, then change it with the metadataRevision just read.
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" "$API/library/$ITEM_ID/metadata"
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" -X PATCH \
+  -H 'Content-Type: application/json' \
+  -d "{\"expectedMetadataRevision\":$REVISION,\"notes\":\"Sandbox acceptance\"}" \
+  "$API/library/$ITEM_ID/metadata"
+
+# 3. First page: version 2 and a nextCursor. Set CURSOR to it.
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" "$API/library/$ITEM_ID/versions?limit=1"
+
+# 4. Second page: version 1 and a null nextCursor. Set VERSION_ID to its id.
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" \
+  "$API/library/$ITEM_ID/versions?limit=1&cursor=$CURSOR"
+
+# 5. Fetch version 1's thumbnail.
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" \
+  --output thumbnail.png "$API/library/versions/$VERSION_ID/thumbnail"
+```
+
+The page results assume nobody has added or deleted versions of the demo item.
+A run of these commands exercises the sandbox API only; it is not evidence of
+hardware behaviour or file delivery.
 
 ## Versioning and compatibility
 

@@ -133,6 +133,45 @@ export async function readIntegrationLibraryItem(
   }
 }
 
+/**
+ * GET /library/{itemId}/versions. Only `limit` and `cursor`, each at most once.
+ * The service checks the cursor and authorizes the item's farm before any
+ * version is read.
+ */
+export async function listIntegrationLibraryVersions(
+  request: Request,
+  principal: IntegrationPrincipal,
+  itemId: string,
+  headers?: HeadersInit,
+) {
+  const { params, keys } = queryOf(request.url)
+  const limits = params.getAll('limit')
+  const cursors = params.getAll('cursor')
+  const limit = limits[0] ?? '50'
+  const cursor = cursors[0] ?? null
+  if (
+    keys.some((key) => !['limit', 'cursor'].includes(key)) ||
+    limits.length > 1 ||
+    cursors.length > 1 ||
+    !/^(?:[1-9]\d?|100)$/.test(limit) ||
+    (cursor !== null && !/^[A-Za-z0-9_-]{1,512}$/.test(cursor))
+  )
+    return integrationProblem('invalid-request', headers)
+  try {
+    const { service } = await runtimeService()
+    const result = await service.versions(
+      principal,
+      itemId.toLowerCase(),
+      cursor,
+      Number(limit),
+    )
+    if (!result.ok) return problem(result.problem, headers)
+    return result.value
+  } catch {
+    return integrationProblem('service-unavailable', headers)
+  }
+}
+
 /** Metadata responses describe a mutable resource: never cached. */
 function noStore(headers?: HeadersInit) {
   const responseHeaders = new Headers(headers)

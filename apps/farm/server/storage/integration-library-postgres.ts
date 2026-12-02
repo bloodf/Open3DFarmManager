@@ -11,6 +11,7 @@ import {
   type NewLibraryVersion,
   type LibraryFile,
   type LibraryThumbnailRecord,
+  type LibraryVersionPageQuery,
   type ResolvedLibraryVersion,
 } from '../services/integration-library.ts'
 import { MAX_THUMBNAIL_BASE64_CHARS } from '../../../../packages/shared/src/print-file/schema.ts'
@@ -63,6 +64,23 @@ interface VersionRow extends LibraryVersionView {
 
 function asMode(value: string): StorageMode {
   return value === 'server' ? 'server' : 'connector'
+}
+
+/** The public version view of a row selected with `versionColumns`. */
+function versionView(row: LibraryVersionView): LibraryVersionView {
+  return {
+    id: row.id,
+    itemId: row.itemId,
+    versionNumber: row.versionNumber,
+    sha256: row.sha256,
+    sizeBytes: row.sizeBytes,
+    storageLocation: asMode(row.storageLocation),
+    originalName: row.originalName,
+    kind: row.resinProfile == null ? row.kind : 'resin',
+    ...(row.resinProfile == null ? {} : { resinProfile: row.resinProfile }),
+    plateCount: row.plateCount,
+    createdAt: row.createdAt,
+  }
 }
 
 /**
@@ -156,19 +174,7 @@ export class PostgresIntegrationLibrary implements IntegrationLibraryStore {
       farmId: row.farmId,
       title: row.title,
       storageMode: mode,
-      latest: {
-        id: row.id,
-        itemId: row.itemId,
-        versionNumber: row.versionNumber,
-        sha256: row.sha256,
-        sizeBytes: row.sizeBytes,
-        storageLocation: asMode(row.storageLocation),
-        originalName: row.originalName,
-        kind: row.resinProfile == null ? row.kind : 'resin',
-        ...(row.resinProfile == null ? {} : { resinProfile: row.resinProfile }),
-        plateCount: row.plateCount,
-        createdAt: row.createdAt,
-      },
+      latest: versionView(row),
     }
   }
 
@@ -492,6 +498,29 @@ export class PostgresIntegrationLibrary implements IntegrationLibraryStore {
       // Oversized or partial records keep a value the service refuses.
       thumbnail: { mimeType: row.mimeType ?? '', data: row.data ?? '' },
     }
+  }
+
+  /**
+   * One bounded keyset page of an unarchived item's non-deleted versions in
+   * the authorized farm, `version_number DESC, id DESC`. Version metadata
+   * only: no blob, Connector or relay is read, so a version whose file was
+   * purged is still listed. Thumbnails and other stored metadata are not
+   * selected.
+   */
+  async versions({ farmId, itemId, after, limit }: LibraryVersionPageQuery) {
+    const rows = await this.sql<LibraryVersionView[]>`
+      SELECT ${versionColumns(this.sql)}
+      FROM farm.library_versions v
+      JOIN farm.library_items i ON i.id = v.item_id AND i.farm_id = v.farm_id
+      WHERE v.farm_id = ${farmId}::uuid AND v.item_id = ${itemId}::uuid
+        AND v.deleted_at IS NULL AND i.archived = false
+        AND (${after?.versionNumber ?? null}::int IS NULL
+          OR v.version_number < ${after?.versionNumber ?? null}::int
+          OR (v.version_number = ${after?.versionNumber ?? null}::int
+            AND v.id < ${after?.id ?? null}::uuid))
+      ORDER BY v.version_number DESC, v.id DESC
+      LIMIT ${limit}`
+    return rows.map(versionView)
   }
 
   async insertAudit(entry: LibraryAudit, now: number) {

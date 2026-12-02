@@ -233,6 +233,33 @@ export interface IntegrationLibraryStore {
    * answers `service-unavailable` when absent.
    */
   readonly itemMetadata?: IntegrationItemMetadataStore
+  /**
+   * One page of an item's non-deleted versions, newest `versionNumber` first
+   * (`id` breaks ties), strictly after `after` when given. The caller has
+   * already authorized the farm. Reads version metadata only: no file bytes,
+   * Connector or relay. Optional for stores that predate it; the service
+   * answers `service-unavailable` when absent.
+   */
+  versions?(input: LibraryVersionPageQuery): Promise<LibraryVersionView[]>
+}
+
+/** Position of the last version of a page, in `versionNumber DESC, id DESC` order. */
+export interface LibraryVersionCursor {
+  versionNumber: number
+  id: string
+}
+
+/** A bounded version page request for one authorized item. */
+export interface LibraryVersionPageQuery {
+  farmId: string
+  itemId: string
+  after: LibraryVersionCursor | null
+  limit: number
+}
+
+export interface LibraryVersionPage {
+  data: LibraryVersionView[]
+  nextCursor: string | null
 }
 
 export interface LibraryPage {
@@ -297,6 +324,66 @@ export function decodeLibraryCursor(
     )
       return null
     return { createdAt: value[0], id: value[1] }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Largest `farm.library_versions.version_number`: the column is a PostgreSQL
+ * `integer` (signed 32-bit), and the version SQL casts cursor values `::int`.
+ * A storage representation bound, not a quota.
+ */
+const MAX_VERSION_NUMBER = 2_147_483_647
+
+/**
+ * Version page cursor: base64url of the canonical JSON `[itemId,
+ * versionNumber, versionId]`. The item ID binds it to one item's list.
+ */
+export function encodeLibraryVersionCursor(
+  itemId: string,
+  after: LibraryVersionCursor,
+) {
+  return Buffer.from(
+    JSON.stringify([itemId, after.versionNumber, after.id]),
+  ).toString('base64url')
+}
+
+/**
+ * Undefined without a cursor; null for anything other than a canonical cursor
+ * of `itemId` (bad encoding, other JSON shape, version number outside
+ * 1..2147483647, other item).
+ */
+export function decodeLibraryVersionCursor(
+  cursor: string | null,
+  itemId: string,
+): LibraryVersionCursor | null | undefined {
+  if (cursor === null) return undefined
+  if (!/^[A-Za-z0-9_-]{1,512}$/.test(cursor)) return null
+  try {
+    const bytes = Buffer.from(cursor, 'base64url')
+    if (bytes.toString('base64url') !== cursor) return null
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    const value: unknown = JSON.parse(text)
+    if (
+      !Array.isArray(value) ||
+      value.length !== 3 ||
+      JSON.stringify(value) !== text
+    )
+      return null
+    const [owner, versionNumber, id]: unknown[] = value
+    if (
+      owner !== itemId ||
+      typeof versionNumber !== 'number' ||
+      !Number.isSafeInteger(versionNumber) ||
+      versionNumber < 1 ||
+      versionNumber > MAX_VERSION_NUMBER ||
+      typeof id !== 'string' ||
+      id !== id.toLowerCase() ||
+      !uuidPattern.test(id)
+    )
+      return null
+    return { versionNumber, id }
   } catch {
     return null
   }
@@ -405,6 +492,25 @@ function metadataProblemOf(
   }
 }
 
+/** The public version view only, whatever else a store row carries. */
+function versionOf(row: LibraryVersionView): LibraryVersionView {
+  return {
+    id: row.id,
+    itemId: row.itemId,
+    versionNumber: row.versionNumber,
+    sha256: row.sha256,
+    sizeBytes: row.sizeBytes,
+    storageLocation: row.storageLocation,
+    originalName: row.originalName,
+    kind: row.kind,
+    ...(row.resinProfile === undefined
+      ? {}
+      : { resinProfile: row.resinProfile }),
+    plateCount: row.plateCount,
+    createdAt: row.createdAt,
+  }
+}
+
 function itemOf(row: LibraryItemView): LibraryItemView {
   return {
     id: row.id,
@@ -480,6 +586,58 @@ export class IntegrationLibraryService {
       if (!item || !farmWide(principal, 'library:read', item.farmId))
         return fail('not-found')
       return { ok: true, value: itemOf(item) }
+    } catch {
+      return fail('service-unavailable')
+    }
+  }
+
+  /**
+   * An item's non-deleted versions, newest first, under the same farm-wide
+   * `library:read` grant as `get`. The query and cursor are checked first and
+   * the item's farm is authorized before any version is read. Metadata only: a
+   * listed version's file may have been purged, and no file, Connector or
+   * relay is read, in either storage mode.
+   */
+  async versions(
+    principal: IntegrationPrincipal,
+    itemId: string,
+    cursor: string | null,
+    limit: number,
+  ): Promise<LibraryResult<LibraryVersionPage>> {
+    if (!principal.scopes.includes('library:read'))
+      return fail('insufficient-scope')
+    if (!uuidPattern.test(itemId)) return fail('invalid-request')
+    const after = decodeLibraryVersionCursor(cursor, itemId)
+    if (
+      after === null ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > MAX_PAGE
+    )
+      return fail('invalid-request')
+    if (!this.store.versions) return fail('service-unavailable')
+    try {
+      const item = await this.store.getItem(itemId)
+      if (!item || !farmWide(principal, 'library:read', item.farmId))
+        return fail('not-found')
+      const rows = await this.store.versions({
+        farmId: item.farmId,
+        itemId,
+        after: after ?? null,
+        limit: limit + 1,
+      })
+      const page = rows.slice(0, limit).map(versionOf)
+      const last = page.at(-1)
+      return {
+        ok: true,
+        value: {
+          data: page,
+          nextCursor:
+            rows.length > limit && last
+              ? encodeLibraryVersionCursor(itemId, last)
+              : null,
+        },
+      }
     } catch {
       return fail('service-unavailable')
     }
@@ -835,6 +993,8 @@ export class IntegrationLibraryService {
 
 interface MemoryRow extends NewLibraryVersion {
   title: string
+  /** Set by `softDeleteVersion`; such a version is no longer listed. */
+  deletedAt?: number
 }
 
 /** In-process library. Server mode keeps the bytes; connector mode keeps none. */
@@ -952,8 +1112,38 @@ export class MemoryLibraryStore implements IntegrationLibraryStore {
     return this.view(version, await this.getMode(version.farmId))
   }
   async insertAudit() {}
+  async versions({
+    farmId,
+    itemId,
+    after,
+    limit,
+  }: LibraryVersionPageQuery): Promise<LibraryVersionView[]> {
+    const mode = await this.getMode(farmId)
+    return this.rows
+      .filter(
+        (row) =>
+          row.farmId === farmId &&
+          row.itemId === itemId &&
+          row.deletedAt === undefined,
+      )
+      .sort(
+        (a, b) =>
+          b.versionNumber - a.versionNumber ||
+          (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
+      )
+      .filter(
+        (row) =>
+          !after ||
+          row.versionNumber < after.versionNumber ||
+          (row.versionNumber === after.versionNumber && row.id < after.id),
+      )
+      .slice(0, limit)
+      .map((row) => this.view(row, mode).latest)
+  }
   async thumbnail(versionId: string): Promise<LibraryThumbnailRecord | null> {
-    const row = this.rows.find((entry) => entry.id === versionId)
+    const row = this.rows.find(
+      (entry) => entry.id === versionId && entry.deletedAt === undefined,
+    )
     if (!row) return null
     const thumbnail = row.metadata?.thumbnail
     return {
@@ -1038,6 +1228,14 @@ export class MemoryLibraryStore implements IntegrationLibraryStore {
       })
       return { ok: true, item }
     },
+  }
+
+  /** Test seed: soft-deletes a version, as the farm library does. */
+  softDeleteVersion(versionId: string, deletedAt: number) {
+    this.rows.forEach((row, index) => {
+      if (row.id === versionId && row.deletedAt === undefined)
+        this.rows[index] = { ...row, deletedAt }
+    })
   }
 
   /** Test seed. `bytes` are kept only in server mode. */

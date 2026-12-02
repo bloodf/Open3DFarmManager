@@ -1904,6 +1904,110 @@ export const fixtures: Record<string, Fixture> = {
       ],
     },
   },
+  'GET /library/{itemId}/versions': {
+    scopes: ['library:read'],
+    success: '200',
+    valid: () => ({ method: 'GET', path: versionsPath(ids.itemB) }),
+    more: [
+      {
+        name: 'server-held item, one per page',
+        run: (world) =>
+          asApp(world, farm(['library:read']), () => ({
+            method: 'GET',
+            path: `${versionsPath(SERVER_ITEM)}?limit=1`,
+          })),
+      },
+      {
+        name: 'empty page after the last version',
+        run: (world) =>
+          asApp(world, farm(['library:read']), () => ({
+            method: 'GET',
+            path: `${versionsPath(ids.itemB)}?cursor=${versionCursor(ids.itemB, 1, ids.versionB)}`,
+          })),
+      },
+    ],
+    bad: () => ({ method: 'GET', path: versionsPath('not-a-uuid') }),
+    missing: () => ({ method: 'GET', path: versionsPath(ids.unknown) }),
+    fault: 'library-runtime',
+    extra: {
+      '400': [
+        {
+          name: 'unexpected query parameter',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${versionsPath(ids.itemB)}?includeDeleted=true`,
+            })),
+        },
+        {
+          name: 'repeated limit',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${versionsPath(ids.itemB)}?limit=1&limit=2`,
+            })),
+        },
+        {
+          name: 'limit above 100',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${versionsPath(ids.itemB)}?limit=101`,
+            })),
+        },
+        {
+          name: 'limit of zero',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${versionsPath(ids.itemB)}?limit=0`,
+            })),
+        },
+        {
+          name: 'cursor that is not base64url JSON',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${versionsPath(ids.itemB)}?cursor=bm90LWpzb24`,
+            })),
+        },
+        {
+          name: 'cursor of another item',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${versionsPath(ids.itemB)}?cursor=${versionCursor(ids.itemA, 1, ids.versionA)}`,
+            })),
+        },
+        {
+          name: 'cursor with an unsafe version number',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${versionsPath(ids.itemB)}?cursor=${versionCursor(ids.itemB, 2 ** 53, ids.versionB)}`,
+            })),
+        },
+      ],
+      '404': [
+        {
+          name: 'item of another farm',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: versionsPath(seedForeignItem(world)),
+            })),
+        },
+        {
+          name: 'printer-only grant',
+          run: (world) =>
+            asApp(world, [{ scopes: ['library:read'], printerId: P }], () => ({
+              method: 'GET',
+              path: versionsPath(ids.itemB),
+            })),
+        },
+      ],
+    },
+  },
   'GET /library/versions/{versionId}/thumbnail': {
     scopes: ['library:read'],
     success: '200',
@@ -2045,6 +2149,11 @@ function seedForeignItem(world: World): string {
   })
   return FOREIGN_ITEM
 }
+
+const versionsPath = (itemId: string) => `/library/${itemId}/versions`
+/** A version page cursor in the documented encoding. */
+const versionCursor = (itemId: string, versionNumber: number, id: string) =>
+  Buffer.from(JSON.stringify([itemId, versionNumber, id])).toString('base64url')
 
 const THUMBNAIL_VERSION = 'aaaaaaaa-3333-4333-8333-aaaaaaaaaad1'
 const THUMBNAIL_SHA256 = 'cd'.repeat(32)

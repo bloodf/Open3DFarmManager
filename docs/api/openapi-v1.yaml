@@ -2026,6 +2026,66 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /library/{itemId}/versions:
+    get:
+      operationId: listLibraryItemVersions
+      tags: [Library]
+      summary: List an item's immutable versions
+      description: |
+        Additive in v1. One page of the item's non-deleted versions, newest
+        `versionNumber` first (ties ordered by `id`, descending), each in the
+        same `LibraryVersion` shape as `latest`. Needs `library:read` on a
+        farm-wide grant for the item's farm; `library:write` alone answers
+        403. Another farm's item, an unknown or archived item and a
+        printer-only grant answer 404 without revealing whether the item
+        exists; the grant is checked before any version is read.
+
+        Only `limit` (1-100, default 50) and `cursor` are accepted, each at
+        most once. A cursor is valid only for the item that returned it: a
+        malformed cursor, one from another item, or one whose version number
+        is outside 1-2147483647 (the stored integer range) answers 400. Pages are
+        keyset pages, so versions added after the first page never repeat an
+        earlier row and deleted versions are skipped. Reads version metadata
+        only, in both storage modes: a listed version's file may have been
+        purged by retention, and no file or Connector is read.
+      security:
+        - clientCredentials: ['library:read']
+      parameters:
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One page of the item's versions; `data` may be empty.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryVersionPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /library/versions/{versionId}/thumbnail:
     get:
       operationId: getLibraryVersionThumbnail
@@ -4938,6 +4998,17 @@ components:
               type: array
               items:
                 $ref: '#/components/schemas/ResinArtifactFormat'
+    LibraryVersionPage:
+      allOf:
+        - $ref: '#/components/schemas/PageInfo'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: array
+              maxItems: 100
+              items:
+                $ref: '#/components/schemas/LibraryVersion'
     ResinPrinterProfile:
       type: string
       description: Exact printer profile ID from the published resin catalog.

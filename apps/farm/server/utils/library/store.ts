@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Sql } from 'postgres'
+import { controlRoleAllowed } from '../../../../../packages/farm-protocol/src/control-actions.ts'
 import { PrintFileMetadata } from '../../../../../packages/shared/src/print-file/metadata.ts'
 import {
   evaluateSession,
@@ -750,6 +751,70 @@ export class PostgresLibrary {
         >`SELECT ${ITEM_COLUMNS(tx)} FROM farm.library_items WHERE farm_id=${input.farmId}::uuid ORDER BY created_at DESC, id LIMIT 200`,
       }),
     )
+  }
+
+  /** Requested intent only. This receipt grants no command authority or delivery proof. */
+  requestReplay(
+    input: Authority & {
+      versionId: string
+      sha256: string
+      printerAssignmentId: string
+      plate: number
+    },
+  ) {
+    if (
+      !uuid.test(input.versionId) ||
+      !uuid.test(input.printerAssignmentId) ||
+      !sha256Pattern.test(input.sha256) ||
+      !Number.isInteger(input.plate) ||
+      input.plate < 1 ||
+      input.plate > 1000
+    )
+      return Promise.resolve({ ok: false, reason: 'invalid-input' } as const)
+    return this.scoped<{
+      ok: true
+      requestId: string
+      versionId: string
+      sha256: string
+      printerAssignmentId: string
+      plate: number
+      outcome: 'requested'
+    }>(input, async (tx, member, accountId, now) => {
+      if (!controlRoleAllowed(member.role, 'start_library_print'))
+        return { ok: false, reason: 'denied' }
+      // One stored snapshot binds the live source and approved assignment to this farm.
+      // No readiness, Connector delivery or physical outcome is asserted here.
+      const source = (
+        await tx<
+          {
+            versionId: string
+            itemId: string
+            sha256: string
+            printerAssignmentId: string
+          }[]
+        >`SELECT v.id AS "versionId", v.item_id AS "itemId", v.sha256, p.id AS "printerAssignmentId"
+        FROM farm.library_versions v
+        JOIN farm.library_blobs b ON ${VERSION_BLOB_JOIN(tx)}
+        JOIN farm.printer_assignments p ON p.farm_id=v.farm_id AND p.id=${input.printerAssignmentId}::uuid AND p.revoked_at IS NULL
+        JOIN farm.connector_enrollments e ON e.agent_id=p.agent_id AND e.farm_id=p.farm_id AND e.status='approved'
+        WHERE v.farm_id=${input.farmId}::uuid AND v.id=${input.versionId}::uuid
+          AND v.sha256=${input.sha256} AND v.deleted_at IS NULL AND b.purged_at IS NULL
+          AND v.plate_count >= ${input.plate}`
+      )[0]
+      if (!source) return { ok: false, reason: 'not-found' }
+      const requestId = randomUUID()
+      await tx`INSERT INTO farm.library_replay_requests (id, farm_id, version_id, item_id, sha256, printer_assignment_id, plate, actor_account_id, requested_at)
+        VALUES (${requestId}::uuid, ${input.farmId}::uuid, ${source.versionId}::uuid, ${source.itemId}::uuid, ${source.sha256}, ${source.printerAssignmentId}::uuid, ${input.plate}, ${accountId}, ${now})`
+      return {
+        ok: true,
+        requestId,
+        versionId: source.versionId,
+        sha256: source.sha256,
+        printerAssignmentId: source.printerAssignmentId,
+        plate: input.plate,
+        outcome: 'requested',
+      }
+    })
   }
 
   /** One live version with its full metadata, thumbnail included. */

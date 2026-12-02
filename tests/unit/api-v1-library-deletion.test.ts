@@ -84,9 +84,9 @@ describe('library version deletion contract (DELETE only)', () => {
       '429',
       '503',
     ])
-    expect(
-      [...new Set(scenarios.map((entry) => entry.status))].sort(),
-    ).toEqual(op.responses.map((response) => response.status))
+    expect([...new Set(scenarios.map((entry) => entry.status))].sort()).toEqual(
+      op.responses.map((response) => response.status),
+    )
   })
 
   it.each(scenarios)('$status: $name', async (scenario) => {
@@ -166,15 +166,16 @@ describe('DELETE /library/versions/{versionId} through the v1 HTTP routes (in-me
     expect(await world.libraryStore.thumbnail(ids.versionB)).not.toBeNull()
   })
 
-  it.each([
-    ['no token', undefined, 401, 'invalid-token'],
-  ] as const)('%s answers %i', async (_name, token, status, code) => {
-    const world = freshWorld()
-    const result = await remove(token)
-    expect(result.status).toBe(status)
-    expect(result.json).toMatchObject({ code })
-    expect(world.libraryDeletionStore.audits).toEqual([])
-  })
+  it.each([['no token', undefined, 401, 'invalid-token']] as const)(
+    '%s answers %i',
+    async (_name, token, status, code) => {
+      const world = freshWorld()
+      const result = await remove(token)
+      expect(result.status).toBe(status)
+      expect(result.json).toMatchObject({ code })
+      expect(world.libraryDeletionStore.audits).toEqual([])
+    },
+  )
 
   it('refuses scope, tenant and printer-only grants before any change', async () => {
     const world = freshWorld()

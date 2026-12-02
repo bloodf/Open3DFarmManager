@@ -13,9 +13,7 @@ import {
  * the farm library. The audit entry is the app's (`farm.integration_audit`,
  * actor `app`) on the same transaction: an app is never recorded as an account.
  */
-export class PostgresIntegrationLibraryDeletion
-  implements LibraryVersionDeletionStore
-{
+export class PostgresIntegrationLibraryDeletion implements LibraryVersionDeletionStore {
   private readonly sql: Sql
   constructor(sql: Sql) {
     this.sql = sql

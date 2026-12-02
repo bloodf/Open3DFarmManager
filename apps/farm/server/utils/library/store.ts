@@ -148,6 +148,15 @@ const sha256Pattern = /^[0-9a-f]{64}$/
 const writers = ['owner', 'admin', 'operator']
 const managers = ['owner', 'admin']
 const MAX_PAGE = 100
+/** Longest accepted tag, and the same bound for a suggestion prefix. */
+export const MAX_TAG_LENGTH = 64
+/** Suggestions returned when the caller does not ask for a count. */
+export const DEFAULT_TAG_SUGGESTION_LIMIT = 20
+/** Most suggestions one request may ask for. */
+export const MAX_TAG_SUGGESTION_LIMIT = 50
+/** A tag or a suggestion prefix: bounded length, no control or surrogate characters. */
+const validTag = (value: string) =>
+  value.length <= MAX_TAG_LENGTH && !/[\p{Cc}\p{Cs}]/u.test(value)
 
 /** Session lapsed or the clock regressed while the action ran; rejects the transaction. */
 class AuthorityLost extends Error {}
@@ -324,10 +333,7 @@ export class PostgresLibrary {
       (title !== undefined &&
         (!title || title.length > 200 || /[\p{Cc}\p{Cs}]/u.test(title))) ||
       (tags !== undefined &&
-        (tags.length > 32 ||
-          tags.some(
-            (tag) => tag.length > 64 || /[\p{Cc}\p{Cs}]/u.test(tag),
-          ))) ||
+        (tags.length > 32 || tags.some((tag) => !validTag(tag)))) ||
       (patch.notes !== undefined && patch.notes.length > 2000)
     )
       return Promise.resolve({ ok: false, reason: 'invalid-input' } as const)
@@ -695,6 +701,42 @@ export class PostgresLibrary {
             ? { createdAt: last.createdAt, id: last.id }
             : null,
       }
+    })
+  }
+
+  /**
+   * Tag suggestions from the items this farm's list can show. An item counts
+   * when it has a live version with its blob, the same joins the search uses,
+   * so a deleted-only item and another farm's items never offer a tag. Exact
+   * duplicates collapse and the stored casing stays, so `PLA` and `pla` are
+   * both offered. The prefix is literal text matched from the beginning.
+   */
+  getTagSuggestions(input: Authority & { prefix?: string; limit?: number }) {
+    const prefix = (input.prefix ?? '').trim()
+    const limit = input.limit ?? DEFAULT_TAG_SUGGESTION_LIMIT
+    if (
+      !validTag(prefix) ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > MAX_TAG_SUGGESTION_LIMIT
+    )
+      return Promise.resolve({ ok: false, reason: 'invalid-input' } as const)
+    return this.scoped<{ ok: true; tags: string[] }>(input, async (tx) => {
+      const rows = await tx<{ tag: string }[]>`
+        SELECT tag FROM (
+          SELECT DISTINCT g AS tag
+          FROM farm.library_items i
+          JOIN LATERAL (SELECT 1 FROM farm.library_versions v
+            JOIN farm.library_blobs b ON ${VERSION_BLOB_JOIN(tx)}
+            WHERE v.farm_id=i.farm_id AND v.item_id=i.id AND v.deleted_at IS NULL
+            ORDER BY v.version_number DESC LIMIT 1) lv ON true
+          CROSS JOIN LATERAL unnest(i.tags) g
+          WHERE i.farm_id=${input.farmId}::uuid
+            AND position(lower(${prefix}) in lower(g)) = 1
+        ) s
+        ORDER BY lower(s.tag) COLLATE "C", s.tag COLLATE "C"
+        LIMIT ${limit}`
+      return { ok: true as const, tags: rows.map((row) => row.tag) }
     })
   }
 

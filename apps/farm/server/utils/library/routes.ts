@@ -14,11 +14,14 @@ import { inventoryUuid } from '../../storage/postgres-connector-inventory.ts'
 import { BlobStoreError, type BlobStore } from './blob-store.ts'
 import { blobSource, defined, ingest, type RangeSource } from './ingest.ts'
 import { libraryRuntime } from './runtime.ts'
-import type {
-  LibraryCursor,
-  LibraryFailure,
-  LibraryVersion,
-  PostgresLibrary,
+import {
+  DEFAULT_TAG_SUGGESTION_LIMIT,
+  MAX_TAG_LENGTH,
+  MAX_TAG_SUGGESTION_LIMIT,
+  type LibraryCursor,
+  type LibraryFailure,
+  type LibraryVersion,
+  type PostgresLibrary,
 } from './store.ts'
 
 const log = createLogger('farm-library')
@@ -38,6 +41,7 @@ export type LibraryStore = Pick<
   | 'uploadContext'
   | 'addVersion'
   | 'searchItems'
+  | 'getTagSuggestions'
   | 'getVersion'
   | 'getVersionBySha256'
   | 'listVersions'
@@ -83,6 +87,7 @@ export type LibraryOperation =
   | 'item-metadata'
   | 'item-metadata-update'
   | 'list'
+  | 'tags'
   | 'upload'
   | 'get'
   | 'replay-source'
@@ -96,6 +101,7 @@ const METHOD: Record<LibraryOperation, string> = {
   'item-metadata': 'GET',
   'item-metadata-update': 'PATCH',
   list: 'GET',
+  tags: 'GET',
   upload: 'POST',
   get: 'GET',
   'replay-source': 'GET',
@@ -279,6 +285,20 @@ const uploadQuery = z.strictObject({
   agentId: z.string().regex(inventoryUuid).optional(),
   notes: z.string().max(2000).optional(),
   tag: z.array(text(64)).max(32).optional(),
+})
+/** A suggestion prefix: trimmed, bounded like a tag, and empty is allowed. */
+const tagPrefix = z.string().refine((value) => {
+  const trimmed = value.trim()
+  return trimmed.length <= MAX_TAG_LENGTH && !/[\p{Cc}\p{Cs}]/u.test(trimmed)
+}, 'Prefixo de tag inválido.')
+const tagSuggestionsQuery = z.strictObject({
+  prefix: tagPrefix.optional(),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_TAG_SUGGESTION_LIMIT)
+    .optional(),
 })
 
 function query(url: string, multiple: string[] = []) {
@@ -640,6 +660,18 @@ export async function libraryRoutes(
       })),
       nextCursor: result.next ? encodeCursor(result.next) : null,
     }
+  }
+
+  if (operation === 'tags') {
+    const parsed = tagSuggestionsQuery.safeParse(query(event.req.url))
+    if (!parsed.success) throw invalid('Filtros inválidos.')
+    const result = await runtime.store.getTagSuggestions({
+      ...authority,
+      prefix: parsed.data.prefix?.trim() ?? '',
+      limit: parsed.data.limit ?? DEFAULT_TAG_SUGGESTION_LIMIT,
+    })
+    if (!result.ok) return failure(result.reason, false)
+    return { tags: result.tags }
   }
 
   if (operation === 'replay-source') {

@@ -1,3 +1,4 @@
+import { parseBoundedJson } from '@open3dfarmmanager/farm-protocol'
 import { resinArtifactFormats } from '../../../../packages/shared/src/print-file/resin-artifacts.ts'
 import { useRuntimeConfig } from 'nuxt/server'
 import type { IntegrationPrincipal } from './integration-auth.ts'
@@ -5,6 +6,11 @@ import { uuidPattern } from './integration-auth.ts'
 import { integrationBase, integrationProblem } from './integration-auth-http.ts'
 import type { LibraryProblem } from '../services/integration-library.ts'
 import { integrationLibraryRuntime } from './integration-jobs-runtime.ts'
+import {
+  ITEM_METADATA_JSON_LIMITS,
+  itemMetadataPatchSchema,
+  type ItemMetadataPatch,
+} from './library/item-metadata.ts'
 
 const DEFAULT_MAX = 512 * 1024 * 1024
 
@@ -122,6 +128,87 @@ export async function readIntegrationLibraryItem(
     const result = await service.get(principal, itemId.toLowerCase())
     if (!result.ok) return problem(result.problem, headers)
     return result.value
+  } catch {
+    return integrationProblem('service-unavailable', headers)
+  }
+}
+
+/** Metadata responses describe a mutable resource: never cached. */
+function noStore(headers?: HeadersInit) {
+  const responseHeaders = new Headers(headers)
+  responseHeaders.set('cache-control', 'no-store')
+  return responseHeaders
+}
+
+/** GET /library/{itemId}/metadata. The service checks the grant before reading. */
+export async function readIntegrationLibraryItemMetadata(
+  request: Request,
+  principal: IntegrationPrincipal,
+  itemId: string,
+  headers?: HeadersInit,
+) {
+  if (new URL(request.url).search)
+    return integrationProblem('invalid-request', headers)
+  try {
+    const { service } = await runtimeService()
+    const result = await service.itemMetadata(principal, itemId.toLowerCase())
+    if (!result.ok) return problem(result.problem, headers)
+    return Response.json(result.value, { headers: noStore(headers) })
+  } catch {
+    return integrationProblem('service-unavailable', headers)
+  }
+}
+
+/**
+ * PATCH /library/{itemId}/metadata. The body is read within the same bounded
+ * JSON limits and schema as the farm library's item editor. A compare-and-set
+ * change: no Idempotency-Key, and a stale revision answers 409.
+ */
+export async function patchIntegrationLibraryItemMetadata(
+  request: Request,
+  principal: IntegrationPrincipal,
+  itemId: string,
+  headers?: HeadersInit,
+) {
+  if (new URL(request.url).search)
+    return integrationProblem('invalid-request', headers)
+  if (
+    request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !==
+      'application/json' ||
+    request.headers.has('content-encoding')
+  )
+    return integrationProblem('unsupported-media-type', headers)
+  let body: unknown
+  try {
+    const raw = await readBounded(request, ITEM_METADATA_JSON_LIMITS.maxBytes)
+    body = parseBoundedJson(
+      new TextDecoder('utf-8', { fatal: true }).decode(raw),
+      ITEM_METADATA_JSON_LIMITS,
+    )
+  } catch (error) {
+    return integrationProblem(
+      error instanceof TooLarge ? 'payload-too-large' : 'invalid-request',
+      headers,
+    )
+  }
+  const parsed = itemMetadataPatchSchema.safeParse(body)
+  if (!parsed.success) return integrationProblem('invalid-request', headers)
+  const { expectedMetadataRevision, title, tags, notes } = parsed.data
+  const change: ItemMetadataPatch = {
+    expectedMetadataRevision,
+    ...(title === undefined ? {} : { title }),
+    ...(tags === undefined ? {} : { tags }),
+    ...(notes === undefined ? {} : { notes }),
+  }
+  try {
+    const { service } = await runtimeService()
+    const result = await service.updateItemMetadata(
+      principal,
+      itemId.toLowerCase(),
+      change,
+    )
+    if (!result.ok) return problem(result.problem, headers)
+    return Response.json(result.value, { headers: noStore(headers) })
   } catch {
     return integrationProblem('service-unavailable', headers)
   }

@@ -1896,6 +1896,136 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /library/{itemId}/metadata:
+    get:
+      operationId: getLibraryItemMetadata
+      tags: [Library]
+      summary: Read an item's mutable metadata
+      description: |
+        Additive in v1. Returns the item's current title, tags, notes and
+        `metadataRevision`, the same fields the farm library's item editor
+        changes. Needs `library:read` on a farm-wide grant for the item's farm;
+        `library:write` alone answers 403. Another farm's item, an unknown or
+        archived item and a printer-only grant answer 404 without revealing
+        whether the item exists. Reads metadata only, in both storage modes: no
+        file, version or Connector is read. Responses are
+        `Cache-Control: no-store`.
+      security:
+        - clientCredentials: ['library:read']
+      parameters:
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Uuid'
+      responses:
+        '200':
+          description: The item's current metadata.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryItemMetadata'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    patch:
+      operationId: updateLibraryItemMetadata
+      tags: [Library]
+      summary: Change an item's title, tags or notes
+      description: |
+        Additive in v1. A compare-and-set change of the item's mutable
+        metadata. Needs `library:write` on a farm-wide grant for the item's
+        farm; `library:read` alone answers 403 and other farms, unknown or
+        archived items and printer-only grants answer 404.
+
+        Send `expectedMetadataRevision` from the last read and at least one of
+        `title`, `tags` and `notes`. Omitted fields are kept. The title is
+        trimmed (1-200 characters); tags are trimmed, empty tags dropped and
+        exact duplicates removed (at most 32, each at most 64 characters);
+        notes are kept as sent (at most 2000 characters). Control and
+        surrogate characters are refused in the title and tags. Any other
+        field, a malformed body or a query string answers 400.
+
+        A revision other than the current one answers 409
+        `metadata-revision-stale` and nothing changes. A success increments
+        `metadataRevision` by one and records an app audit entry with the
+        prior and new revision and the changed field names, in the same
+        transaction; if the audit cannot be stored the change is refused with
+        503. No `Idempotency-Key` is used and a request is never retried
+        automatically: after a lost response, read the item again before
+        deciding whether to send a new change. Versions, hashes, sizes and
+        extracted file metadata never change, and no file or Connector is
+        read, in both storage modes.
+      security:
+        - clientCredentials: ['library:write']
+      parameters:
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Uuid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LibraryItemMetadataPatch'
+      responses:
+        '200':
+          description: The item's metadata after the change.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryItemMetadata'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /library/versions/{versionId}/thumbnail:
     get:
       operationId: getLibraryVersionThumbnail
@@ -3310,7 +3440,7 @@ components:
       description: |
         `idempotency-key-reused`, `intent-conflict`, `request-conflict`,
         `webhook-limit-reached`, `spool-already-bound`, `spool-not-observed`,
-        `device-stale` or `device-not-ready`.
+        `device-stale`, `device-not-ready` or `metadata-revision-stale`.
       headers:
         RateLimit-Limit:
           $ref: '#/components/headers/RateLimit-Limit'
@@ -3543,6 +3673,7 @@ components:
         - connector-timeout
         - device-stale
         - device-not-ready
+        - metadata-revision-stale
     Problem:
       type: object
       description: RFC 9457 problem details.
@@ -4740,6 +4871,56 @@ components:
           $ref: '#/components/schemas/StorageMode'
         latest:
           $ref: '#/components/schemas/LibraryVersion'
+    LibraryItemMetadata:
+      type: object
+      additionalProperties: false
+      required: [id, farmId, title, tags, notes, metadataRevision]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        farmId:
+          $ref: '#/components/schemas/Uuid'
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        tags:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        notes:
+          type: string
+          maxLength: 2000
+        metadataRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          description: Increments by one with each applied change.
+    LibraryItemMetadataPatch:
+      type: object
+      additionalProperties: false
+      required: [expectedMetadataRevision]
+      minProperties: 2
+      properties:
+        expectedMetadataRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        tags:
+          type: array
+          items:
+            type: string
+            maxLength: 64
+        notes:
+          type: string
+          maxLength: 2000
     LibraryPage:
       allOf:
         - $ref: '#/components/schemas/PageInfo'

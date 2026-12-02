@@ -770,6 +770,25 @@ export function verifyWebhook(
 }
 ```
 
+### `library.version.created`
+
+The existing `library.version.created` event (`LibraryVersionCreatedEvent`) is
+captured durably by migration `0133`. When `POST /library` inserts a new
+library version, the same database transaction queues one event per eligible
+subscription in the webhook outbox, all sharing one event `id`. `data` carries
+only `farmId`, `itemId`, `versionId`, `storageMode` and `sha256`; it has no
+file bytes, URLs, thumbnails, notes or other metadata. A subscription is
+eligible only when its app holds a farm-wide `events:subscribe` grant for the
+version's farm; printer-only, foreign-farm, disabled and revoked grants, and a
+sandbox app on a production farm, receive nothing. Delivery rechecks the grant.
+
+A repeated upload that returns an existing version (`deduplicated: true`)
+creates no version and sends no event. A rolled-back upload queues nothing.
+Versions created in the web app, by the sandbox seed or before `0133` produce
+no event, and existing versions are not replayed. The capture's PostgreSQL
+tests in `tests/unit/rv-940f.test.ts` have not run yet; treat this event as
+pending acceptance until they pass.
+
 ## Sandbox and reference client
 
 Use a sandbox app and sandbox farm for development. Sandbox credentials can

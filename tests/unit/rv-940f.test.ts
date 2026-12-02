@@ -44,7 +44,10 @@ import {
   loadMigrationCatalog,
   runMigrations,
 } from '../../scripts/db/migrations.ts'
-import { IntegrationLibraryService } from '../../apps/farm/server/services/integration-library.ts'
+import {
+  IntegrationLibraryService,
+  type IntegrationLibraryUploads,
+} from '../../apps/farm/server/services/integration-library.ts'
 import { MAX_THUMBNAIL_BASE64_CHARS } from '../../packages/shared/src/print-file/schema.ts'
 import { PostgresIntegrationLibrary } from '../../apps/farm/server/storage/integration-library-postgres.ts'
 import type { AuthRuntime } from '../../apps/farm/server/utils/auth/runtime.ts'
@@ -469,10 +472,6 @@ describe.skipIf(!postgresReady)('with PostgreSQL', () => {
           override async agentFor() {
             return f.second
           }
-          // The earlier item is not on the page that dedupes uploads.
-          override async list() {
-            return []
-          }
           override async retain(
             ...args: Parameters<PostgresIntegrationLibrary['retain']>
           ) {
@@ -480,6 +479,10 @@ describe.skipIf(!postgresReady)('with PostgreSQL', () => {
             await pause()
           }
         }
+        // The earlier item is archived, so no live version dedupes this
+        // upload; its version can still be copied.
+        await root`UPDATE farm.library_items SET archived = true
+          WHERE id = ${source.value.item.id}`
         const library = new IntegrationLibraryService(new Paused(api))
         upload = async () =>
           (await f.upload(library, bytes)).ok ? 201 : (503 as number)
@@ -572,6 +575,90 @@ describe.skipIf(!postgresReady)('with PostgreSQL', () => {
       expect(disk(f.second).has(sha(bytes))).toBe(true)
     },
   )
+
+  it('#994: a repeated upload resolves to the oldest matching version past the first page and revives it on its own Connector', async () => {
+    const f = await farmFixture()
+    const library = new IntegrationLibraryService(
+      new PostgresIntegrationLibrary(api),
+    )
+    const bytes = gcode(`historical ${f.farm}`)
+    const original = await f.upload(library, bytes)
+    if (!original.ok) throw new Error(original.problem)
+    expect(disk(f.first).has(sha(bytes))).toBe(true)
+
+    // Its item has a newer version with other bytes, and 100 newer items
+    // fill the first list page.
+    const later = Date.now() + 1000
+    const store = new PostgresIntegrationLibrary(api)
+    await root`INSERT INTO farm.library_blobs (farm_id, sha256, size_bytes, storage_location, agent_id, created_at)
+      VALUES (${f.farm}, ${'c'.repeat(64)}, 16, 'connector', ${f.first}, ${later})`
+    await root`INSERT INTO farm.library_versions (id, farm_id, item_id, version_number, sha256, size_bytes, storage_location, agent_id, original_name, kind, plate_count, metadata, notes, uploaded_by, created_at)
+      VALUES (${randomUUID()}, ${f.farm}, ${original.value.item.id}, 2, ${'c'.repeat(64)}, 16, 'connector', ${f.first}, 'newer.gcode', 'gcode', 1, '{}', '', 'integration', ${later})`
+    for (let n = 1; n <= 100; n += 1)
+      await store.addVersion({
+        id: randomUUID(),
+        itemId: randomUUID(),
+        farmId: f.farm,
+        title: `filler ${n}`,
+        originalName: `filler-${n}.gcode`,
+        kind: 'gcode',
+        sha256: sha(Buffer.from(`filler ${n} ${f.farm}`)),
+        sizeBytes: 16,
+        plateCount: 1,
+        storageLocation: 'connector',
+        agentId: f.first,
+        createdAt: later + n,
+        versionNumber: 1,
+      })
+    expect(
+      (await store.list(f.farm, null, 100)).map((item) => item.id),
+    ).not.toContain(original.value.item.id)
+
+    // Retention purged its file; uploads now go to another Connector.
+    await root`UPDATE farm.library_blobs SET purged_at = ${Date.now()}
+      WHERE farm_id = ${f.farm} AND sha256 = ${sha(bytes)}`
+    disk(f.first).delete(sha(bytes))
+    expect(await store.version(original.value.version.id)).toBeNull()
+    class Rewired extends PostgresIntegrationLibrary {
+      override async agentFor() {
+        return f.second
+      }
+    }
+    const [before] = await root`
+      SELECT row_to_json(v)::text AS row FROM farm.library_versions v WHERE id = ${original.value.version.id}`
+
+    const repeated = await f.upload(
+      new IntegrationLibraryService(new Rewired(api)),
+      bytes,
+      'renamed.gcode',
+    )
+    if (!repeated.ok) throw new Error(repeated.problem)
+    expect(repeated.value).toEqual({
+      item: original.value.item,
+      version: original.value.version,
+      storageMode: 'connector',
+      deduplicated: true,
+    })
+    // Back on its own Connector, recorded there and playable again.
+    expect(disk(f.first).has(sha(bytes))).toBe(true)
+    expect(disk(f.second).has(sha(bytes))).toBe(false)
+    expect(
+      await root`SELECT agent_id::text AS agent, purged_at FROM farm.library_blobs
+        WHERE farm_id = ${f.farm} AND sha256 = ${sha(bytes)}`,
+    ).toEqual([{ agent: f.first, purged_at: null }])
+    expect(await store.version(original.value.version.id)).toMatchObject({
+      id: original.value.version.id,
+      agentId: f.first,
+    })
+    // Nothing new, and the matched version is unchanged.
+    expect(
+      await root`SELECT 1 FROM farm.library_versions WHERE farm_id = ${f.farm}`,
+    ).toHaveLength(102)
+    expect(
+      await root`
+        SELECT row_to_json(v)::text AS row FROM farm.library_versions v WHERE id = ${original.value.version.id}`,
+    ).toEqual([before])
+  })
 
   // #994: the durable library.version.created capture of migration 0133.
   describe('#994: library.version.created webhook capture', () => {
@@ -790,6 +877,53 @@ describe.skipIf(!postgresReady)('with PostgreSQL', () => {
         await root`SELECT 1 FROM farm.library_versions WHERE farm_id = ${f.farm}`,
       ).toHaveLength(4)
       expect(await queued(f.farm)).toEqual([])
+    })
+
+    it('#994: concurrent uploads of one file add one version and queue one event', async () => {
+      const f = await farmFixture()
+      await subscriber(f)
+      // Both uploads pass the unlocked lookup before either is recorded, so
+      // only the check under the farm lock can tell them apart.
+      const plain = new PostgresIntegrationLibrary(api)
+      let looked = 0
+      let release!: () => void
+      const both = new Promise<void>((resolve) => (release = resolve))
+      class Gated extends PostgresIntegrationLibrary {
+        override readonly uploads: IntegrationLibraryUploads = {
+          find: async (identity) => {
+            const found = await plain.uploads.find(identity)
+            if (++looked === 2) release()
+            await both
+            return found
+          },
+          findOrCreate: (input) => plain.uploads.findOrCreate(input),
+        }
+      }
+      const library = new IntegrationLibraryService(new Gated(api))
+      const bytes = gcode(`concurrent ${f.farm}`)
+      const results = await Promise.all([
+        f.upload(library, bytes),
+        f.upload(library, bytes),
+      ])
+      const values = results.map((result) => {
+        if (!result.ok) throw new Error(result.problem)
+        return result.value
+      })
+      expect(values.map((value) => value.deduplicated).sort()).toEqual([
+        false,
+        true,
+      ])
+      expect(values[1]!.version).toEqual(values[0]!.version)
+      expect(values[1]!.item).toEqual(values[0]!.item)
+      expect(
+        await root`SELECT 1 FROM farm.library_versions WHERE farm_id = ${f.farm}`,
+      ).toHaveLength(1)
+      expect(library.events).toHaveLength(1)
+      const rows = await queued(f.farm)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]!.body).toMatchObject({
+        data: { versionId: values[0]!.version.id, sha256: sha(bytes) },
+      })
     })
 
     // Last in this database: rolls 0133 back, then forward again.

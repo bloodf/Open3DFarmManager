@@ -438,6 +438,23 @@ the server's library directory and Connector mode needs the Connector online;
 an upload that cannot keep the bytes answers 503 `service-unavailable`. An
 upload that finds the farm's library busy answers the same 503 with
 `library-busy`; send it again.
+An upload may carry an optional `clientReference`: any JSON string of at most
+2048 UTF-8 bytes, the empty string included, without NUL or unpaired
+surrogates. Anything else, including `null`, a non-string or a body that is not
+valid UTF-8, answers 400 `invalid-request` before any bytes are stored. The
+reference is opaque: it is kept and returned exactly as sent, never trimmed,
+normalized, parsed or fetched, and it grants no access, job or print authority.
+It belongs to the calling app, the farm and the resolved version, and is
+returned as `clientReference` on that app's version objects only (`version` of
+the upload, `latest` of `GET /library` and `GET /library/{itemId}`, and the
+entries of `GET /library/{itemId}/versions`); it is omitted when the app has
+none, and other apps never see it. The app's first reference for a version
+wins: a repeated upload of the same content returns the original reference
+unchanged, an upload without one keeps it, and a version uploaded without one
+can receive one later. Attaching a reference creates no version and no event,
+and content deduplication ignores it. A server whose library storage cannot
+keep references answers 503 `service-unavailable` for an upload that names one,
+before storing any bytes.
 Uploading the same bytes again restores a missing file, including one that
 retention removed. Uploads count against the library quota; one that does not
 fit answers 413 `payload-too-large` with `quota-exceeded`. In Connector mode a
@@ -584,6 +601,45 @@ Connector or printer is contacted. A listed version's file may already have
 been purged by retention, so a listing never promises the file is still
 available: a replay of such a version is still refused. Item metadata changes
 do not change versions.
+
+### Delete a library version
+
+`DELETE /library/items/{itemId}/versions/{versionId}` (`library:write`) is an additive v1
+route that soft-deletes one version. It needs a farm-wide grant for the
+version's farm and takes no query and no body. Both path IDs must be UUIDs.
+The version must belong to the item in the URL; the soft-delete transaction
+binds both that item and the authorized farm. Only the deletion mark changes,
+with an app audit entry (`library.changed` on the version, `operation`
+`version.deleted`) in the same transaction. No file, Connector copy, print or
+printer command is touched; the farm's retention purges the file after its
+retention window and keeps files that unresolved jobs still use.
+
+A version is in use while an integration print job that names it is held
+(until rejected or expired), or submitted without its original job envelope,
+or with that envelope pending, sending, sent, delivered, started or
+`outcome-unknown`. A `failed` envelope whose detail is `outcome-unknown`, and
+any other or future state, also keep it. Only a known final state of the
+original job envelope (`completed`, `cancelled`, `refused`, `rejected`,
+`expired` or a known `failed`) releases a job; acknowledgements of actions such
+as cancel do not. Every matching job must be released.
+
+| Status | When                                                                                                      |
+| ------ | --------------------------------------------------------------------------------------------------------- |
+| 204    | The version is marked deleted. Empty body, `Cache-Control: no-store`.                                     |
+| 400    | `invalid-request`: item or version ID not a UUID, or a query string.                                      |
+| 401    | `invalid-token`.                                                                                          |
+| 403    | `insufficient-scope`: the token lacks `library:write`.                                                    |
+| 404    | `not-found`: wrong item, unknown, already deleted or other-farm version, or a printer-only grant.         |
+| 409    | `library-version-in-use`: an unresolved print job uses the version. Nothing changed; retry after it ends. |
+| 429    | `rate-limited`.                                                                                           |
+| 503    | `service-unavailable`: library storage, or the deletion's audit entry, could not be stored.               |
+
+Example, using the item and version IDs returned by the library API:
+
+```sh
+curl --cacert "$CA" -X DELETE -H "Authorization: Bearer $TOKEN" \
+  "$API/library/items/$ITEM_ID/versions/$VERSION_ID"
+```
 
 ### Resin artifacts
 
@@ -776,8 +832,10 @@ The existing `library.version.created` event (`LibraryVersionCreatedEvent`) is
 captured durably by migration `0133`. When `POST /library` inserts a new
 library version, the same database transaction queues one event per eligible
 subscription in the webhook outbox, all sharing one event `id`. `data` carries
-only `farmId`, `itemId`, `versionId`, `storageMode` and `sha256`; it has no
-file bytes, URLs, thumbnails, notes or other metadata. A subscription is
+only `farmId`, `itemId`, `versionId`, `storageMode` and `sha256`, plus
+`clientReference` when the subscription's own app attached one to that version
+in that upload (migration `0135`); another app's reference is never sent. It
+has no file bytes, URLs, thumbnails, notes or other metadata. A subscription is
 eligible only when its app holds a farm-wide `events:subscribe` grant for the
 version's farm; printer-only, foreign-farm, disabled and revoked grants, and a
 sandbox app on a production farm, receive nothing. Delivery rechecks the grant.
@@ -786,8 +844,9 @@ A repeated upload that returns an existing version (`deduplicated: true`)
 creates no version and sends no event. A rolled-back upload queues nothing.
 Versions created in the web app, by the sandbox seed or before `0133` produce
 no event, and existing versions are not replayed. The capture's PostgreSQL
-tests in `tests/unit/rv-940f.test.ts` have not run yet; treat this event as
-pending acceptance until they pass.
+tests in `tests/unit/rv-940f.test.ts` and
+`tests/unit/library-client-reference-postgres.test.ts` have not run yet; treat
+this event and its `clientReference` as pending acceptance until they pass.
 
 ## Sandbox and reference client
 

@@ -178,6 +178,12 @@ function failure(
         status: 507,
         message: message ?? 'A cota da biblioteca desta farm foi atingida.',
       })
+    case 'in-use':
+      throw createError({
+        status: 409,
+        message:
+          'Esta versão está em uso por um trabalho de impressão ativo ou com resultado incerto. Tente novamente quando o trabalho terminar.',
+      })
     case 'storage-unavailable':
       throw createError({
         status: 503,

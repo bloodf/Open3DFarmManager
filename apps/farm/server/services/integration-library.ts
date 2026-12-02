@@ -1,6 +1,7 @@
 import {
   resinArtifactFormatFor,
   validateResinArtifactContract,
+  type ResinArtifactExtension,
 } from '../../../../packages/shared/src/print-file/resin-artifacts.ts'
 import type { LibraryFileMetadata } from '../../../../packages/shared/src/print-file/metadata.ts'
 import {
@@ -42,6 +43,11 @@ export interface LibraryVersionView {
   resinProfile?: string
   plateCount: number
   createdAt: number
+  /**
+   * The caller app's own opaque reference for this version, when it attached
+   * one. Never another app's, and absent when there is none.
+   */
+  clientReference?: string
 }
 export interface LibraryItemView {
   id: string
@@ -133,6 +139,133 @@ export interface NewLibraryVersion {
    * the version; never part of a public JSON view.
    */
   metadata?: LibraryFileMetadata
+}
+
+/**
+ * What makes an upload the same library file as an existing version: the
+ * farm, the immutable hash, the storage location and the file format. A hash
+ * alone never matches across farms, locations, kinds, profiles or formats.
+ */
+export interface LibraryContentIdentity {
+  farmId: string
+  sha256: string
+  storageLocation: StorageMode
+  format:
+    | { kind: 'gcode' | '3mf' }
+    | { kind: 'resin'; resinProfile: string; extension: ResinArtifactExtension }
+}
+
+/** The content identity a new version would have. */
+export function libraryContentIdentity(
+  version: NewLibraryVersion,
+): LibraryContentIdentity {
+  const base = {
+    farmId: version.farmId,
+    sha256: version.sha256,
+    storageLocation: version.storageLocation,
+  }
+  if (version.kind !== 'resin')
+    return { ...base, format: { kind: version.kind } }
+  const extension = resinArtifactFormatFor(version.originalName)?.extension
+  // The upload validates both first; an incomplete resin identity never
+  // falls back to a hash-only or 3MF match.
+  if (version.resinProfile === undefined || extension === undefined)
+    throw new Error('Resin version without its profile or format')
+  return {
+    ...base,
+    format: { kind: 'resin', resinProfile: version.resinProfile, extension },
+  }
+}
+
+/**
+ * The oldest live version of an unarchived item with the same content
+ * identity, whatever its item's latest version is and whether or not its file
+ * is still kept.
+ */
+export interface LibraryContentMatch {
+  item: Omit<LibraryItemView, 'latest'>
+  version: LibraryVersionView
+  /** Where this version keeps its file: its own immutable location. */
+  file: LibraryFile
+}
+
+/** The version an upload resolved to, and whether it was already stored. */
+export interface LibraryUploadOutcome {
+  item: Omit<LibraryItemView, 'latest'>
+  version: LibraryVersionView
+  deduplicated: boolean
+  /**
+   * The uploading app's reference for the resolved version after this upload,
+   * when the store keeps references and one exists.
+   */
+  clientReference?: string
+}
+
+/**
+ * Largest client reference, in UTF-8 bytes. A technical input and storage
+ * bound, not a plan limit.
+ */
+export const MAX_CLIENT_REFERENCE_BYTES = 2048
+
+/**
+ * An opaque client reference: any string, the empty string included, of at
+ * most `MAX_CLIENT_REFERENCE_BYTES` UTF-8 bytes, without NUL or an unpaired
+ * surrogate. Never trimmed, normalized, parsed or fetched.
+ */
+export function isClientReference(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    !value.includes('\u0000') &&
+    !/\p{Cs}/u.test(value) &&
+    Buffer.byteLength(value, 'utf8') <= MAX_CLIENT_REFERENCE_BYTES
+  )
+}
+
+/** One app's references to versions of one farm. */
+export interface LibraryClientReferenceQuery {
+  farmId: string
+  appId: string
+  /** At most one page of version IDs. */
+  versionIds: string[]
+}
+
+/**
+ * Content-idempotent integration uploads. Optional for stores that predate
+ * it; the service answers `service-unavailable` before storing any bytes.
+ */
+export interface IntegrationLibraryUploads {
+  /** Preflight lookup without locks; `findOrCreate` decides. */
+  find(identity: LibraryContentIdentity): Promise<LibraryContentMatch | null>
+  /**
+   * Under the farm's library locks, returns the matching version, or adds
+   * `candidate` as a new item when there is none. Quota is checked for the
+   * file that is kept, and a record retention marked purged is revived at the
+   * version's own location. `rewrite` stores the bytes again at exactly that
+   * location when they are no longer there. Throws `LibraryQuotaExceeded` and
+   * `LibraryBusy` as `addVersion` does.
+   */
+  findOrCreate(input: {
+    candidate: NewLibraryVersion
+    rewrite: (file: LibraryFile) => Promise<void>
+    /**
+     * The authenticated uploading app, given only to stores that keep client
+     * references. In the same atomic decision, `reference` is attached to the
+     * resolved version for this app and farm unless the app already has one
+     * there: the first reference wins and is never replaced or erased. The
+     * outcome carries the app's reference after the decision.
+     */
+    client?: { appId: string; reference?: string }
+  }): Promise<LibraryUploadOutcome>
+  /**
+   * Client reference capability, optional for stores that predate it. The
+   * caller app's references to these versions of the farm, by version ID;
+   * versions without one are left out. A store that has this also honours
+   * `findOrCreate`'s `client`. Without it, an upload that names a reference
+   * answers `service-unavailable` before storing any bytes.
+   */
+  clientReferences?(
+    query: LibraryClientReferenceQuery,
+  ): Promise<ReadonlyMap<string, string>>
 }
 
 /** A live version's stored thumbnail, as kept in its metadata. */
@@ -241,6 +374,8 @@ export interface IntegrationLibraryStore {
    * answers `service-unavailable` when absent.
    */
   versions?(input: LibraryVersionPageQuery): Promise<LibraryVersionView[]>
+  /** Content-idempotent uploads; see `IntegrationLibraryUploads`. */
+  readonly uploads?: IntegrationLibraryUploads
 }
 
 /** Position of the last version of a page, in `versionNumber DESC, id DESC` order. */
@@ -492,8 +627,14 @@ function metadataProblemOf(
   }
 }
 
-/** The public version view only, whatever else a store row carries. */
-function versionOf(row: LibraryVersionView): LibraryVersionView {
+/**
+ * The public version view only, whatever else a store row carries. A client
+ * reference comes only from the caller's own lookup, never from the row.
+ */
+function versionOf(
+  row: LibraryVersionView,
+  clientReference?: string,
+): LibraryVersionView {
   return {
     id: row.id,
     itemId: row.itemId,
@@ -508,16 +649,20 @@ function versionOf(row: LibraryVersionView): LibraryVersionView {
       : { resinProfile: row.resinProfile }),
     plateCount: row.plateCount,
     createdAt: row.createdAt,
+    ...(clientReference === undefined ? {} : { clientReference }),
   }
 }
 
-function itemOf(row: LibraryItemView): LibraryItemView {
+function itemOf(
+  row: LibraryItemView,
+  references?: ReadonlyMap<string, string>,
+): LibraryItemView {
   return {
     id: row.id,
     farmId: row.farmId,
     title: row.title,
     storageMode: row.storageMode,
-    latest: row.latest,
+    latest: versionOf(row.latest, references?.get(row.latest.id)),
   }
 }
 
@@ -535,6 +680,25 @@ export class IntegrationLibraryService {
   constructor(store: IntegrationLibraryStore, now: () => number = Date.now) {
     this.store = store
     this.now = now
+  }
+
+  /**
+   * The caller app's references to one page of already authorized versions:
+   * one bounded lookup, scoped to the authenticated app and the farm. None
+   * when the store does not keep references.
+   */
+  private async referencesOf(
+    principal: IntegrationPrincipal,
+    farmId: string,
+    versionIds: string[],
+  ): Promise<ReadonlyMap<string, string>> {
+    const uploads = this.store.uploads
+    if (!uploads?.clientReferences || versionIds.length === 0) return new Map()
+    return uploads.clientReferences({
+      farmId,
+      appId: principal.appId,
+      versionIds: versionIds.slice(0, MAX_PAGE),
+    })
   }
 
   async list(
@@ -556,7 +720,13 @@ export class IntegrationLibraryService {
     try {
       const storageMode = await this.store.getMode(farmId)
       const rows = await this.store.list(farmId, after ?? null, limit + 1)
-      const page = rows.slice(0, limit).map(itemOf)
+      const kept = rows.slice(0, limit)
+      const references = await this.referencesOf(
+        principal,
+        farmId,
+        kept.map((row) => row.latest.id),
+      )
+      const page = kept.map((row) => itemOf(row, references))
       const last = page.at(-1)
       return {
         ok: true,
@@ -585,7 +755,10 @@ export class IntegrationLibraryService {
       const item = await this.store.getItem(itemId)
       if (!item || !farmWide(principal, 'library:read', item.farmId))
         return fail('not-found')
-      return { ok: true, value: itemOf(item) }
+      const references = await this.referencesOf(principal, item.farmId, [
+        item.latest.id,
+      ])
+      return { ok: true, value: itemOf(item, references) }
     } catch {
       return fail('service-unavailable')
     }
@@ -626,7 +799,13 @@ export class IntegrationLibraryService {
         after: after ?? null,
         limit: limit + 1,
       })
-      const page = rows.slice(0, limit).map(versionOf)
+      const kept = rows.slice(0, limit)
+      const references = await this.referencesOf(
+        principal,
+        item.farmId,
+        kept.map((row) => row.id),
+      )
+      const page = kept.map((row) => versionOf(row, references.get(row.id)))
       const last = page.at(-1)
       return {
         ok: true,
@@ -800,6 +979,8 @@ export class IntegrationLibraryService {
       name: string
       bytes: Uint8Array
       resinProfile?: string
+      /** Opaque; see `isClientReference`. */
+      clientReference?: unknown
     },
     maxBytes: number,
   ): Promise<LibraryResult<LibraryUploadView>> {
@@ -811,6 +992,9 @@ export class IntegrationLibraryService {
     )
       return fail('not-found')
     if (!NAME.test(input.name)) return fail('invalid-request')
+    const reference = input.clientReference
+    const named = reference !== undefined
+    if (named && !isClientReference(reference)) return fail('invalid-request')
     const resin = resinArtifactFormatFor(input.name)
     const kind = resin ? 'resin' : kindOf(input.name)
     if (resin || input.resinProfile !== undefined) {
@@ -828,6 +1012,12 @@ export class IntegrationLibraryService {
     if (!kind) return fail('unsupported-media-type')
     if (input.bytes.length < 1) return fail('invalid-request')
     if (input.bytes.length > maxBytes) return fail('payload-too-large')
+    // No list-page fallback: without the atomic lookup nothing is stored.
+    const uploads = this.store.uploads
+    if (!uploads) return fail('service-unavailable')
+    // A reference is never accepted where it cannot be kept atomically.
+    const keepsReferences = typeof uploads.clientReferences === 'function'
+    if (named && !keepsReferences) return fail('service-unavailable')
     try {
       const mode = await this.store.getMode(input.farmId)
       const agentId =
@@ -839,92 +1029,90 @@ export class IntegrationLibraryService {
           : await ingest(kind, sourceOf(input.bytes))
       if (!parsed.ok) return fail('validation-failed')
       const sha256 = createHash('sha256').update(input.bytes).digest('hex')
-      const existing = (
-        await this.store.list(input.farmId, null, MAX_PAGE)
-      ).find(
-        (item) =>
-          item.latest.sha256 === sha256 &&
-          item.latest.storageLocation === mode &&
-          item.latest.kind === kind &&
-          item.latest.resinProfile === input.resinProfile &&
-          (!resin ||
-            resinArtifactFormatFor(item.latest.originalName)?.extension ===
-              resin.extension),
-      )
-      // A repeated upload restores the file where its version looks for it.
-      const holder =
-        existing && mode === 'connector'
-          ? ((await this.store.version(existing.latest.id))?.agentId ?? agentId)
-          : agentId
-      if (
-        !existing &&
-        !(await this.store.fits({
-          farmId: input.farmId,
-          sha256,
-          sizeBytes: input.bytes.length,
-          mode,
-          agentId,
-        }))
-      )
-        return quotaExceeded
-      const retain = () =>
-        this.store.retain(sha256, input.bytes, mode, {
-          farmId: input.farmId,
-          agentId: holder,
+      const candidate: NewLibraryVersion = {
+        id: randomUUID(),
+        itemId: randomUUID(),
+        farmId: input.farmId,
+        title:
+          input.name.slice(0, input.name.lastIndexOf('.')).trim() || input.name,
+        originalName: input.name,
+        kind,
+        ...(input.resinProfile === undefined
+          ? {}
+          : { resinProfile: input.resinProfile }),
+        sha256,
+        sizeBytes: input.bytes.length,
+        plateCount: parsed.plateCount,
+        ...(parsed.metadata === undefined ? {} : { metadata: parsed.metadata }),
+        storageLocation: mode,
+        agentId,
+        createdAt: this.now(),
+        versionNumber: 1,
+      }
+      const match = await uploads.find(libraryContentIdentity(candidate))
+      // A repeated upload restores the file where its version keeps it, even
+      // when that file was purged; a missing holder is never replaced.
+      const file: LibraryFile = match?.file ?? {
+        farmId: input.farmId,
+        sha256,
+        sizeBytes: input.bytes.length,
+        mode,
+        agentId,
+      }
+      if (file.mode === 'connector' && !file.agentId)
+        return fail('service-unavailable')
+      if (!(await this.store.fits(file))) return quotaExceeded
+      const retain = (target: LibraryFile) =>
+        this.store.retain(sha256, input.bytes, target.mode, {
+          farmId: target.farmId,
+          agentId: target.agentId,
         })
-      await retain()
+      await retain(file)
 
-      const now = this.now()
-      const saved =
-        existing ??
-        (await this.store.addVersion(
-          {
-            id: randomUUID(),
-            itemId: randomUUID(),
-            farmId: input.farmId,
-            title:
-              input.name.slice(0, input.name.lastIndexOf('.')).trim() ||
-              input.name,
-            originalName: input.name,
-            kind,
-            ...(input.resinProfile === undefined
-              ? {}
-              : { resinProfile: input.resinProfile }),
-            sha256,
-            sizeBytes: input.bytes.length,
-            plateCount: parsed.plateCount,
-            ...(parsed.metadata === undefined
-              ? {}
-              : { metadata: parsed.metadata }),
-            storageLocation: mode,
-            agentId,
-            createdAt: now,
-            versionNumber: 1,
-          },
-          retain,
-        ))
-      if (!existing) {
+      // Decided again under the locks: a concurrent upload of the same file
+      // may have added it since the lookup.
+      const outcome = await uploads.findOrCreate({
+        candidate,
+        rewrite: retain,
+        ...(keepsReferences
+          ? {
+              client: {
+                appId: principal.appId,
+                ...(named ? { reference: reference as string } : {}),
+              },
+            }
+          : {}),
+      })
+      if (!outcome.deduplicated) {
         this.events.push({
           type: 'library.version.created',
           farmId: input.farmId,
-          itemId: saved.id,
-          versionId: saved.latest.id,
+          itemId: outcome.item.id,
+          versionId: outcome.version.id,
           storageMode: mode,
           sha256,
         })
-        await this.audit(principal, input.farmId, saved.latest.id, 'created', {
-          storageMode: mode,
-          status: 'library.version.created',
-        })
+        await this.audit(
+          principal,
+          input.farmId,
+          outcome.version.id,
+          'created',
+          {
+            storageMode: mode,
+            status: 'library.version.created',
+          },
+        )
       }
-      const { latest, ...item } = saved
       return {
         ok: true,
         value: {
-          item,
-          version: latest,
+          item: outcome.item,
+          version: versionOf(
+            outcome.version,
+            keepsReferences ? outcome.clientReference : undefined,
+          ),
           storageMode: mode,
-          deduplicated: existing !== undefined,
+          deduplicated: outcome.deduplicated,
         },
       }
     } catch (error) {
@@ -1112,6 +1300,144 @@ export class MemoryLibraryStore implements IntegrationLibraryStore {
     return this.view(version, await this.getMode(version.farmId))
   }
   async insertAudit() {}
+
+  /** Whether a row has this content identity, as Postgres decides it. */
+  private matches(row: MemoryRow, identity: LibraryContentIdentity) {
+    if (
+      row.farmId !== identity.farmId ||
+      row.deletedAt !== undefined ||
+      row.sha256 !== identity.sha256 ||
+      row.storageLocation !== identity.storageLocation
+    )
+      return false
+    const { format } = identity
+    return format.kind === 'resin'
+      ? row.resinProfile === format.resinProfile &&
+          resinArtifactFormatFor(row.originalName)?.extension ===
+            format.extension
+      : row.kind === format.kind && row.resinProfile === undefined
+  }
+  private async match(
+    identity: LibraryContentIdentity,
+  ): Promise<LibraryContentMatch | null> {
+    const row = this.rows
+      .filter((entry) => this.matches(entry, identity))
+      .sort(
+        (a, b) =>
+          a.createdAt - b.createdAt ||
+          a.versionNumber - b.versionNumber ||
+          (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      )[0]
+    if (!row) return null
+    const { latest: version, ...item } = this.view(
+      row,
+      await this.getMode(row.farmId),
+    )
+    return {
+      item,
+      version,
+      file: {
+        farmId: row.farmId,
+        sha256: row.sha256,
+        sizeBytes: row.sizeBytes,
+        mode: row.storageLocation,
+        agentId: row.agentId,
+      },
+    }
+  }
+  /** The tail of each farm's uploads, standing in for the farm lock. */
+  private readonly uploading = new Map<string, Promise<void>>()
+  private serialized<T>(farmId: string, work: () => Promise<T>): Promise<T> {
+    const run = (this.uploading.get(farmId) ?? Promise.resolve()).then(work)
+    const tail = run.then(
+      () => {},
+      () => {},
+    )
+    this.uploading.set(farmId, tail)
+    void tail.then(() => {
+      if (this.uploading.get(farmId) === tail) this.uploading.delete(farmId)
+    })
+    return run
+  }
+  /**
+   * Client references by app, farm and version, apart from the version rows
+   * and their content identity.
+   */
+  private readonly references = new Map<string, string>()
+  private static referenceKey(
+    appId: string,
+    farmId: string,
+    versionId: string,
+  ) {
+    return JSON.stringify([appId, farmId, versionId])
+  }
+  /**
+   * Inside `serialized`: attaches the first reference of an app to a version
+   * and returns the app's reference after that.
+   */
+  private associate(
+    client: { appId: string; reference?: string } | undefined,
+    farmId: string,
+    versionId: string,
+  ) {
+    if (!client) return {}
+    const key = MemoryLibraryStore.referenceKey(client.appId, farmId, versionId)
+    if (client.reference !== undefined && !this.references.has(key))
+      this.references.set(key, client.reference)
+    const kept = this.references.get(key)
+    return kept === undefined ? {} : { clientReference: kept }
+  }
+  readonly uploads: IntegrationLibraryUploads = {
+    find: (identity) => this.match(identity),
+    clientReferences: async ({ farmId, appId, versionIds }) => {
+      const found = new Map<string, string>()
+      for (const versionId of versionIds) {
+        const kept = this.references.get(
+          MemoryLibraryStore.referenceKey(appId, farmId, versionId),
+        )
+        const live = this.rows.some(
+          (row) => row.id === versionId && row.farmId === farmId,
+        )
+        if (kept !== undefined && live) found.set(versionId, kept)
+      }
+      return found
+    },
+    findOrCreate: ({ candidate, rewrite, client }) =>
+      this.serialized(candidate.farmId, async () => {
+        const match = await this.match(libraryContentIdentity(candidate))
+        const file: LibraryFile = match?.file ?? {
+          farmId: candidate.farmId,
+          sha256: candidate.sha256,
+          sizeBytes: candidate.sizeBytes,
+          mode: candidate.storageLocation,
+          agentId: candidate.agentId,
+        }
+        if (!(await this.fits(file))) throw new LibraryQuotaExceeded()
+        // Server mode keeps the bytes here; a missing file is written again.
+        if (file.mode === 'server' && !this.bytes.has(file.sha256))
+          await rewrite(file)
+        if (match)
+          return {
+            item: match.item,
+            version: match.version,
+            deduplicated: true,
+            ...this.associate(client, candidate.farmId, match.version.id),
+          }
+        // Nothing is recorded until the file is kept.
+        this.rows.push(candidate)
+        const { latest: version, ...item } = this.view(
+          candidate,
+          await this.getMode(candidate.farmId),
+        )
+        return {
+          item,
+          version,
+          deduplicated: false,
+          ...this.associate(client, candidate.farmId, candidate.id),
+        }
+      }),
+  }
+
   async versions({
     farmId,
     itemId,

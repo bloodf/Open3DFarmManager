@@ -37,6 +37,11 @@ import {
   type NewLibraryVersion,
 } from '../../../apps/farm/server/services/integration-library.ts'
 import {
+  IntegrationLibraryDeletionService,
+  type LibraryVersionDeletion,
+  type LibraryVersionDeletionStore,
+} from '../../../apps/farm/server/services/integration-library-deletion.ts'
+import {
   IntegrationAuth,
   parseIntegrationTokenConfig,
   type IntegrationAuthStore,
@@ -450,6 +455,61 @@ export class MemoryWebhooks {
   }
 }
 
+/**
+ * In-memory stand-in for the version soft delete over the world's library
+ * rows. `inUse` stands in for the refusal of migration 0134's database guard;
+ * the guard's job and envelope rules are proven only against PostgreSQL.
+ */
+export class MemoryLibraryDeletion implements LibraryVersionDeletionStore {
+  readonly inUse = new Set<string>()
+  readonly audits: {
+    farmId: string
+    versionId: string
+    appId: string
+    deletedAt: number
+  }[] = []
+  private readonly library: MemoryLibraryStore
+
+  constructor(library: MemoryLibraryStore) {
+    this.library = library
+  }
+
+  /** The thumbnail record is the store's view of a version that is not deleted. */
+  async farmOf(versionId: string) {
+    return (await this.library.thumbnail(versionId))?.farmId ?? null
+  }
+
+  async softDelete(input: {
+    itemId: string
+    farmId: string
+    versionId: string
+    appId: string
+    now: number
+  }): Promise<LibraryVersionDeletion> {
+    if (
+      !(
+        await this.library.versions({
+          farmId: input.farmId,
+          itemId: input.itemId,
+          after: null,
+          limit: Number.MAX_SAFE_INTEGER,
+        })
+      ).some((version) => version.id === input.versionId) ||
+      (await this.farmOf(input.versionId)) !== input.farmId
+    )
+      return 'not-found'
+    if (this.inUse.has(input.versionId)) return 'in-use'
+    this.library.softDeleteVersion(input.versionId, input.now)
+    this.audits.push({
+      farmId: input.farmId,
+      versionId: input.versionId,
+      appId: input.appId,
+      deletedAt: input.now,
+    })
+    return 'deleted'
+  }
+}
+
 export class World {
   clock = 1_700_000_000_000
   private alertActions: {
@@ -480,6 +540,11 @@ export class World {
   readonly webhooks = new MemoryWebhooks(this)
   readonly libraryStore = new MemoryLibraryStore()
   readonly library: IntegrationLibraryService
+  readonly libraryDeletionStore = new MemoryLibraryDeletion(this.libraryStore)
+  readonly libraryDeletion = new IntegrationLibraryDeletionService(
+    this.libraryDeletionStore,
+    () => this.clock,
+  )
   readonly jobs: IntegrationJobsService
   readonly actions: IntegrationActionsService
   inventory: InventoryRow[] = []

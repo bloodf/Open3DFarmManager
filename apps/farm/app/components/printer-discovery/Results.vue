@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { DiscoveryResult } from '../../../../../packages/farm-protocol/src/configuration-discovery.ts'
+import { discoveryVendorLabel } from '../../utils/printer-discovery-view.ts'
 type Printer = Extract<DiscoveryResult, { ok: true }>['printers'][number]
 defineProps<{ printers: Printer[] }>()
 defineEmits<{ select: [printer: Printer] }>()
@@ -8,14 +9,7 @@ defineEmits<{ select: [printer: Printer] }>()
 <template>
   <ul v-if="printers.length">
     <li v-for="(printer, index) in printers" :key="index">
-      {{
-        {
-          bambu: 'Bambu Lab',
-          moonraker: 'Moonraker',
-          creality: 'Creality',
-          anycubic: 'Anycubic',
-        }[printer.vendor]
-      }}
+      {{ discoveryVendorLabel(printer.vendor) }}
       <span v-if="printer.name || printer.model">
         · {{ printer.name || printer.model }}</span
       >

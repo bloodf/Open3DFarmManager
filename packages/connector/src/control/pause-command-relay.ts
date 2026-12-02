@@ -18,6 +18,7 @@ import type {
   PausePeerHandle,
 } from '../auth/pause-capability.ts'
 import type { CachedAuthorityFreshness } from '../auth/offline-authority.ts'
+import type { TrustedKeyAuthority } from '../auth/trusted-key-store.ts'
 import type {
   PauseCommandOutcome,
   PausePhaseMessage,
@@ -43,6 +44,7 @@ export type PauseRelayConfig = Readonly<{
     issuers: readonly PauseIssuer[]
     /** Required offline lifetime gate: pass the tracker's frozen `freshness` view. */
     freshness: CachedAuthorityFreshness
+    trustedKeys?: TrustedKeyAuthority
   }>
   clock: Readonly<{ wallNow(): number; monotonicNow(): number }>
   /** Durable journal used by the dispatcher this relay owns. */
@@ -55,6 +57,8 @@ export type PauseRelayConfig = Readonly<{
    * origin, URL or printer key ever arrives from the peer.
    */
   bindingFor(assignmentId: string): PrinterBinding | undefined
+  /** Local storage gate, passed to the dispatcher: true refuses with `storage`. */
+  storageDegraded?: () => boolean
 }>
 
 export type PauseRelayPeerInput = Readonly<{
@@ -187,7 +191,10 @@ const CAPABILITY_MS = PAUSE_POLICY_HARD_MAXIMUMS.capabilityMs
 
 /** Bounded peer map. A peer beyond the cap is refused, never queued. */
 export const PAUSE_RELAY_MAX_PEERS = 16
-/** Bounded concurrent dispatches. A command beyond the cap is refused. */
+/**
+ * Bounded concurrent dispatches. A command beyond the cap is refused, except an
+ * emergency stop: each peer sends one command, so the peer cap bounds stops.
+ */
 export const PAUSE_RELAY_MAX_COMMANDS = 8
 /** Bounded retained asynchronous work. */
 export const PAUSE_RELAY_MAX_PENDING_WORK = 32
@@ -234,10 +241,16 @@ export function createPauseCommandRelay(
     authority: {
       issuers: config.authority.issuers,
       freshness: config.authority.freshness,
+      ...(config.authority.trustedKeys
+        ? { trustedKeys: config.authority.trustedKeys }
+        : {}),
     },
     clock: config.clock,
     journal: config.journal,
     driver: config.driver,
+    ...(config.storageDegraded
+      ? { storageDegraded: config.storageDegraded }
+      : {}),
   })
   const peers = new Map<string, Peer>()
   const pending = new Set<Promise<unknown>>()
@@ -329,6 +342,7 @@ export function createPauseCommandRelay(
     commandId: string,
     outcome: PauseRelayOutcome,
     code?: ControlResultCode,
+    message?: string,
   ): void {
     // A sealed peer never sends again: the result stays local.
     if (peer.sealed) return
@@ -338,6 +352,7 @@ export function createPauseCommandRelay(
         command_id: commandId,
         outcome,
         ...(code ? { code } : {}),
+        ...(message ? { message } : {}),
       }),
     )
     if (state !== 'sent') {
@@ -515,16 +530,33 @@ export function createPauseCommandRelay(
     )
     return peer.attempt
   }
+  function libraryRefusalCode(reason: PauseDispatchReason): ControlResultCode {
+    switch (reason) {
+      case 'signature':
+      case 'scope':
+      case 'state':
+      case 'busy':
+        return reason
+      default:
+        return 'guard-denied'
+    }
+  }
   async function runCommand(
     peer: Peer,
     wire: string,
     commandId: string,
+    libraryStart: boolean,
   ): Promise<PauseRelayOutcome> {
     const decision = await peer.gate
     const handle = peer.handle
     if (!decision.ok || !handle || peer.sealed) {
       rejected++
-      deliverResult(peer, commandId, 'rejected')
+      deliverResult(
+        peer,
+        commandId,
+        'rejected',
+        libraryStart ? 'guard-denied' : undefined,
+      )
       return 'rejected'
     }
     commands++
@@ -540,12 +572,12 @@ export function createPauseCommandRelay(
     else if (outcome === 'outcome-unknown') outcomeUnknown++
     else if (outcome === 'not-sent') notSent++
     else rejected++
-    deliverResult(
-      peer,
-      commandId,
-      outcome,
-      'code' in result ? result.code : undefined,
-    )
+    const driverCode = 'code' in result ? result.code : undefined
+    const code =
+      libraryStart && (outcome === 'not-sent' || outcome === 'rejected')
+        ? (driverCode ?? libraryRefusalCode(result.reason))
+        : driverCode
+    deliverResult(peer, commandId, outcome, code, result.message)
     return outcome
   }
   function commandPeer(input: {
@@ -557,8 +589,13 @@ export function createPauseCommandRelay(
     // One command per peer. The first outcome is replayed, never re-dispatched.
     if (peer.command) return peer.command
     let commandId: string
+    let libraryStart: boolean
+    let stop: boolean
     try {
-      commandId = decodeCommandV2(input.wire).cmd_id
+      const command = decodeCommandV2(input.wire)
+      commandId = command.cmd_id
+      stop = command.action === 'emergency_stop'
+      libraryStart = command.action === 'start_library_print'
     } catch {
       // Without a decoded command id there is no correlation for a result frame.
       lastReason = 'invalid-command'
@@ -566,14 +603,19 @@ export function createPauseCommandRelay(
       return Promise.resolve('rejected')
     }
     if (
-      running >= PAUSE_RELAY_MAX_COMMANDS ||
+      (!stop && running >= PAUSE_RELAY_MAX_COMMANDS) ||
       pending.size >= PAUSE_RELAY_MAX_PENDING_WORK
     ) {
       // No wait list. A command beyond the bound is refused, never queued.
       lastReason = 'busy'
       rejected++
       peer.command = Promise.resolve('rejected')
-      deliverResult(peer, commandId, 'rejected')
+      deliverResult(
+        peer,
+        commandId,
+        'rejected',
+        libraryStart ? 'busy' : undefined,
+      )
       return peer.command
     }
     // Reserved before any await: a reentrant command replays this promise.
@@ -583,7 +625,7 @@ export function createPauseCommandRelay(
     })
     peer.command = reserved
     running++
-    const work = track(runCommand(peer, input.wire, commandId))
+    const work = track(runCommand(peer, input.wire, commandId, libraryStart))
     void work.then(
       (outcome) => {
         running--

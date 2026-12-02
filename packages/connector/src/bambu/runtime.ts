@@ -1,8 +1,15 @@
 import { mapBambuFirmware } from './firmware.ts'
+import { mergeBambuMachineProfile } from '../machine-profile/bambu.ts'
+import { applyBambuAmsReport } from './ams.ts'
+import type { MachineProfile } from '../../../farm-protocol/src/machine-profile.ts'
 import { decodeBambuVersion } from './version.ts'
 import type { RawPrinterObservation } from '../runtime/farm-snapshot-provider.ts'
 import { readFileSync } from 'node:fs'
-import { PrinterState } from '@open3dfarmmanager/farm-protocol'
+import {
+  boundPrinterString,
+  PrinterState,
+} from '@open3dfarmmanager/farm-protocol'
+import type { FilamentUsage } from '@open3dfarmmanager/farm-protocol'
 import { parseBambuBinding, type BambuBinding } from './configuration.ts'
 import { readBambuCredentials } from './credentials.ts'
 import { decodeBambuReport } from './report.ts'
@@ -53,6 +60,7 @@ export function createBambuRuntimeSubscription(input: {
   const controller = new AbortController()
   const signal = AbortSignal.any([input.signal, controller.signal])
   let firmwareObservation: RawPrinterObservation['firmwareObservation']
+  let machine: MachineProfile | undefined
   let version: unknown
   let upgradeReport: unknown
   let epoch = 0
@@ -61,13 +69,16 @@ export function createBambuRuntimeSubscription(input: {
   let times: Partial<Record<keyof Fields, number>> = {}
   let connected = false
   let activeJob = false
+  let filamentUsage: FilamentUsage[] | undefined
   const clear = () => {
     firmwareObservation = undefined
+    machine = undefined
     version = undefined
     upgradeReport = undefined
     fields = {}
     times = {}
     activeJob = false
+    filamentUsage = undefined
     clearTimeout(timer)
   }
   const unavailable = (
@@ -92,6 +103,8 @@ export function createBambuRuntimeSubscription(input: {
     }
     const parsed = PrinterState.safeParse({
       ...fields,
+      // Not time-stamped: hardware limits do not age with the report.
+      ...(machine ? { machine } : {}),
       controls: binding.control ? ['pause', 'resume', 'cancel'] : [],
       printerKey: binding.printerKey,
       observedAt: Date.now(),
@@ -162,6 +175,7 @@ export function createBambuRuntimeSubscription(input: {
             return
           }
           if (decodeBambuVersion(rawFirmware)) version = rawFirmware
+          machine = mergeBambuMachineProfile(machine, rawFirmware)
           if (
             rawFirmware &&
             typeof rawFirmware === 'object' &&
@@ -191,8 +205,23 @@ export function createBambuRuntimeSubscription(input: {
             unavailable('invalid-response')
             return
           }
-          const { kind: _, ...decoded } = result
+          const {
+            kind: _,
+            filamentUsage: usage,
+            alarmDelta,
+            ...decoded
+          } = result
+          if (usage?.length) filamentUsage = usage
           const observed: Partial<Fields> = decoded
+          if (alarmDelta) {
+            observed.alarms = { ...fields.alarms }
+            if (alarmDelta.printError !== undefined)
+              observed.alarms.printError = alarmDelta.printError || null
+            if ('hms' in alarmDelta) {
+              observed.alarms.hmsCount = alarmDelta.hms?.length ?? null
+              observed.alarms.hmsCode = alarmDelta.hms?.[0] ?? null
+            }
+          }
           // Unknown explicit states must not retain a previously recognized state.
           const raw: unknown = JSON.parse(payload.toString('utf8'))
           if (
@@ -212,34 +241,51 @@ export function createBambuRuntimeSubscription(input: {
           delete times.lastJob
           const print = (raw as { print?: { gcode_state?: unknown } })?.print
           const state = print?.gcode_state
-          if (state === 'RUNNING' || state === 'PREPARE' || state === 'PAUSE')
+          if (state === 'RUNNING' || state === 'PREPARE' || state === 'PAUSE') {
+            if (!activeJob) filamentUsage = usage
             activeJob = true
-          else if (
+          } else if (
             activeJob &&
             (state === 'FINISH' || state === 'FAILED' || state === 'IDLE')
           ) {
+            // The printer still names the finished job in this report.
+            const filename = observed.filename ?? fields.filename
             observed.lastJob = {
+              ...(filename === undefined ? {} : { filename }),
               outcome:
                 state === 'FINISH'
                   ? 'completed'
                   : state === 'FAILED'
                     ? 'failed'
                     : 'cancelled',
+              ...(filamentUsage?.length ? { filamentUsage } : {}),
               endedAt: Date.now(),
             }
             activeJob = false
           }
           for (const key of Object.keys(observed) as (keyof Fields)[])
             if (key !== 'lastJob') times[key] = now
-          if (observed.materials) {
-            const merged = new Map(
-              (fields.materials ?? []).map((item) => [item.slot, item]),
+          const reportedPrint = (raw as { print?: unknown })?.print
+          if (
+            reportedPrint !== null &&
+            typeof reportedPrint === 'object' &&
+            !Array.isArray(reportedPrint)
+          ) {
+            // Also covers reports that only clear slots or move the active one.
+            const materials = applyBambuAmsReport(
+              fields.materials,
+              reportedPrint as Record<string, unknown>,
             )
-            for (const item of observed.materials) {
-              const previous = merged.get(item.slot)
-              merged.set(item.slot, { ...previous, ...item })
+            if (materials) {
+              observed.materials = materials.map((item) =>
+                item.materialType === undefined
+                  ? item
+                  : {
+                      ...item,
+                      materialType: boundPrinterString(item.materialType),
+                    },
+              )
             }
-            observed.materials = [...merged.values()]
           }
           if (observed.fans)
             observed.fans = { ...fields.fans, ...observed.fans }

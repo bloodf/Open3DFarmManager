@@ -12,6 +12,12 @@ Do not start this checklist until all of the following are true:
 
 Write private hostnames, addresses, account names, tokens and credential files only in the private evidence location (section 15), never in this repository, an issue or a pull request. Wherever this document shows a placeholder such as `<farm-origin>`, substitute your own value privately.
 
+For Kobra X hardware qualification, use the direct printer's native LAN
+endpoints. Read `/info` on port 18910 and use MQTT on port 9883. The
+cortex-kobralink Moonraker bridge must never be used for Kobra X tests or
+evidence. Record the direct address privately. See the
+[hardware qualification route](compatibility/kobra-x-lan.md#hardware-qualification-route).
+
 UI text is pt-BR. Exact on-screen strings are quoted as they appear, with an English gloss where it helps.
 
 ## 0. Safety rules for the whole run
@@ -350,4 +356,4 @@ All values are placeholders. Keep the real files private, with mode `0600`.
 
 - Connector signalling: `NUXT_CONNECTOR_SIGNALLING_ENABLED=true`, `NUXT_CONNECTOR_SIGNALLING_ORIGIN`, `…_ISSUER`, `…_AUDIENCE`, `…_PUBLIC_KEY_REGISTRY_PATH`, `…_TOKEN_TTL_SECONDS`, `…_PROOF_TTL_MS`, `…_READER_DATABASE_URL` and `…_PROOF_DATABASE_URL`.
 - Pause authority, set **only from section 8**: `NUXT_PAUSE_AUTHORITY_ENABLED=true`, `NUXT_PAUSE_AUTHORITY_DATABASE_URL`, `…_ISSUER`, `…_KID`, `…_AUDIENCE`, `…_ISSUER_KEY_PATH`, `…_ISSUER_PUBLIC_KEY_SPKI`, `…_CREDENTIAL_ISSUER` and `…_CREDENTIAL_AUDIENCE`. The Connector's `pause.issuers` and `pause.signalling` must match these values.
-- Farm view: `NUXT_PUBLIC_FLAGS_FARM_VIEW=true`, plus printer assignments (`NUXT_PRINTER_ASSIGNMENTS_ENABLED`), the Connector inventory used by the Connector pages (`NUXT_CONNECTOR_INVENTORY_ENABLED` with `NUXT_CONNECTOR_INVENTORY_DATABASE_URL`) and browser devices, pairing, telemetry and renewal, each with its own `…_ENABLED` flag and database URL.
+- Farm view: Printer assignments (`NUXT_PRINTER_ASSIGNMENTS_ENABLED`), the Connector inventory used by the Connector pages (`NUXT_CONNECTOR_INVENTORY_ENABLED` with `NUXT_CONNECTOR_INVENTORY_DATABASE_URL`) and browser devices, pairing, telemetry and renewal, each with its own `…_ENABLED` flag and database URL.

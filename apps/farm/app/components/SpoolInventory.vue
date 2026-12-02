@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { formatWeight } from '../utils/ui-format.ts'
+import FarmSpool from './spool-art/FarmSpool.vue'
+import { resolveSpoolLevel, spoolLevelLabel } from '../utils/spool-level.ts'
 import { computed } from 'vue'
 import {
   spoolInventoryStale,
@@ -34,8 +37,31 @@ const sections = computed(() =>
     }
   }),
 )
+// Spoolman's own percentage first; grams alone (no initial weight in the
+// summary) never become a level, so the reel stays full and marked unknown.
+function spoolFraction(spool: {
+  remainingGrams: number | null
+  remainingPercent?: number
+}) {
+  const percent = spool.remainingPercent
+  if (
+    typeof percent === 'number' &&
+    Number.isFinite(percent) &&
+    percent >= 0 &&
+    percent <= 100
+  )
+    return percent / 100
+  const level = resolveSpoolLevel({
+    spoolmanRemainingWeight: spool.remainingGrams,
+  })
+  return level.kind === 'known' ? level.fraction : null
+}
+// Spoolman can report a negative remaining weight after over-consumption;
+// show it as reported instead of hiding it behind "Indisponível".
 function grams(value: number | null) {
-  return value === null ? 'Indisponível' : `${value.toLocaleString('pt-BR')} g`
+  const magnitude = formatWeight(value === null ? null : Math.abs(value))
+  if (!magnitude) return 'Indisponível'
+  return value !== null && value < 0 ? `-${magnitude}` : magnitude
 }
 </script>
 <template>
@@ -63,7 +89,7 @@ function grams(value: number | null) {
           {{ section.age }}.
         </p>
       </div>
-      <template v-if="section.item.inventory">
+      <template v-if="section.item.inventory && !section.stale">
         <p v-if="section.item.inventory.total === 0">
           Nenhuma bobina cadastrada no Spoolman.
         </p>
@@ -106,12 +132,16 @@ function grams(value: number | null) {
                 <th scope="row">{{ spool.name ?? 'Sem nome' }}</th>
                 <td>{{ spool.material ?? 'Indisponível' }}</td>
                 <td>
+                  <!-- Kept out of the row header so its name stays the filament name. -->
+                  <FarmSpool
+                    role="img"
+                    :aria-label="spoolLevelLabel(spoolFraction(spool))"
+                    :color="spool.colorHex ? `#${spool.colorHex}` : null"
+                    :fraction="spoolFraction(spool)"
+                    :size="40"
+                    class="cell-spool"
+                  />
                   <template v-if="spool.colorHex">
-                    <span
-                      class="swatch"
-                      aria-hidden="true"
-                      :style="{ backgroundColor: `#${spool.colorHex}` }"
-                    ></span>
                     #{{ spool.colorHex }}
                   </template>
                   <template v-else>Indisponível</template>
@@ -145,7 +175,7 @@ function grams(value: number | null) {
 }
 table {
   border-collapse: collapse;
-  min-width: 100%;
+  min-inline-size: max(100%, 36rem);
 }
 caption {
   text-align: left;
@@ -159,12 +189,8 @@ td {
   text-align: left;
   overflow-wrap: anywhere;
 }
-.swatch {
-  display: inline-block;
-  width: 1rem;
-  height: 1rem;
-  vertical-align: middle;
-  border: 1px solid currentColor;
+.cell-spool {
+  margin-inline-end: 0.4rem;
 }
 .opaque {
   overflow-wrap: anywhere;

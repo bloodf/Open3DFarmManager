@@ -6,12 +6,18 @@ describe('sincronização do catálogo Creality', () => {
     for (const product of crealityCatalog) {
       expect(product.capabilities).toMatchObject({
         telemetry: 'simulated',
-        camera: 'simulated',
+        camera: 'unknown',
         pause: 'simulated',
         resume: 'simulated',
         cancel: 'simulated',
-        materials: 'unknown',
       })
+      // O driver recusa os comandos de filamento, então materiais ficam não
+      // suportados em vez de desconhecidos.
+      expect(product.capabilities.materials).toBe('unsupported')
+      // O fabricante documenta a transferência do Ender-3 V3 Mega.
+      expect(product.capabilities.files).toBe(
+        product.model === 'Ender-3 V3 Mega' ? 'documented' : 'simulated',
+      )
       expect(
         product.limitations.some((note) =>
           note.includes('não comprovado em hardware'),

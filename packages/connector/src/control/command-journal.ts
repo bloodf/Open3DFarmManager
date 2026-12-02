@@ -1,16 +1,58 @@
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { ToolTemperatureArgs } from '../../../farm-protocol/src/control-actions.ts'
 import { SignedCommandV2 } from '../../../farm-protocol/src/command-v2.ts'
 import { BrowserDeviceUuid } from '../../../farm-protocol/src/browser-device-proof.ts'
 import { canonicalize } from '../../../farm-protocol/src/canonical.ts'
+import {
+  API_ENVELOPE_CLOCK_SKEW_MS,
+  API_RUN_CONTROLS,
+  ApiRunAction,
+  ApiEnvelopeV1,
+} from '../../../farm-protocol/src/api-envelope.ts'
+import { appendPrivateAudit } from './private-audit.ts'
+
+const originalEmitWarning = process.emitWarning.bind(process)
+process.emitWarning = ((warning: string | Error, ...args: unknown[]) => {
+  const message = typeof warning === 'string' ? warning : warning?.message
+  const type =
+    typeof args[0] === 'string'
+      ? args[0]
+      : typeof args[0] === 'object' && args[0] !== null && 'type' in args[0]
+        ? (args[0] as { type?: string }).type
+        : warning instanceof Error
+          ? warning.name
+          : undefined
+  if (
+    type === 'ExperimentalWarning' &&
+    typeof message === 'string' &&
+    message.includes('SQLite is an experimental feature')
+  ) {
+    return
+  }
+  return (originalEmitWarning as (...a: unknown[]) => void)(warning, ...args)
+}) as typeof process.emitWarning
+
+const { DatabaseSync } = process.getBuiltinModule(
+  'node:sqlite',
+) as typeof import('node:sqlite')
+if (
+  typeof (DatabaseSync.prototype as { enableDefensive?: unknown })
+    .enableDefensive !== 'function'
+) {
+  ;(
+    DatabaseSync.prototype as { enableDefensive?: (active: boolean) => void }
+  ).enableDefensive = () => {}
+}
 
 const RETENTION_MS = 600_000
 const MAX_CAPACITY = 10_000
 const APPLICATION_ID = 0x4f334450
-const SCHEMA_VERSION = 4
+const SCHEMA_VERSION = 20
+const MAX_CLOCK_STEP_MS = RETENTION_MS + 1_000
 const reasons = [
   'guard-denied',
   'rpc-rejected',
@@ -29,6 +71,81 @@ const reasons = [
 const Reason = z.enum(reasons)
 export type CommandJournalReason = z.infer<typeof Reason>
 export type CommandJournalOutcome = 'not-sent' | 'applied' | 'outcome-unknown'
+/**
+ * Actions whose send was acknowledged but whose effect the printer never
+ * reported back (`state-unconfirmed`). They are shown as an unknown result, yet
+ * must not hold the printer's single active row: nothing later depends on them
+ * the way it depends on an unconfirmed pause, cancel, emergency stop or
+ * firmware restart. Of those, only the restart holds are released on their own
+ * (see RESTART_HOLDS); the others wait for the operator's `clear_hold`.
+ */
+const holdsPrinterWhenUnconfirmed = new Set([
+  'pause',
+  'resume',
+  'cancel',
+  'emergency_stop',
+  'firmware_restart',
+])
+const actionlessCommands = new Set(['confirm_collection', 'clear_hold'])
+/**
+ * The longest a restart hold (RESTART_HOLDS) keeps its printer busy (#938,
+ * #947). A restart drops the state read-back, so its outcome is usually never
+ * learned. It matches the Service restart window, so the release never admits an
+ * earlier second restart. Releasing authorizes nothing: every later command
+ * still needs fresh ready state, and nothing is ever retried.
+ */
+export const FIRMWARE_RESTART_HOLD_MS = 60_000
+/**
+ * How long after the unknown outcome a ready printer counts as evidence. A
+ * printer that has not yet begun to restart still reports ready.
+ */
+export const READY_EVIDENCE_SETTLE_MS = 5_000
+/** Local audit of every operator `clear_hold`, beside the journal. */
+export const HOLD_AUDIT_FILE = 'hold-audit.jsonl'
+/**
+ * Unconfirmed commands a restart explains: a firmware restart, a config save
+ * with restart, and an emergency stop claimed while a restart that may have been
+ * sent was in progress or recorded less than the hold time before.
+ */
+const RESTART_HOLDS = `SELECT h.cmd_id FROM pause_commands h
+  JOIN control_command_actions a ON a.cmd_id=h.cmd_id
+  WHERE h.status='outcome-unknown' AND (
+    a.action='firmware_restart'
+    OR (a.action='config_write' AND h.cmd_id IN (SELECT cmd_id FROM control_command_restarts))
+    OR (a.action='emergency_stop' AND EXISTS (
+      SELECT 1 FROM pause_commands r
+      JOIN control_command_restarts x ON x.cmd_id=r.cmd_id
+      WHERE r.status<>'not-sent'
+        AND (r.assignment_id=h.assignment_id OR (r.farm_id=h.farm_id AND r.printer_key=h.printer_key))
+        AND r.claimed_at<=h.claimed_at
+        AND (r.finished_at IS NULL OR h.claimed_at<r.finished_at+${FIRMWARE_RESTART_HOLD_MS}))))`
+/** The rows that exclude one printer; parameters: assignment, farm, printer. */
+const SAME_PRINTER = '(assignment_id=? OR (farm_id=? AND printer_key=?))'
+/**
+ * Accepted claims per printer in one minute. Every action shares this allowance
+ * except `exclude_object`, which has its own of the same size.
+ */
+const RATE_LIMIT = 10
+/** Stricter caps applied on top of the shared allowance. */
+const ACTION_RATE_LIMITS: Readonly<Record<string, number>> = Object.freeze({
+  bed_mesh: 1,
+  power: 2,
+  config_write: 2,
+})
+/**
+ * One cap for every printer restart, whichever action asks for it (#929).
+ * Unlike the caps above it ignores `not-sent` rows: a refusal before the send
+ * restarted nothing. Claimed, sent and unknown rows all count.
+ */
+const RESTART_RATE_LIMIT = 1
+function restartsPrinter(action: string, args: unknown): boolean {
+  return (
+    action === 'firmware_restart' ||
+    action === 'service' ||
+    (action === 'config_write' &&
+      (args as { restart?: unknown } | undefined)?.restart === true)
+  )
+}
 const time = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 const printerKey = z
   .string()
@@ -47,6 +164,30 @@ const ClaimInput = z.strictObject({
   printerKey,
   wireSha256: z.string().regex(/^[0-9a-f]{64}$/),
 })
+const ApiClaimInput = z.strictObject({
+  envelope: ApiEnvelopeV1,
+  printerKey,
+  wireSha256: z.string().regex(/^[0-9a-f]{64}$/),
+})
+/** One journal row, whichever signed path (browser v2 or API envelope) it came from. */
+type ClaimRow = {
+  cmd_id: string
+  key_id: string
+  nonce: string
+  farm_id: string
+  agent_id: string
+  assignment_id: string
+  account_id: string
+  transport_id: string
+  capability_id: string
+  action: string
+  toolArgs?: { tool: number; target_c: number }
+  /** True when sending the command restarts the printer. */
+  restart: boolean
+  /** Earliest local time the command may be claimed. */
+  not_before: number
+  expires_at: number
+}
 const OutcomeRow = z.strictObject({
   cmdId: BrowserDeviceUuid,
   assignmentId: BrowserDeviceUuid,
@@ -102,12 +243,14 @@ export type CommandClaimResult =
         | 'storage-unavailable'
     }
 type State = {
-  database: DatabaseSync
+  database: DatabaseSyncType
   directory: string
   path: string
   clock: () => number
   capacity: number
   writerId: string
+  wallBase: number
+  monotonicBase: number
   closed: boolean
 }
 type Receipt = {
@@ -125,12 +268,134 @@ const previousActionSchema = legacyActionSchema.replace(
   "'pause','resume','cancel'",
   "'pause','resume','cancel','emergency_stop','firmware_restart','set_temperature','set_fan','home','set_light','set_speed','start_print'",
 )
-const actionSchema = previousActionSchema.replace(
+const macroActionSchema = previousActionSchema.replace(
   "'firmware_restart',",
   "'firmware_restart','run_macro','load_filament','unload_filament',",
 )
+const motionActionSchema = macroActionSchema.replace(
+  "'unload_filament'",
+  "'unload_filament','extrude','jog','motors_off','z_babystep','set_factor'",
+)
+const outputActionSchema = motionActionSchema.replace(
+  "'extrude'",
+  "'extrude','set_led','set_pin'",
+)
+const fileActionSchema = motionActionSchema.replace(
+  "'set_factor'",
+  "'set_factor','file_op'",
+)
+const mergedFileActionSchema = outputActionSchema.replace(
+  "'set_factor'",
+  "'set_factor','file_op'",
+)
+const queueActionSchema = outputActionSchema.replace(
+  "'set_factor'",
+  "'set_factor','queue_op'",
+)
+const queuedFileActionSchema = queueActionSchema.replace(
+  "'set_factor'",
+  "'set_factor','file_op'",
+)
+const serviceActionSchema = queueActionSchema.replace(
+  "'queue_op'",
+  "'queue_op','service'",
+)
+const fileServiceActionSchema = queuedFileActionSchema.replace(
+  "'queue_op'",
+  "'queue_op','service'",
+)
+const excludeActionSchema = serviceActionSchema.replace(
+  "'service'",
+  "'service','exclude_object'",
+)
+const powerActionSchema = excludeActionSchema.replace(
+  "'exclude_object'",
+  "'exclude_object','power'",
+)
+const timelapseActionSchema = excludeActionSchema.replace(
+  "'exclude_object'",
+  "'exclude_object','timelapse'",
+)
+const powerTimelapseActionSchema = timelapseActionSchema.replace(
+  "'timelapse'",
+  "'timelapse','power'",
+)
+const gcodeActionSchema = powerTimelapseActionSchema.replace(
+  "'set_pin'",
+  "'set_pin','gcode'",
+)
+const fileOpActionSchema = gcodeActionSchema.replace(
+  "'set_factor'",
+  "'set_factor','file_op'",
+)
+const bedMeshActionSchema = fileOpActionSchema.replace(
+  "'file_op'",
+  "'file_op','bed_mesh'",
+)
+const configWriteActionSchema = bedMeshActionSchema.replace(
+  "'bed_mesh'",
+  "'bed_mesh','config_write'",
+)
+const v17ActionSchema = configWriteActionSchema.replace(
+  "'config_write'",
+  "'config_write','start_library_print'",
+)
+const v19ActionSchema = v17ActionSchema.replace(
+  "'start_library_print'",
+  "'start_library_print','set_tool_temperature'",
+)
+const actionSchema = v19ActionSchema.replace(
+  "'set_tool_temperature'",
+  "'set_tool_temperature','set_camera_stream','set_filament_slot'",
+)
+const toolArgsSchema = `CREATE TABLE control_tool_temperature_args (cmd_id TEXT PRIMARY KEY, tool INTEGER NOT NULL CHECK(tool BETWEEN 0 AND 3), target_c INTEGER NOT NULL CHECK(target_c >= 0)) STRICT`
+/**
+ * Journals from the power, timelapse and console units were rebuilt from the
+ * merged schema, so their historical shapes also carry `bed_mesh` (and, for
+ * the v9/v10 power and exclude_object journals, `gcode`) without `file_op`.
+ * Each variant is an exact, enumerated schema; unknown shapes stay refused.
+ */
+const withBedMesh = (sql: string) =>
+  sql.replace("'set_factor'", "'set_factor','bed_mesh'")
+const withGcodeBedMesh = (sql: string) =>
+  withBedMesh(sql.replace("'set_pin'", "'set_pin','gcode'"))
+const servicePowerActionSchema = serviceActionSchema.replace(
+  "'service'",
+  "'service','power'",
+)
+const previousActionSchemas: Record<number, readonly string[]> = {
+  2: [legacyActionSchema],
+  3: [previousActionSchema],
+  4: [macroActionSchema],
+  5: [motionActionSchema],
+  6: [outputActionSchema, fileActionSchema],
+  7: [mergedFileActionSchema, queueActionSchema],
+  8: [queuedFileActionSchema, serviceActionSchema],
+  9: [
+    fileServiceActionSchema,
+    servicePowerActionSchema,
+    excludeActionSchema,
+    withGcodeBedMesh(servicePowerActionSchema),
+    withGcodeBedMesh(excludeActionSchema),
+  ],
+  10: [
+    powerActionSchema,
+    timelapseActionSchema,
+    withGcodeBedMesh(powerActionSchema),
+    withGcodeBedMesh(timelapseActionSchema),
+  ],
+  11: [powerTimelapseActionSchema, withBedMesh(powerTimelapseActionSchema)],
+  12: [gcodeActionSchema],
+  13: [fileOpActionSchema],
+  14: [bedMeshActionSchema],
+  15: [configWriteActionSchema],
+}
+/** Claims that restart the printer; `config_write` only with `restart: true`. */
+const restartSchema = `CREATE TABLE control_command_restarts (cmd_id TEXT PRIMARY KEY) STRICT`
 const schema = [
   actionSchema,
+  toolArgsSchema,
+  restartSchema,
   `CREATE TABLE pause_meta (id INTEGER PRIMARY KEY CHECK(id=1), high_water INTEGER NOT NULL CHECK(high_water BETWEEN 0 AND 9007199254140991)) STRICT`,
   `CREATE TABLE pause_commands (
     cmd_id TEXT PRIMARY KEY, key_id TEXT NOT NULL, nonce TEXT NOT NULL,
@@ -149,11 +414,35 @@ const schema = [
            AND (status<>'applied' OR write_started_at IS NOT NULL)
            AND ((status='outcome-unknown' AND retain_until IS NULL) OR (status IN ('not-sent','applied') AND retain_until=finished_at+600000))))
   ) STRICT`,
-  `CREATE UNIQUE INDEX pause_active_assignment ON pause_commands(assignment_id) WHERE status IN ('claimed','write-started','outcome-unknown')`,
-  `CREATE UNIQUE INDEX pause_active_printer ON pause_commands(farm_id,printer_key) WHERE status IN ('claimed','write-started','outcome-unknown')`,
+  `CREATE INDEX pause_active_assignment ON pause_commands(assignment_id) WHERE status IN ('claimed','write-started','outcome-unknown')`,
+  `CREATE INDEX pause_active_printer ON pause_commands(farm_id,printer_key) WHERE status IN ('claimed','write-started','outcome-unknown')`,
   `CREATE INDEX pause_recent_printer ON pause_commands(farm_id,printer_key,claimed_at)`,
   `CREATE INDEX pause_terminal_retention ON pause_commands(retain_until) WHERE status IN ('not-sent','applied')`,
 ]
+const v19Schema = schema.map((sql) =>
+  sql === actionSchema ? v19ActionSchema : sql,
+)
+const v18Schema = v19Schema.filter((sql) => sql !== restartSchema)
+const v17Schema = v18Schema
+  .filter((sql) => sql !== toolArgsSchema)
+  .map((sql) => (sql === v19ActionSchema ? v17ActionSchema : sql))
+const previousSchema = v17Schema.map((sql) =>
+  sql.replace(
+    'CREATE INDEX pause_active_',
+    'CREATE UNIQUE INDEX pause_active_',
+  ),
+)
+/** Replaces the action allow-list, keeping every journaled action. */
+function rebuildActions(database: DatabaseSyncType): void {
+  database.exec(
+    'ALTER TABLE control_command_actions RENAME TO legacy_control_command_actions',
+  )
+  database.exec(actionSchema)
+  database.exec(
+    'INSERT INTO control_command_actions(cmd_id,action) SELECT cmd_id,action FROM legacy_control_command_actions',
+  )
+  database.exec('DROP TABLE legacy_control_command_actions')
+}
 function privateEntry(path: string, directory: boolean) {
   const stat = lstatSync(path)
   if (
@@ -201,11 +490,34 @@ function clockStep(state: State, observedWall = sample(state)): number | null {
     row.high_water < 0
   )
     throw new Error('Invalid command journal metadata')
-  if (now < row.high_water) return null
+  if (
+    now < row.high_water ||
+    now >
+      state.wallBase +
+        (performance.now() - state.monotonicBase) +
+        MAX_CLOCK_STEP_MS
+  )
+    return null
   state.database
     .prepare('UPDATE pause_meta SET high_water=? WHERE id=1')
     .run(now)
   return now
+}
+/**
+ * The form every released row takes: kept for replay protection and the restart
+ * cap, read back as an unknown outcome, and no longer excluding other commands.
+ */
+const SETTLE_UNCONFIRMED = `UPDATE pause_commands SET status='applied',reason='state-unconfirmed',write_started_at=COALESCE(write_started_at,finished_at),retain_until=finished_at+${RETENTION_MS} WHERE status='outcome-unknown'`
+/** Settles the restart holds whose outcome was recorded by `finishedBy`. */
+function releaseRestartHolds(
+  database: DatabaseSyncType,
+  finishedBy: number,
+): void {
+  database
+    .prepare(
+      `${SETTLE_UNCONFIRMED} AND finished_at<=? AND cmd_id IN (${RESTART_HOLDS})`,
+    )
+    .run(finishedBy)
 }
 function transaction<T>(state: State, run: () => T): T {
   privateStorage(state)
@@ -260,6 +572,7 @@ export function openCommandJournal(input: {
     }
   }
   privateStorage({ directory: input.directory, path })
+  const writerId = randomUUID()
   const database = new DatabaseSync(path, {
     timeout: 100,
     allowExtension: false,
@@ -274,7 +587,28 @@ export function openCommandJournal(input: {
       .get()?.application_id
     if (
       !(created && initialVersion === 0 && initialApplication === 0) &&
-      (![1, 2, 3, SCHEMA_VERSION].includes(Number(initialVersion)) ||
+      (![
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        SCHEMA_VERSION,
+      ].includes(Number(initialVersion)) ||
         initialApplication !== APPLICATION_ID)
     )
       throw new Error('Unknown command journal version')
@@ -302,29 +636,38 @@ export function openCommandJournal(input: {
         )
       } else if (version === 1 && app === APPLICATION_ID) {
         database.exec(actionSchema)
+        database.exec(toolArgsSchema)
         database.exec(
-          "INSERT INTO control_command_actions SELECT cmd_id,'pause' FROM pause_commands",
+          "INSERT INTO control_command_actions(cmd_id,action) SELECT cmd_id,'pause' FROM pause_commands",
+        )
+        database.exec(
+          'DROP INDEX pause_active_assignment; DROP INDEX pause_active_printer',
+        )
+        database.exec(
+          schema.find((sql) =>
+            sql.startsWith('CREATE INDEX pause_active_assignment'),
+          )!,
+        )
+        database.exec(
+          schema.find((sql) =>
+            sql.startsWith('CREATE INDEX pause_active_printer'),
+          )!,
         )
         database.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
-      } else if ((version === 2 || version === 3) && app === APPLICATION_ID) {
+      } else if ((version === 16 || version === 17) && app === APPLICATION_ID) {
         const definitions = database
           .prepare(
             "SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY sql",
           )
           .all()
           .map((row) => row.sql)
-        const legacySchema = schema
-          .map((sql) =>
-            sql === actionSchema
-              ? version === 2
-                ? legacyActionSchema
-                : previousActionSchema
-              : sql,
-          )
-          .sort()
         if (
-          definitions.length !== legacySchema.length ||
-          definitions.some((sql, index) => sql !== legacySchema[index])
+          definitions.length !== v17Schema.length ||
+          definitions.some(
+            (sql, index) =>
+              sql !==
+              [...(version === 16 ? previousSchema : v17Schema)].sort()[index],
+          )
         )
           throw new Error('Invalid command journal schema')
         database.exec(
@@ -332,12 +675,95 @@ export function openCommandJournal(input: {
         )
         database.exec(actionSchema)
         database.exec(
-          'INSERT INTO control_command_actions SELECT * FROM legacy_control_command_actions',
+          'INSERT INTO control_command_actions(cmd_id,action) SELECT cmd_id,action FROM legacy_control_command_actions',
         )
         database.exec('DROP TABLE legacy_control_command_actions')
+        database.exec(toolArgsSchema)
+        database.exec(
+          'DROP INDEX pause_active_assignment; DROP INDEX pause_active_printer',
+        )
+        database.exec(
+          schema.find((sql) =>
+            sql.startsWith('CREATE INDEX pause_active_assignment'),
+          )!,
+        )
+        database.exec(
+          schema.find((sql) =>
+            sql.startsWith('CREATE INDEX pause_active_printer'),
+          )!,
+        )
+        database.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
+      } else if ((version === 18 || version === 19) && app === APPLICATION_ID) {
+        const definitions = database
+          .prepare(
+            "SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY sql",
+          )
+          .all()
+          .map((row) => row.sql)
+        const expected = [...(version === 18 ? v18Schema : v19Schema)].sort()
+        if (
+          definitions.length !== expected.length ||
+          definitions.some((sql, index) => sql !== expected[index])
+        )
+          throw new Error('Invalid command journal schema')
+        rebuildActions(database)
+        database.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
+      } else if (
+        Object.hasOwn(previousActionSchemas, Number(version)) &&
+        app === APPLICATION_ID
+      ) {
+        const definitions = database
+          .prepare(
+            "SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY sql",
+          )
+          .all()
+          .map((row) => row.sql)
+        const matchesLegacy = previousActionSchemas[Number(version)]?.some(
+          (previous) => {
+            const expected = previousSchema
+              .map((sql) => (sql === v17ActionSchema ? previous : sql))
+              .sort()
+            return (
+              definitions.length === expected.length &&
+              definitions.every((sql, index) => sql === expected[index])
+            )
+          },
+        )
+        if (!matchesLegacy) throw new Error('Invalid command journal schema')
+        database.exec(
+          'ALTER TABLE control_command_actions RENAME TO legacy_control_command_actions',
+        )
+        database.exec(actionSchema)
+        database.exec(
+          'INSERT INTO control_command_actions(cmd_id,action) SELECT cmd_id,action FROM legacy_control_command_actions',
+        )
+        database.exec('DROP TABLE legacy_control_command_actions')
+        database.exec(toolArgsSchema)
+        database.exec(
+          'DROP INDEX pause_active_assignment; DROP INDEX pause_active_printer',
+        )
+        database.exec(
+          schema.find((sql) =>
+            sql.startsWith('CREATE INDEX pause_active_assignment'),
+          )!,
+        )
+        database.exec(
+          schema.find((sql) =>
+            sql.startsWith('CREATE INDEX pause_active_printer'),
+          )!,
+        )
         database.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
       } else if (version !== SCHEMA_VERSION || app !== APPLICATION_ID)
         throw new Error('Unknown command journal version')
+      // Every upgrade from before v19 gains the restart table. A restart action
+      // claimed just before the upgrade still counts; old rows never kept a
+      // config write's `restart` flag.
+      if (!created && version !== 19 && version !== SCHEMA_VERSION) {
+        database.exec(restartSchema)
+        database.exec(
+          "INSERT INTO control_command_restarts(cmd_id) SELECT cmd_id FROM control_command_actions WHERE action IN ('firmware_restart','service')",
+        )
+      }
       const definitions = database
         .prepare(
           "SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY sql",
@@ -354,6 +780,14 @@ export function openCommandJournal(input: {
         .get()
       if (meta?.n !== 1 || meta.id !== 1)
         throw new Error('Invalid command journal metadata')
+      // A previous writer's unfinished operation is never resumed or retried.
+      database
+        .prepare(
+          "UPDATE pause_commands SET status='outcome-unknown', reason='outcome-unknown', finished_at=COALESCE(write_started_at, claimed_at), retain_until=NULL WHERE writer_id<>? AND status IN ('claimed','write-started')",
+        )
+        .run(writerId)
+      // A restart hold never outlives the Connector that sent it.
+      releaseRestartHolds(database, Number.MAX_SAFE_INTEGER)
       database.exec('COMMIT')
     } catch (error) {
       try {
@@ -374,7 +808,9 @@ export function openCommandJournal(input: {
       path,
       clock: input.clock,
       capacity,
-      writerId: randomUUID(),
+      writerId,
+      wallBase: validateWall(input.clock()),
+      monotonicBase: performance.now(),
       closed: false,
     })
     return handle
@@ -388,19 +824,89 @@ export function claimCommand(
   handle: CommandJournalHandle,
   input: { command: SignedCommandV2; printerKey: string; wireSha256: string },
 ): CommandClaimResult {
-  const state = stateOf(handle)
-  if (!state) return { ok: false, reason: 'storage-unavailable' }
   const parsed = ClaimInput.safeParse(input)
   if (!parsed.success) return { ok: false, reason: 'storage-unavailable' }
+  const command = parsed.data.command
+  return claimRow(
+    handle,
+    {
+      ...command,
+      ...(command.action === 'set_tool_temperature'
+        ? { toolArgs: ToolTemperatureArgs.parse(command.args) }
+        : {}),
+      restart: restartsPrinter(command.action, command.args),
+      not_before: command.issued_at,
+    },
+    parsed.data.printerKey,
+    parsed.data.wireSha256,
+  )
+}
+/**
+ * Claims a verified API envelope in the same table as browser commands, so it
+ * shares replay protection (`cmd_id` and `(key_id, nonce)`), the single active
+ * command per assignment and printer, the rate limit and the no-retry rule.
+ * The issuer kid is the key id, the app the account and the grant the capability.
+ */
+export function claimApiCommand(
+  handle: CommandJournalHandle,
+  input: { envelope: ApiEnvelopeV1; printerKey: string; wireSha256: string },
+): CommandClaimResult {
+  const parsed = ApiClaimInput.safeParse(input)
+  if (!parsed.success) return { ok: false, reason: 'storage-unavailable' }
+  const envelope = parsed.data.envelope
+  const run = ApiRunAction.safeParse(envelope.action)
+  const action =
+    envelope.kind === 'job'
+      ? 'start_print'
+      : run.success
+        ? API_RUN_CONTROLS[run.data.action]
+        : envelope.action!.action
+  return claimRow(
+    handle,
+    {
+      cmd_id: envelope.cmd_id,
+      key_id: envelope.kid,
+      nonce: envelope.nonce,
+      farm_id: envelope.farm_id,
+      agent_id: envelope.agent_id,
+      assignment_id: envelope.assignment_id,
+      account_id: envelope.app_id,
+      transport_id: 'api-envelope',
+      capability_id: envelope.grant_id,
+      action,
+      restart: restartsPrinter(action, envelope.action?.args),
+      ...(envelope.action?.action === 'set_tool_temperature'
+        ? { toolArgs: envelope.action.args }
+        : {}),
+      not_before: Math.max(0, envelope.issued_at - API_ENVELOPE_CLOCK_SKEW_MS),
+      expires_at: envelope.expires_at,
+    },
+    parsed.data.printerKey,
+    parsed.data.wireSha256,
+  )
+}
+function claimRow(
+  handle: CommandJournalHandle,
+  command: ClaimRow,
+  printerKey: string,
+  wireSha256: string,
+): CommandClaimResult {
+  const state = stateOf(handle)
+  if (!state) return { ok: false, reason: 'storage-unavailable' }
   try {
     const result = transaction(
       state,
       (): { ok: true } | Exclude<CommandClaimResult, { ok: true }> => {
-        const now = clockStep(state)
-        if (now === null) return { ok: false, reason: 'clock-regressed' }
-        const command = parsed.data.command
-        if (now < command.issued_at || now >= command.expires_at)
+        const observed = sample(state)
+        if (observed >= command.expires_at)
           return { ok: false, reason: 'storage-unavailable' }
+        const now = clockStep(state, observed)
+        if (now === null) return { ok: false, reason: 'clock-regressed' }
+        if (now < command.not_before || now >= command.expires_at)
+          return { ok: false, reason: 'storage-unavailable' }
+        // Before the retention sweep: a released emergency stop is judged
+        // against the restart row, which that sweep may remove.
+        releaseRestartHolds(state.database, now - FIRMWARE_RESTART_HOLD_MS)
         state.database
           .prepare(
             "DELETE FROM pause_commands WHERE status IN ('not-sent','applied') AND retain_until<=?",
@@ -414,12 +920,18 @@ export function claimCommand(
             .get(command.cmd_id, command.key_id, command.nonce)
         )
           return { ok: false, reason: 'replay' }
+        // `clear_hold` exists to pass unconfirmed rows, never in-flight ones.
+        const excluding =
+          command.action === 'clear_hold'
+            ? "'claimed','write-started'"
+            : "'claimed','write-started','outcome-unknown'"
         if (
+          command.action !== 'emergency_stop' &&
           state.database
             .prepare(
-              "SELECT 1 FROM pause_commands WHERE status IN ('claimed','write-started','outcome-unknown') AND (assignment_id=? OR (farm_id=? AND printer_key=?)) LIMIT 1",
+              `SELECT 1 FROM pause_commands WHERE status IN (${excluding}) AND ${SAME_PRINTER} LIMIT 1`,
             )
-            .get(command.assignment_id, command.farm_id, parsed.data.printerKey)
+            .get(command.assignment_id, command.farm_id, printerKey)
         )
           return { ok: false, reason: 'assignment-busy' }
         const count = state.database
@@ -429,11 +941,43 @@ export function claimCommand(
         if (count >= state.capacity) return { ok: false, reason: 'capacity' }
         const recent = state.database
           .prepare(
-            'SELECT count(*) AS n FROM pause_commands WHERE farm_id=? AND printer_key=? AND claimed_at>?',
+            `SELECT count(*) AS n FROM pause_commands
+             LEFT JOIN control_command_actions USING (cmd_id)
+             WHERE farm_id=? AND printer_key=?
+               AND (COALESCE(action,'')='exclude_object')=?
+               AND CASE WHEN action='exclude_object' THEN write_started_at ELSE claimed_at END>?`,
           )
-          .get(command.farm_id, parsed.data.printerKey, now - 60000)?.n
+          .get(
+            command.farm_id,
+            printerKey,
+            Number(command.action === 'exclude_object'),
+            now - 60000,
+          )?.n
         if (typeof recent !== 'number') throw new Error('Invalid rate count')
-        if (recent >= 10) return { ok: false, reason: 'rate-limited' }
+        if (command.action !== 'emergency_stop' && recent >= RATE_LIMIT)
+          return { ok: false, reason: 'rate-limited' }
+        if (Object.hasOwn(ACTION_RATE_LIMITS, command.action)) {
+          const claims = state.database
+            .prepare(
+              'SELECT count(*) AS n FROM pause_commands p JOIN control_command_actions a ON a.cmd_id=p.cmd_id WHERE p.farm_id=? AND p.printer_key=? AND a.action=? AND p.claimed_at>?',
+            )
+            .get(command.farm_id, printerKey, command.action, now - 60000)?.n
+          if (typeof claims !== 'number')
+            throw new Error('Invalid action rate count')
+          if (claims >= ACTION_RATE_LIMITS[command.action]!)
+            return { ok: false, reason: 'rate-limited' }
+        }
+        if (command.restart) {
+          const restarts = state.database
+            .prepare(
+              "SELECT count(*) AS n FROM pause_commands p JOIN control_command_restarts r ON r.cmd_id=p.cmd_id WHERE p.farm_id=? AND p.printer_key=? AND p.status<>'not-sent' AND p.claimed_at>?",
+            )
+            .get(command.farm_id, printerKey, now - 60000)?.n
+          if (typeof restarts !== 'number')
+            throw new Error('Invalid restart rate count')
+          if (restarts >= RESTART_RATE_LIMIT)
+            return { ok: false, reason: 'rate-limited' }
+        }
         state.database
           .prepare(
             "INSERT INTO pause_commands(cmd_id,key_id,nonce,farm_id,agent_id,assignment_id,account_id,transport_id,capability_id,printer_key,wire_sha256,writer_id,claimed_at,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'claimed')",
@@ -448,8 +992,8 @@ export function claimCommand(
             command.account_id,
             command.transport_id,
             command.capability_id,
-            parsed.data.printerKey,
-            parsed.data.wireSha256,
+            printerKey,
+            wireSha256,
             state.writerId,
             now,
           )
@@ -459,8 +1003,34 @@ export function claimCommand(
           )
           .run()
         state.database
-          .prepare('INSERT INTO control_command_actions VALUES(?,?)')
-          .run(command.cmd_id, command.action)
+          .prepare(
+            'DELETE FROM control_command_restarts WHERE cmd_id NOT IN (SELECT cmd_id FROM pause_commands)',
+          )
+          .run()
+        if (command.restart)
+          state.database
+            .prepare('INSERT INTO control_command_restarts VALUES(?)')
+            .run(command.cmd_id)
+        // A plate confirmation and a hold clear are local journal writes with
+        // no printer effect. The action table has neither, so their rows keep
+        // replay protection, exclusion and the rate limit without an action.
+        if (!actionlessCommands.has(command.action))
+          state.database
+            .prepare('INSERT INTO control_command_actions VALUES(?,?)')
+            .run(command.cmd_id, command.action)
+        state.database
+          .prepare(
+            'DELETE FROM control_tool_temperature_args WHERE cmd_id NOT IN (SELECT cmd_id FROM pause_commands)',
+          )
+          .run()
+        if (command.toolArgs)
+          state.database
+            .prepare('INSERT INTO control_tool_temperature_args VALUES(?,?,?)')
+            .run(
+              command.cmd_id,
+              command.toolArgs.tool,
+              command.toolArgs.target_c,
+            )
         return { ok: true }
       },
     )
@@ -468,7 +1038,7 @@ export function claimCommand(
     const receipt = new ClaimHandle()
     receipts.set(receipt, {
       journal: state,
-      cmdId: parsed.data.command.cmd_id,
+      cmdId: command.cmd_id,
       markAttempted: false,
       marked: false,
       finishAttempted: false,
@@ -562,20 +1132,165 @@ function finishCommandInternal(
         preSampled ? validateWall(observedWall) : sample(state),
       )
       if (now === null) return false
+      const action = readCommandAction(handle, receipt.cmdId)
+      // Stored as a settled row so it keeps replay protection for the usual
+      // retention but no longer excludes later commands; the reason keeps it
+      // an unknown outcome when read back.
+      const released =
+        outcome === 'outcome-unknown' &&
+        reason === 'state-unconfirmed' &&
+        receipt.marked &&
+        action !== null &&
+        !holdsPrinterWhenUnconfirmed.has(action)
+      const stored = released ? 'applied' : outcome
       return (
         state.database
           .prepare(
             "UPDATE pause_commands SET status=?,reason=?,finished_at=?,retain_until=? WHERE cmd_id=? AND writer_id=? AND status IN ('claimed','write-started')",
           )
           .run(
-            outcome,
+            stored,
             reason,
             now,
-            outcome === 'outcome-unknown' ? null : now + RETENTION_MS,
+            stored === 'outcome-unknown' ? null : now + RETENTION_MS,
             receipt.cmdId,
             state.writerId,
           ).changes === 1
       )
+    })
+  } catch {
+    return false
+  }
+}
+export type HoldScope = Readonly<{
+  assignmentId: string
+  farmId: string
+  printerKey: string
+}>
+const scopeParams = (scope: HoldScope) =>
+  [scope.assignmentId, scope.farmId, scope.printerKey] as const
+const READY_HOLD = `finished_at<=? AND ${SAME_PRINTER} AND cmd_id IN (${RESTART_HOLDS})`
+/**
+ * True when ready evidence could release a hold of this printer now. The clock
+ * is only sampled when the printer has a restart hold at all.
+ */
+export function hasReadyReleasableHold(
+  handle: CommandJournalHandle,
+  scope: HoldScope,
+): boolean {
+  const state = stateOf(handle)
+  if (!state) return false
+  try {
+    const held = (finishedBy: number) =>
+      !!state.database
+        .prepare(`SELECT 1 FROM pause_commands WHERE ${READY_HOLD} LIMIT 1`)
+        .get(finishedBy, ...scopeParams(scope))
+    if (!held(Number.MAX_SAFE_INTEGER)) return false
+    return transaction(state, () => {
+      const now = clockStep(state)
+      return now !== null && held(now - READY_EVIDENCE_SETTLE_MS)
+    })
+  } catch {
+    return false
+  }
+}
+/**
+ * Releases the restart holds of a printer that was just observed ready. Only
+ * trusted local evidence may call this; it sends and retries nothing.
+ */
+export function releaseHoldsOnReady(
+  handle: CommandJournalHandle,
+  scope: HoldScope,
+): void {
+  const state = stateOf(handle)
+  if (!state) return
+  try {
+    transaction(state, () => {
+      const now = clockStep(state)
+      if (now === null) return
+      state.database
+        .prepare(`${SETTLE_UNCONFIRMED} AND ${READY_HOLD}`)
+        .run(now - READY_EVIDENCE_SETTLE_MS, ...scopeParams(scope))
+    })
+  } catch {
+    /* The hold stays: the timed release still bounds it. */
+  }
+}
+/** True while an unconfirmed command holds this printer: offer `clear_hold`. */
+export function hasUncertainHold(
+  handle: CommandJournalHandle,
+  scope: HoldScope,
+): boolean {
+  const state = stateOf(handle)
+  if (!state) return false
+  try {
+    const held = () =>
+      !!state.database
+        .prepare(
+          `SELECT 1 FROM pause_commands WHERE status='outcome-unknown' AND ${SAME_PRINTER} LIMIT 1`,
+        )
+        .get(...scopeParams(scope))
+    if (!held()) return false
+    return transaction(state, () => {
+      const now = clockStep(state)
+      if (now === null) return false
+      releaseRestartHolds(state.database, now - FIRMWARE_RESTART_HOLD_MS)
+      return held()
+    })
+  } catch {
+    return false
+  }
+}
+/**
+ * The operator action behind a verified, claimed `clear_hold`: settles every
+ * unconfirmed row of that printer. In-flight rows are left alone and nothing is
+ * resent. The audit line is durable before the rows change; if it cannot be
+ * written, every hold stays.
+ */
+export function clearUncertainHolds(
+  handle: CommandJournalHandle,
+  claim: CommandClaimHandle,
+  role: string,
+): boolean {
+  const state = stateOf(handle),
+    receipt = state && receiptOf(state, claim)
+  if (!state || !receipt || !receipt.marked) return false
+  try {
+    return transaction(state, () => {
+      const now = clockStep(state)
+      if (now === null) return false
+      const own = state.database
+        .prepare(
+          "SELECT p.farm_id,p.agent_id,p.assignment_id,p.printer_key,p.account_id,p.key_id,p.capability_id FROM pause_commands p LEFT JOIN control_command_actions a ON a.cmd_id=p.cmd_id WHERE p.cmd_id=? AND p.writer_id=? AND p.status='write-started' AND a.action IS NULL",
+        )
+        .get(receipt.cmdId, state.writerId)
+      if (!own) return false
+      const printer = [
+        String(own.assignment_id),
+        String(own.farm_id),
+        String(own.printer_key),
+      ] as const
+      const cleared = state.database
+        .prepare(
+          `SELECT p.cmd_id,a.action,p.reason,p.claimed_at,p.finished_at FROM pause_commands p LEFT JOIN control_command_actions a ON a.cmd_id=p.cmd_id WHERE p.status='outcome-unknown' AND ${SAME_PRINTER}`,
+        )
+        .all(...printer)
+      appendPrivateAudit(
+        state.directory,
+        HOLD_AUDIT_FILE,
+        JSON.stringify({
+          at: now,
+          event: 'hold-cleared',
+          cmd_id: receipt.cmdId,
+          role,
+          ...own,
+          cleared,
+        }) + '\n',
+      )
+      state.database
+        .prepare(`${SETTLE_UNCONFIRMED} AND ${SAME_PRINTER}`)
+        .run(...printer)
+      return true
     })
   } catch {
     return false
@@ -601,7 +1316,9 @@ export function readCommandOutcome(
       return Object.freeze({
         ...parsed,
         status:
-          parsed.status === 'claimed' || parsed.status === 'write-started'
+          parsed.status === 'claimed' ||
+          parsed.status === 'write-started' ||
+          (parsed.status === 'applied' && parsed.reason === 'state-unconfirmed')
             ? 'outcome-unknown'
             : parsed.status,
       })

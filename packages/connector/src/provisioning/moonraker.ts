@@ -47,7 +47,8 @@ export function moonrakerIdentity(origin: string) {
   const digest = createHash('sha256')
     .update(new URL(origin).origin)
     .digest('base64url')
-  return { bridge_instance_id: 'moonraker-' + digest, device_id: digest }
+  const deviceId = /^[A-Za-z0-9]/.test(digest) ? digest : `m${digest}`
+  return { bridge_instance_id: 'moonraker-' + digest, device_id: deviceId }
 }
 export function moonrakerCredentialPath(
   directory: string,
@@ -61,6 +62,7 @@ export async function prepareMoonraker(
   directory: string,
   operationId: string,
   target: MoonrakerConfigurationTarget,
+  discover: typeof discoverMoonraker = discoverMoonraker,
 ) {
   const origin = new URL(target.origin).origin
   ensurePrivateDirectory(join(directory, 'credentials'))
@@ -73,7 +75,7 @@ export async function prepareMoonraker(
       : {}),
   })
   try {
-    await discoverMoonraker({
+    await discover({
       origin,
       ...(target.api_key || target.username ? { apiKeyFile: path } : {}),
       limits,

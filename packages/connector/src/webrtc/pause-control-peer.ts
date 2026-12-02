@@ -13,7 +13,14 @@ import {
   controlDtlsFingerprint,
   validateControlSessionBinding,
 } from '../../../farm-protocol/src/control-session-binding.ts'
-import { MAX_PAUSE_CHANNEL_WIRE_BYTES } from '../../../farm-protocol/src/pause-channel.ts'
+import {
+  hasSdpLine,
+  MAX_PAUSE_CHANNEL_WIRE_BYTES,
+  PauseRefusalMessage,
+  REFUSAL_MESSAGE_ANSWER_LINE,
+  REFUSAL_MESSAGE_OFFER_LINE,
+  withSdpLine,
+} from '../../../farm-protocol/src/pause-channel.ts'
 import {
   captureEffectiveRtcDescriptions,
   type EffectiveRtcDescriptions,
@@ -50,8 +57,6 @@ type Options = Readonly<{
   onData?: (frame: Readonly<PauseDataFrame>) => void
   onTerminal?: (reason: string) => void
 }>
-/** How long a file message waits for the capability admission in progress. */
-const FILE_ADMISSION_WAIT_MS = 5000
 const noop = () => {}
 function controlOnly(sdp: string): void {
   controlDtlsFingerprint(sdp)
@@ -212,39 +217,21 @@ export class PauseConnectorPeer {
               this.current() ? this.#session.admittedHandle : undefined,
             send,
           })
-        // The browser may use the file channel as soon as it has sent its
-        // admission proof, while this side is still verifying it. Messages
-        // keep their order and wait, bounded, for that verification; without
-        // an admitted capability the operation is still refused.
-        let admission: Promise<void> | undefined
-        const admitted = () =>
-          (admission ??= new Promise<void>((resolve) => {
-            const until = performance.now() + FILE_ADMISSION_WAIT_MS
-            const check = () => {
-              if (
-                !this.current() ||
-                this.#session.admittedHandle ||
-                performance.now() >= until
-              )
-                resolve()
-              else setTimeout(check, 25)
-            }
-            check()
-          }))
-        let queue: Promise<void> = Promise.resolve()
+        // Each file handler already bounds its wait for admission. A second
+        // channel-level wait delays refusals after authority has been revoked.
         channel.onMessage((raw) => {
-          queue = queue.then(admitted).then(() => {
-            if (this.current() && !this.#list?.receive(raw))
-              this.#upload?.receive(raw)
-          })
+          if (this.current() && !this.#list?.receive(raw))
+            this.#upload?.receive(raw)
         })
+        // The browser closes the file channel when its transfer is done; a
+        // staged config must survive until the signed write that uses it.
         channel.onClosed(() => {
           this.#list?.close()
-          this.#uploadClose = this.#upload?.close()
+          this.#uploadClose = this.#upload?.close({ keepStaged: true })
         })
         channel.onError(() => {
           this.#list?.close()
-          this.#uploadClose = this.#upload?.close()
+          this.#uploadClose = this.#upload?.close({ keepStaged: true })
         })
       }
       this.#channel = this.#peer.createDataChannel('pause-control-v1', {
@@ -307,8 +294,8 @@ export class PauseConnectorPeer {
       const local = this.#peer.localDescription()
       if (!local) throw Error('Control offer missing')
       controlOnly(local.sdp)
-      this.#offer = local.sdp
-      return local.sdp
+      this.#offer = withSdpLine(local.sdp, REFUSAL_MESSAGE_OFFER_LINE)
+      return this.#offer
     } catch (error) {
       this.close('offer-failed')
       throw error
@@ -404,7 +391,13 @@ export class PauseConnectorPeer {
   /** Connector only result. The peer never emits a command. */
   sendResult(result: PauseResultMessage): boolean {
     if (!this.#options.onData) return false
-    return this.current() && this.#session.sendResult(result)
+    // The result always goes; its text only to a browser that can read it.
+    const { message, ...rest } = result
+    const readable =
+      !!this.#answer &&
+      hasSdpLine(this.#answer, REFUSAL_MESSAGE_ANSWER_LINE) &&
+      PauseRefusalMessage.safeParse(message).success
+    return this.current() && this.#session.sendResult(readable ? result : rest)
   }
   close(reason = 'closed'): void {
     if (this.#terminal) return

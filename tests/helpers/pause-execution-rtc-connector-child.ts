@@ -1,7 +1,7 @@
-import { z } from '../../packages/farm-protocol/node_modules/zod/index.js'
+import { z } from 'zod'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
-import { generateKeyPairSync } from 'node:crypto'
+import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -33,6 +33,8 @@ import { createPrinterBindingRegistry } from '../../packages/connector/src/contr
 import { createPauseDriverRouter } from '../../packages/connector/src/runtime/pause-driver-router.ts'
 import { pauseFixture } from '../../packages/connector/test/moonraker-pause-fixture.ts'
 import { PauseConnectorSignallingClient } from '../../packages/connector/src/cloud/pause-signalling-client.ts'
+import { createAuthenticatedTelemetrySender } from '../../packages/connector/src/cloud/authenticated-http-telemetry.ts'
+import type { TelemetryEvent } from '../../packages/farm-protocol/src/telemetry.ts'
 import { decodeCommandV2 } from '../../packages/farm-protocol/src/command-v2.ts'
 import type { ControlObservation } from '../../packages/connector/src/control/pause-dispatcher.ts'
 import type { PauseProofsReady } from '../../packages/connector/src/webrtc/pause-control-session.ts'
@@ -57,7 +59,14 @@ export const PauseExecutionRtcCommand = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('start'),
     barrier: z
-      .enum(['none', 'stale', 'reassigned', 'peer-closed', 'late-close'])
+      .enum([
+        'none',
+        'stale',
+        'reassigned',
+        'peer-closed',
+        'late-close',
+        'revoked-device',
+      ])
       .default('none'),
     origin: PairingProofOrigin,
     credentialAudience: PairingProofAudience,
@@ -355,6 +364,57 @@ function credentialJti(token: string): string {
     ).jti
 }
 
+/**
+ * Joins in-flight startup before disposal and opens the late-close barrier
+ * as soon as teardown begins, so a later close cannot take it again.
+ */
+export function createPauseChildLifetime() {
+  let startup = Promise.resolve()
+  let finishStartup = () => {}
+  let disposal: Promise<void> | undefined
+  let barrierOpen = false
+  let openBarrier = () => {
+    barrierOpen = true
+  }
+  const barrier = new Promise<void>((resolve) => {
+    openBarrier = () => {
+      if (barrierOpen) return
+      barrierOpen = true
+      resolve()
+    }
+  })
+  return {
+    get barrierOpen() {
+      return barrierOpen
+    },
+    openStartup() {
+      startup = new Promise<void>((resolve) => {
+        finishStartup = resolve
+      })
+    },
+    finishStartup() {
+      finishStartup()
+    },
+    async holdClose() {
+      if (barrierOpen) return
+      await barrier
+    },
+    releaseClose() {
+      openBarrier()
+    },
+    dispose(cleanup: () => Promise<void>) {
+      if (disposal) return disposal
+      openBarrier()
+      disposal = (async () => {
+        await startup.catch(() => {})
+        openBarrier()
+        await cleanup()
+      })()
+      return disposal
+    },
+  }
+}
+
 export async function run() {
   if (
     process.env.PAUSE_EXECUTION_RTC_CHILD !== 'yes' ||
@@ -393,7 +453,7 @@ export async function run() {
   let prepareCalls = 0
   let closeHeld = false
   let ownerSettled = false
-  let releaseClose: (() => void) | undefined
+  const lifetime = createPauseChildLifetime()
   const aborted = new AbortController()
 
   const fail = (source: z.infer<typeof FailureSource>, rejection?: unknown) => {
@@ -408,17 +468,26 @@ export async function run() {
   const dispose = () => {
     if (disposal) return disposal
     closing = true
+    lifetime.releaseClose()
     releaseCommand?.()
-    aborted.abort()
-    relay?.close()
-    disposal = (async () => {
-      // Keep the journal and simulator alive until actual driver closure settles.
-      // Rejection or a stalled close leaves ownership retained and blocks restart.
-      await Promise.all([client?.dispose(2000), relay?.settled])
-      await moonrakerFixture?.close()
-      if (journal) closeCommandJournal(journal)
-      if (journalDir) rmSync(journalDir, { recursive: true })
-    })()
+    disposal = lifetime.dispose(async () => {
+      releaseCommand?.()
+      lifetime.releaseClose()
+      aborted.abort()
+      relay?.close()
+      try {
+        // Keep the journal and simulator alive until actual driver closure settles.
+        // Rejection or a stalled close leaves ownership retained and blocks restart.
+        await Promise.all([client?.dispose(2000), relay?.settled])
+        await moonrakerFixture?.close()
+      } finally {
+        moonrakerFixture = undefined
+        if (journal) closeCommandJournal(journal)
+        journal = undefined
+        if (journalDir) rmSync(journalDir, { recursive: true, force: true })
+        journalDir = undefined
+      }
+    })
     return disposal
   }
 
@@ -461,243 +530,287 @@ export async function run() {
         if (url.protocol !== 'https:' || url.hostname !== '127.0.0.1')
           throw Error('Only disposable loopback target')
 
-        const publicKey = await crypto.subtle.importKey(
-          'spki',
-          new Uint8Array(Buffer.from(input.issuer.publicKeySpki, 'base64url')),
-          'Ed25519',
-          false,
-          ['verify'],
-        )
-
-        progress.advance('moonraker-starting')
+        lifetime.openStartup()
         try {
-          moonrakerFixture = await pauseFixture()
-        } catch {
-          fail('moonraker-start')
-          throw Error('Moonraker loopback fixture failed')
-        }
-        progress.advance('moonraker-ready')
+          const publicKey = await crypto.subtle.importKey(
+            'spki',
+            new Uint8Array(
+              Buffer.from(input.issuer.publicKeySpki, 'base64url'),
+            ),
+            'Ed25519',
+            false,
+            ['verify'],
+          )
 
-        // Resolve assignment exclusively through local registry; never accept a URL from peer/IPC.
-        const registry = createPrinterBindingRegistry({
-          allowedOrigins: [moonrakerFixture.origin],
-        })
-        const printerBinding = registry.provision({
-          assignment_id: input.assignment.assignmentId,
-          farm_id: input.claim.farm_id,
-          agent_id: input.claim.agent_id,
-          printer_key: input.assignment.printerKey,
-          moonraker_origin: moonrakerFixture.origin,
-        })
+          progress.advance('moonraker-starting')
+          try {
+            moonrakerFixture = await pauseFixture()
+          } catch {
+            fail('moonraker-start')
+            throw Error('Moonraker loopback fixture failed')
+          }
+          progress.advance('moonraker-ready')
 
-        journalDir = mkdtempSync(
-          join(tmpdir(), 'pause-execution-relay-journal-'),
-        )
-        journal = openCommandJournal({
-          directory: journalDir,
-          clock: Date.now,
-        })
-
-        let release: () => void = () => {}
-        const deliveryBarrier =
-          input.barrier === 'none' || input.barrier === 'late-close'
-            ? Promise.resolve()
-            : new Promise<void>((resolve) => {
-                release = resolve
-              })
-        releaseCommand = () => {
-          if (input.barrier === 'stale') wallOffset = 60000
-          if (input.barrier === 'reassigned') registry.retire(printerBinding)
-          if (input.barrier === 'peer-closed') aborted.abort()
-          release()
-        }
-        const router = createPauseDriverRouter({
-          allowedOrigins: [moonrakerFixture.origin],
-          limits: {
-            maxMessageBytes: 4096,
-            connectTimeoutMs: 1500,
-            requestTimeoutMs: 1500,
-            staleAfterMs: 4000,
-            reconnectMinMs: 100,
-            reconnectMaxMs: 100,
-          },
-          clock: { monotonicNow: () => performance.now() },
-          observe: (binding, obs) => {
-            if (obs) latestObservation = obs
-            return relay?.observe(binding, obs) ?? false
-          },
-        })
-
-        relay = createPauseCommandRelay({
-          authority: {
-            // Always-fresh stub: these tests exercise relay behavior, not offline lifetime.
-            freshness: { freshAt: () => true },
-            issuers: [
-              {
-                issuer: input.issuer.issuer,
-                kid: input.issuer.kid,
-                publicKey,
-              },
-            ],
-          },
-          clock: {
-            wallNow: () => Date.now() + wallOffset,
-            monotonicNow: () => performance.now(),
-          },
-          journal,
-          driver: {
-            ...router,
-            prepare(value) {
-              prepareCalls++
-              return router.prepare(value)
-            },
-            async closeAttempt(binding) {
-              await router.closeAttempt(binding)
-              if (input.barrier === 'late-close') {
-                closeHeld = true
-                await new Promise<void>((resolve) => {
-                  releaseClose = resolve
-                })
-                closeHeld = false
-              }
-            },
-          },
-          bindingFor: (id) =>
-            id === input.assignment.assignmentId ? printerBinding : undefined,
-        })
-        progress.advance('relay-created')
-
-        url.protocol = 'wss:'
-        url.pathname = '/api/signalling/pause-connector'
-
-        client = new PauseConnectorSignallingClient(
-          {
-            url: url.href,
-            origin: input.origin,
-            audience: input.issuer.audience,
-            credentialAudience: input.credentialAudience,
+          const sendTelemetry = createAuthenticatedTelemetrySender({
+            endpoint: url.origin + '/api/connector/telemetry',
+            token: input.claim.device_token,
             agentId: input.claim.agent_id,
             farmId: input.claim.farm_id,
-            assignmentId: input.assignment.assignmentId,
-            jti: credentialJti(input.claim.device_token),
-            token: input.claim.device_token,
+            audience: input.credentialAudience,
+            timeoutMs: 5000,
             identity,
-            accountId: input.accountId,
-            keyId: input.browserKeyId,
-          },
-          {
-            onInboxReady: () => {
-              inboxReady = true
-              progress.advance('inbox-ready')
+          })
+          const observedAt = Date.now()
+          const event: TelemetryEvent = {
+            kind: 'printer-state',
+            eventId: randomUUID(),
+            queuedAt: observedAt,
+            ageAtSendMs: 0,
+            state: {
+              printerKey: input.assignment.printerKey,
+              state: 'printing',
+              progress: 0.5,
+              observedAt,
+              controls: ['pause', 'resume', 'cancel'],
             },
-            onProofsReady: (value) => {
-              if (ready || !relay || closing)
-                throw Error('Unexpected control proofs')
-              ready = value
-              transportId = value.binding.transport_id
-              progress.advance('proofs-ready')
-              progress.advance('relay-open-starting')
+          }
+          // Ingestion commits latest state in the same transaction as this event.
+          // Acknowledge it before opening the session that triggers issuance.
+          const accepted = await sendTelemetry(
+            JSON.stringify([event]),
+            aborted.signal,
+          )
+          if (!Array.isArray(accepted) || !accepted.includes(event.eventId))
+            throw Error('Simulator control telemetry was not committed')
 
-              const opened = relay.openPeer({
-                binding: value.binding,
-                browserProofWire: value.browserProofWire,
-                connectorProofWire: value.connectorProofWire,
-                sendPhase: (message) => client?.sendPhase(message) ?? false,
-                sendResult: (result) => client?.sendResult(result) ?? false,
-                signal: aborted.signal,
-              })
+          // Resolve assignment exclusively through local registry; never accept a URL from peer/IPC.
+          const registry = createPrinterBindingRegistry({
+            allowedOrigins: [moonrakerFixture.origin],
+          })
+          const printerBinding = registry.provision({
+            assignment_id: input.assignment.assignmentId,
+            farm_id: input.claim.farm_id,
+            agent_id: input.claim.agent_id,
+            printer_key: input.assignment.printerKey,
+            moonraker_origin: moonrakerFixture.origin,
+          })
 
-              if (!opened) {
-                fail('relay-open-failed')
-                throw Error('Relay openPeer refused')
-              }
-              progress.advance('relay-open-completed')
+          journalDir = mkdtempSync(
+            join(tmpdir(), 'pause-execution-relay-journal-'),
+          )
+          journal = openCommandJournal({
+            directory: journalDir,
+            clock: Date.now,
+          })
+
+          let release: () => void = () => {}
+          const deliveryBarrier =
+            input.barrier === 'none' || input.barrier === 'late-close'
+              ? Promise.resolve()
+              : new Promise<void>((resolve) => {
+                  release = resolve
+                })
+          releaseCommand = () => {
+            if (input.barrier === 'stale') wallOffset = 60000
+            if (input.barrier === 'reassigned') registry.retire(printerBinding)
+            if (input.barrier === 'peer-closed') aborted.abort()
+            release()
+          }
+          const router = createPauseDriverRouter({
+            allowedOrigins: [moonrakerFixture.origin],
+            limits: {
+              maxMessageBytes: 4096,
+              connectTimeoutMs: 1500,
+              requestTimeoutMs: 1500,
+              staleAfterMs: 4000,
+              reconnectMinMs: 100,
+              reconnectMaxMs: 100,
             },
-            onPhase: (frame) => {
-              if (!relay || !transportId) return
-              if (frame.t === 'control.capability') {
-                progress.advance('capability-received')
-                void relay
-                  .admitPeer({
-                    transportId,
-                    capabilityWire: frame.wire,
-                  })
-                  .then((res) => {
-                    if (closing) return
-                    if (res.ok) {
-                      capabilityAccepted = true
-                      progress.advance('verifier-accepted')
-                    } else {
-                      fail('verifier-denied', res.reason)
-                    }
-                  })
-                  .catch(() => {
-                    if (!closing) fail('verifier-error')
-                  })
-              } else if (frame.t === 'control.admission-proof') {
-                progress.advance('admission-proof-received')
-                void relay
-                  .admitPeer({
-                    transportId,
-                    admissionProofWire: frame.wire,
-                  })
-                  .then((res) => {
-                    if (closing) return
-                    if (res.ok) {
-                      capabilityAccepted = true
-                      progress.advance('verifier-accepted')
-                    } else {
-                      fail('verifier-denied', res.reason)
-                    }
-                  })
-                  .catch(() => {
-                    if (!closing) fail('verifier-error')
-                  })
-              }
+            clock: { monotonicNow: () => performance.now() },
+            observe: (binding, obs) => {
+              if (obs) latestObservation = obs
+              return relay?.observe(binding, obs) ?? false
             },
-            onData: (frame) => {
-              if (frame.t === 'control.command' && relay && transportId) {
-                commandReceived = true
-                commandsReceived++
-                progress.advance('command-received')
-                try {
-                  const decoded = decodeCommandV2(frame.wire)
-                  lastCommandId = decoded.cmd_id
-                } catch {
-                  // Decoding failure will be handled by relay
+          })
+
+          relay = createPauseCommandRelay({
+            authority: {
+              // Always-fresh stub: these tests exercise relay behavior, not offline lifetime.
+              freshness: { freshAt: () => true },
+              issuers: [
+                {
+                  issuer: input.issuer.issuer,
+                  kid: input.issuer.kid,
+                  publicKey,
+                },
+              ],
+            },
+            clock: {
+              wallNow: () => Date.now() + wallOffset,
+              monotonicNow: () => performance.now(),
+            },
+            journal,
+            driver: {
+              ...router,
+              prepare(value) {
+                prepareCalls++
+                return router.prepare(value)
+              },
+              async closeAttempt(binding) {
+                await router.closeAttempt(binding)
+                if (
+                  input.barrier === 'late-close' &&
+                  !closing &&
+                  !lifetime.barrierOpen
+                ) {
+                  closeHeld = true
+                  try {
+                    await lifetime.holdClose()
+                  } finally {
+                    closeHeld = false
+                  }
                 }
-                const owner = relay
-                const peer = transportId
-                void deliveryBarrier
-                  .then(() =>
-                    owner.commandPeer({
-                      transportId: peer,
-                      wire: frame.wire,
-                    }),
-                  )
-                  .then((outcome) => {
-                    lastOutcome = outcome
-                    progress.advance('command-settled')
-                  })
-                  .catch(() => {
-                    if (!closing) fail('command-error')
-                  })
-              }
+              },
             },
-            onTerminal: (reason) => {
-              progress.terminal(reason)
-              if (client) progress.phase(client.snapshot().phase)
-              aborted.abort()
-              if (transportId && relay) relay.closePeer(transportId)
-              if (!closing && !capabilityAccepted) fail('client-terminal')
-              closing = true
-            },
-          },
-        )
+            bindingFor: (id) =>
+              id === input.assignment.assignmentId ? printerBinding : undefined,
+          })
+          progress.advance('relay-created')
 
-        progress.advance('client-starting')
-        void client.start().catch(() => fail('client-start'))
-        output({ kind: 'started' })
+          url.protocol = 'wss:'
+          url.pathname = '/api/signalling/pause-connector'
+
+          client = new PauseConnectorSignallingClient(
+            {
+              url: url.href,
+              origin: input.origin,
+              audience: input.issuer.audience,
+              credentialAudience: input.credentialAudience,
+              agentId: input.claim.agent_id,
+              farmId: input.claim.farm_id,
+              assignmentId: input.assignment.assignmentId,
+              jti: credentialJti(input.claim.device_token),
+              token: input.claim.device_token,
+              identity,
+              accountId: input.accountId,
+              keyId: input.browserKeyId,
+            },
+            {
+              onInboxReady: () => {
+                inboxReady = true
+                progress.advance('inbox-ready')
+              },
+              onProofsReady: (value) => {
+                if (ready || !relay || closing)
+                  throw Error('Unexpected control proofs')
+                ready = value
+                transportId = value.binding.transport_id
+                progress.advance('proofs-ready')
+                progress.advance('relay-open-starting')
+
+                const opened = relay.openPeer({
+                  binding: value.binding,
+                  browserProofWire: value.browserProofWire,
+                  connectorProofWire: value.connectorProofWire,
+                  sendPhase: (message) => client?.sendPhase(message) ?? false,
+                  sendResult: (result) => client?.sendResult(result) ?? false,
+                  signal: aborted.signal,
+                })
+
+                if (!opened) {
+                  fail('relay-open-failed')
+                  throw Error('Relay openPeer refused')
+                }
+                progress.advance('relay-open-completed')
+              },
+              onPhase: (frame) => {
+                if (!relay || !transportId) return
+                if (frame.t === 'control.capability') {
+                  progress.advance('capability-received')
+                  void relay
+                    .admitPeer({
+                      transportId,
+                      capabilityWire: frame.wire,
+                    })
+                    .then((res) => {
+                      if (closing) return
+                      if (res.ok) {
+                        capabilityAccepted = true
+                        progress.advance('verifier-accepted')
+                      } else {
+                        fail('verifier-denied', res.reason)
+                      }
+                    })
+                    .catch(() => {
+                      if (!closing) fail('verifier-error')
+                    })
+                } else if (frame.t === 'control.admission-proof') {
+                  progress.advance('admission-proof-received')
+                  void relay
+                    .admitPeer({
+                      transportId,
+                      admissionProofWire: frame.wire,
+                    })
+                    .then((res) => {
+                      if (closing) return
+                      if (res.ok) {
+                        capabilityAccepted = true
+                        progress.advance('verifier-accepted')
+                      } else {
+                        fail('verifier-denied', res.reason)
+                      }
+                    })
+                    .catch(() => {
+                      if (!closing) fail('verifier-error')
+                    })
+                }
+              },
+              onData: (frame) => {
+                if (frame.t === 'control.command' && relay && transportId) {
+                  commandReceived = true
+                  commandsReceived++
+                  progress.advance('command-received')
+                  try {
+                    const decoded = decodeCommandV2(frame.wire)
+                    lastCommandId = decoded.cmd_id
+                  } catch {
+                    // Decoding failure will be handled by relay
+                  }
+                  const owner = relay
+                  const peer = transportId
+                  void deliveryBarrier
+                    .then(() =>
+                      owner.commandPeer({
+                        transportId: peer,
+                        wire: frame.wire,
+                      }),
+                    )
+                    .then((outcome) => {
+                      lastOutcome = outcome
+                      progress.advance('command-settled')
+                    })
+                    .catch(() => {
+                      if (!closing) fail('command-error')
+                    })
+                }
+              },
+              onTerminal: (reason) => {
+                progress.terminal(reason)
+                if (client) progress.phase(client.snapshot().phase)
+                aborted.abort()
+                if (transportId && relay) relay.closePeer(transportId)
+                if (!closing && !capabilityAccepted) fail('client-terminal')
+                closing = true
+              },
+            },
+          )
+
+          progress.advance('client-starting')
+          void client.start().catch(() => fail('client-start'))
+          output({ kind: 'started' })
+        } finally {
+          lifetime.finishStartup()
+        }
         return
       }
 
@@ -709,7 +822,7 @@ export async function run() {
         output({ kind: 'released' })
         return
       case 'release-close':
-        releaseClose?.()
+        lifetime.releaseClose()
         output({ kind: 'released' })
         return
       case 'release':

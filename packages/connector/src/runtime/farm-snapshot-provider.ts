@@ -1,5 +1,9 @@
+import { PRINTER_STRING_MAX_UNITS } from '@open3dfarmmanager/farm-protocol'
+import type { MacroParamMap } from '../moonraker/control-macros.ts'
+import { connectorVersionMetadata } from '../status/version.ts'
 import type { ExtendedControlAction } from '../../../farm-protocol/src/control-actions.ts'
 import { moonrakerLastJob } from '../moonraker/normalize.ts'
+import { moonrakerFilamentUsage } from './job-filament-usage.ts'
 import type {
   RawMoonrakerObservation,
   RawMoonrakerUnavailable,
@@ -21,6 +25,40 @@ import {
   summarizeSpoolman,
   type SpoolSummaryState,
 } from './spool-inventory.ts'
+import { SNAPSHOT_VALIDITY_MS } from './snapshot-window.ts'
+
+const readOnlyVendors = {
+  qidi: 'Qidi',
+  flashforge: 'Flashforge',
+  phrozen: 'Phrozen',
+  halot: 'Creality',
+} as const
+
+/**
+ * Status-only vendors expire one printer at a time: an expired reading grants
+ * no controls.
+ */
+export type RawPrinterUnavailable = RawMoonrakerUnavailable & {
+  readOnly?: Readonly<{
+    family: keyof typeof readOnlyVendors
+    simulated: boolean
+  }>
+}
+
+function readOnlyFamily(
+  timing: RawPrinterObservation['fieldObservedAtMonoMs'],
+) {
+  if ('qidi' in timing) return 'qidi'
+  if ('flashforge' in timing) return 'flashforge'
+  if ('halot' in timing) return 'halot'
+  return 'phrozen' in timing ? 'phrozen' : undefined
+}
+
+type SilentPrinter = Readonly<{
+  vendor: string
+  statusReason: PrinterState['statusReason']
+  observedAt: number
+}>
 
 /** A disconnected response observes connection only, never print telemetry. */
 export type RawPrinterObservation = Omit<
@@ -37,6 +75,18 @@ export type RawPrinterObservation = Omit<
       observedAtMonoMs: number
     }>
     fieldObservedAtMonoMs:
+      | Readonly<{
+          qidi: Readonly<Partial<Record<keyof PrinterState, number>>>
+        }>
+      | Readonly<{
+          flashforge: Readonly<Partial<Record<keyof PrinterState, number>>>
+        }>
+      | Readonly<{
+          phrozen: Readonly<Partial<Record<keyof PrinterState, number>>>
+        }>
+      | Readonly<{
+          halot: Readonly<Partial<Record<keyof PrinterState, number>>>
+        }>
       | RawMoonrakerObservation['fieldObservedAtMonoMs']
       | Readonly<{ connection: number }>
       | Readonly<{
@@ -46,28 +96,68 @@ export type RawPrinterObservation = Omit<
           creality: Readonly<Partial<Record<keyof PrinterState, number>>>
         }>
       | Readonly<{
+          prusaLink: Readonly<Partial<Record<keyof PrinterState, number>>>
+        }>
+      | Readonly<{
+          formlabs: Readonly<Partial<Record<keyof PrinterState, number>>>
+        }>
+      | Readonly<{
+          sdcp: Readonly<Partial<Record<keyof PrinterState, number>>>
+        }>
+      | Readonly<{
           anycubic: Readonly<Partial<Record<keyof PrinterState, number>>>
+        }>
+      | Readonly<{
+          anycubicResin: Readonly<Partial<Record<keyof PrinterState, number>>>
         }>
   }
 
 function fieldTimes(timing: RawPrinterObservation['fieldObservedAtMonoMs']) {
-  return 'anycubic' in timing
-    ? timing.anycubic
-    : 'bambu' in timing
-      ? timing.bambu
-      : 'creality' in timing
-        ? timing.creality
-        : timing
+  if ('qidi' in timing) return timing.qidi
+  if ('flashforge' in timing) return timing.flashforge
+  if ('phrozen' in timing) return timing.phrozen
+  if ('halot' in timing) return timing.halot
+  if ('prusaLink' in timing) return timing.prusaLink
+  if ('anycubicResin' in timing) return timing.anycubicResin
+  if ('formlabs' in timing) return timing.formlabs
+  return 'sdcp' in timing
+    ? timing.sdcp
+    : 'anycubic' in timing
+      ? timing.anycubic
+      : 'bambu' in timing
+        ? timing.bambu
+        : 'creality' in timing
+          ? timing.creality
+          : timing
 }
 
 const FRAME_LIMIT = 'Application frame limit'
+// Fit the first frame too, when the sender adds version and RTC scope metadata.
+// Use the longer scope and allow for degraded storage on every frame.
+const sizingHeader = {
+  t: 'snapshot',
+  seq: 1024,
+  ...connectorVersionMetadata,
+  rtcScope: 'loopback',
+  storage: 'degraded',
+} as const
 
 /** Display evidence only. No enrollment, command permission, or wall-clock authority. */
 export function createFarmSnapshotSource(input: {
   assignmentRefs: readonly AssignmentRef[]
+  linkHealthFor?: (printerKey: string) => PrinterState['linkHealth']
   nowMono?: () => number
   macrosFor?: (assignmentId: string) => readonly string[] | undefined
+  macroParamsFor?: (assignmentId: string) => MacroParamMap | undefined
   controlsFor?: (
+    assignmentId: string,
+  ) => readonly ExtendedControlAction[] | undefined
+  localWebUiOriginFor?: (assignmentId: string) => string | undefined
+  /**
+   * Controls of a read-only-collected printer with a local command binding.
+   * `controlsFor` never applies to these vendors.
+   */
+  readOnlyControlsFor?: (
     assignmentId: string,
   ) => readonly ExtendedControlAction[] | undefined
 }) {
@@ -80,6 +170,8 @@ export function createFarmSnapshotSource(input: {
   const nowMono = input.nowMono ?? (() => performance.now())
   const entries = new Map<string, RawPrinterObservation>()
   const epochs = new Map<string, number>()
+  // Read-only vendors whose collector reported them unavailable.
+  const silent = new Map<string, SilentPrinter>()
   const retired = new Map<string, number>()
   // Last finished job per printer. Outlives epochs so a reconnect or the next
   // print never erases it; `rearmed` marks that a new job ran since it was set.
@@ -105,6 +197,7 @@ export function createFarmSnapshotSource(input: {
     if (closed) return
     closed = true
     entries.clear()
+    silent.clear()
     lastJobs.clear()
     rearmed.clear()
     notify()
@@ -113,20 +206,96 @@ export function createFarmSnapshotSource(input: {
   function snapshot(
     now: number,
     deadline: number,
-  ): CompleteFarmSnapshot | undefined {
+  ): { wakeAt: number; value: CompleteFarmSnapshot } | undefined {
     let captured = Infinity,
-      until = deadline
-    const printers = []
+      until = deadline,
+      wakeAt = deadline,
+      readOnlyUntil = 0,
+      otherEvidence = false
+    const printers: PrinterState[] = []
+    const local = (ref: AssignmentRef) => {
+      const linkHealth = input.linkHealthFor?.(ref.printerKey)
+      const origin = input.localWebUiOriginFor?.(ref.assignmentId)
+      return {
+        ...(linkHealth ? { linkHealth } : {}),
+        ...(origin && origin.length <= PRINTER_STRING_MAX_UNITS
+          ? { localWebUiOrigin: origin }
+          : {}),
+      }
+    }
     for (const ref of refs) {
       const entry = entries.get(ref.printerKey)
+      const family = entry && readOnlyFamily(entry.fieldObservedAtMonoMs)
+      const expiresAt = family
+        ? Math.min(
+            ...(Object.values(
+              fieldTimes(entry.fieldObservedAtMonoMs),
+            ) as number[]),
+          ) + SNAPSHOT_VALIDITY_MS
+        : 0
+      const unheard: SilentPrinter | undefined = !entry
+        ? silent.get(ref.printerKey)
+        : family && expiresAt <= now
+          ? {
+              vendor: readOnlyVendors[family],
+              statusReason: entry.printer.statusReason,
+              observedAt: entry.printer.observedAt,
+            }
+          : undefined
+      if (unheard) {
+        // Nothing current is known, so claim nothing but who went silent.
+        printers.push(
+          PrinterState.parse({
+            printerKey: ref.printerKey,
+            state: 'unknown',
+            identity: { vendor: unheard.vendor },
+            statusReason: unheard.statusReason,
+            controls: [],
+            observedAt: unheard.observedAt,
+            ...local(ref),
+          }),
+        )
+        continue
+      }
       if (!entry) return
       const timing = fieldTimes(entry.fieldObservedAtMonoMs)
-      const independent = ['fans', 'light', 'materials']
+      const optional =
+        'anycubic' in entry.fieldObservedAtMonoMs
+          ? ([
+              'identity',
+              'statusReason',
+              'filename',
+              'currentLayer',
+              'totalLayer',
+              'estimatedRemainingSeconds',
+              'toolTemperatureCelsius',
+              'bedTemperatureCelsius',
+              'chamberTemperatureCelsius',
+              'chamberTargetCelsius',
+            ] as const)
+          : []
+      const independent: readonly string[] = [
+        'alarms',
+        'fans',
+        'light',
+        'materials',
+        ...optional,
+      ]
       const times = Object.entries(timing)
         .filter(([key]) => !independent.includes(key))
         .map(([, time]) => time)
       captured = Math.min(captured, ...times)
-      until = Math.min(until, ...times.map((time) => time + 5000))
+      if (family) {
+        // Its expiry republishes the farm instead of ending the snapshot.
+        readOnlyUntil = Math.max(readOnlyUntil, expiresAt)
+        wakeAt = Math.min(wakeAt, expiresAt)
+      } else {
+        otherEvidence = true
+        until = Math.min(
+          until,
+          ...times.map((time) => time + SNAPSHOT_VALIDITY_MS),
+        )
+      }
       const temperature = entry.temperatureObservation
       const tool = temperature?.fields.tool,
         bed = temperature?.fields.bed
@@ -136,25 +305,54 @@ export function createFarmSnapshotSource(input: {
         until = Math.min(until, temperature.observedAtMonoMs + 5000)
       }
       const macros = input.macrosFor?.(ref.assignmentId)
-      const controls = input.controlsFor?.(ref.assignmentId)
+      const macroParams = macros?.length
+        ? input.macroParamsFor?.(ref.assignmentId)
+        : undefined
+      const provenance = entry.fieldObservedAtMonoMs
+      const readOnly = readOnlyFamily(provenance)
+      // Phrozen or HALOT without progress advertises no control: controls
+      // require progress (PrinterState).
+      const controls = !readOnly
+        ? input.controlsFor?.(ref.assignmentId)
+        : (readOnly === 'phrozen' || readOnly === 'halot') &&
+            entry.printer.progress === undefined
+          ? []
+          : (input.readOnlyControlsFor?.(ref.assignmentId) ?? [])
       const advertisedControls =
         controls !== undefined ? { controls: [...controls] } : {}
       const {
         controls: _untrustedControls,
         macros: _untrustedMacros,
+        macroParams: _untrustedMacroParams,
         firmware: _untrustedFirmware,
+        // Machine profiles travel by telemetry; the live frame is size-capped.
+        machine: _machine,
         lastJob: _observedLastJob,
+        linkHealth: _observedLinkHealth,
         ...observedPrinter
       } = entry.printer
       const printer: PrinterState = { ...observedPrinter }
+      Object.assign(printer, local(ref))
       const lastJob = lastJobs.get(ref.printerKey)
       if (lastJob) printer.lastJob = lastJob
-      for (const field of ['fans', 'light', 'materials'] as const) {
+      for (const field of [
+        'alarms',
+        'fans',
+        'light',
+        'materials',
+        ...optional,
+      ] as const) {
         if (field in timing) {
           const stamp = Object.entries(timing).find(
             ([key]) => key === field,
           )![1]
           if (stamp + 5000 <= now) delete printer[field]
+          else if (
+            field === 'alarms' ||
+            'anycubic' in entry.fieldObservedAtMonoMs ||
+            'flashforge' in entry.fieldObservedAtMonoMs
+          )
+            wakeAt = Math.min(wakeAt, stamp + 5000)
           else until = Math.min(until, stamp + 5000)
         }
       }
@@ -173,6 +371,9 @@ export function createFarmSnapshotSource(input: {
           ...printer,
           ...advertisedControls,
           ...(macros !== undefined ? { macros: [...macros] } : {}),
+          ...(macroParams && Object.keys(macroParams).length
+            ? { macroParams }
+            : {}),
           ...(tool?.kind === 'reading'
             ? { toolTemperatureCelsius: tool.celsius }
             : {}),
@@ -182,21 +383,29 @@ export function createFarmSnapshotSource(input: {
         }),
       )
     }
+    // A farm with no current evidence at all stays unavailable.
+    if (captured === Infinity) return
+    if (!otherEvidence) until = Math.min(until, readOnlyUntil)
     if (until <= now) return
     // Include worst-case sequence width, JSON escaping and UTF8 framing in cap.
     // Fit as many spools as the frame cap allows; the total stays truthful.
-    let message = validatedStatusMessage(
-      { t: 'snapshot', seq: 1024, printers },
-      refs,
-    )
+    let message
+    try {
+      message = validatedStatusMessage({ ...sizingHeader, printers }, refs)
+    } catch (error) {
+      if (!(error instanceof Error && error.message === FRAME_LIMIT))
+        throw error
+      if (!printers.some((printer) => printer.linkHealth)) throw error
+      for (const printer of printers) delete printer.linkHealth
+      message = validatedStatusMessage({ ...sizingHeader, printers }, refs)
+    }
     if (spoolState) {
       const elapsed = now - spoolState.receivedMono
       for (let n = spoolState.value.spools.length; n >= 0; n--) {
         try {
           message = validatedStatusMessage(
             {
-              t: 'snapshot',
-              seq: 1024,
+              ...sizingHeader,
               printers,
               inventory: inventoryAt(spoolState.value, elapsed, Date.now(), n),
             },
@@ -210,16 +419,19 @@ export function createFarmSnapshotSource(input: {
         }
       }
     }
-    return Object.freeze({
-      assignmentRefs: refs,
-      complete: true,
-      printers: message.printers,
-      ...(message.inventory ? { inventory: message.inventory } : {}),
-      capturedAtMonoMs: captured,
-      validUntilMonoMs: until,
-    })
+    return {
+      wakeAt,
+      value: Object.freeze({
+        assignmentRefs: refs,
+        complete: true,
+        printers: message.printers,
+        ...(message.inventory ? { inventory: message.inventory } : {}),
+        capturedAtMonoMs: captured,
+        validUntilMonoMs: until,
+      }),
+    }
   }
-  function invalidate(event: RawMoonrakerUnavailable) {
+  function invalidate(event: RawPrinterUnavailable) {
     if (closed || !refs.some((ref) => ref.printerKey === event.printerKey))
       return
     if (!Number.isSafeInteger(event.epoch) || event.epoch < 1) {
@@ -233,6 +445,14 @@ export function createFarmSnapshotSource(input: {
     )
     epochs.set(event.printerKey, event.epoch)
     entries.delete(event.printerKey)
+    if (event.readOnly) {
+      const { family, simulated } = event.readOnly
+      silent.set(event.printerKey, {
+        vendor: readOnlyVendors[family],
+        statusReason: `${family}-${simulated ? 'simulated' : 'unqualified'}`,
+        observedAt: Date.now(),
+      })
+    } else silent.delete(event.printerKey)
     notify()
   }
   function observe(value: RawPrinterObservation) {
@@ -256,9 +476,9 @@ export function createFarmSnapshotSource(input: {
       invalidate({ printerKey: value.printerKey, epoch: previous.epoch })
     }
     const timing = value.fieldObservedAtMonoMs
-    const fieldStamped =
-      'anycubic' in timing || 'bambu' in timing || 'creality' in timing
     const times = fieldTimes(timing)
+    const fieldStamped = times !== timing
+
     const connectionOnly = 'connection' in times
     const previousTiming = previous?.fieldObservedAtMonoMs
     const previousTimes = previousTiming
@@ -270,6 +490,9 @@ export function createFarmSnapshotSource(input: {
           ...(
             [
               'identity',
+              'statusReason',
+              'preformStatus',
+              'alarms',
               'progress',
               'filename',
               'materials',
@@ -280,6 +503,13 @@ export function createFarmSnapshotSource(input: {
               'bedTemperatureCelsius',
               'fans',
               'light',
+              // Only the Anycubic collection stamps its chamber readings.
+              ...('anycubic' in timing
+                ? ([
+                    'chamberTemperatureCelsius',
+                    'chamberTargetCelsius',
+                  ] as const)
+                : []),
             ] as const
           ).filter((field) => value.printer[field] !== undefined),
         ]
@@ -302,10 +532,8 @@ export function createFarmSnapshotSource(input: {
         const boundaryTime =
           previousTimes &&
           ('connection' in previousTimes !== connectionOnly ||
-            (!!previousTiming &&
-              ('anycubic' in previousTiming ||
-                'bambu' in previousTiming ||
-                'creality' in previousTiming)) !== fieldStamped)
+            (!!previousTiming && previousTimes !== previousTiming) !==
+              fieldStamped)
             ? Math.max(...Object.values(previousTimes))
             : previousTime
         return (
@@ -374,11 +602,24 @@ export function createFarmSnapshotSource(input: {
       lastJobs.delete(value.printerKey)
       rearmed.add(value.printerKey)
     }
-    const finished =
+    const observedFinished =
       parsedPrinter.data.lastJob ??
       (!fieldStamped && !connectionOnly && value.status
         ? moonrakerLastJob(value.status, parsedPrinter.data.observedAt)
         : undefined)
+    const finished =
+      observedFinished?.filamentUsedMillimetres !== undefined &&
+      observedFinished.filamentUsage === undefined
+        ? {
+            ...observedFinished,
+            filamentUsage: [
+              moonrakerFilamentUsage(
+                observedFinished.filamentUsedMillimetres,
+                value.materialsObservation?.materials,
+              ),
+            ],
+          }
+        : observedFinished
     if (finished && !active) {
       const known = lastJobs.get(value.printerKey)
       // The same terminal state is re-observed every poll; keep its first endedAt.
@@ -397,17 +638,43 @@ export function createFarmSnapshotSource(input: {
     // Bambu and Creality fields carry their own stamps; Moonraker temperatures use separate evidence.
     const printer = PrinterState.parse({
       ...(fieldStamped
-        ? (({ lastJob: _lastJob, ...rest }) => rest)(parsedPrinter.data)
+        ? (({ lastJob: _lastJob, machine: _machine, ...rest }) => rest)(
+            parsedPrinter.data,
+          )
         : {}),
       printerKey: parsedPrinter.data.printerKey,
       state: parsedPrinter.data.state,
+      ...(parsedPrinter.data.statusMessage
+        ? { statusMessage: parsedPrinter.data.statusMessage }
+        : {}),
+      ...(parsedPrinter.data.preformStatus
+        ? { preformStatus: parsedPrinter.data.preformStatus }
+        : {}),
+      ...(parsedPrinter.data.statusReason
+        ? { statusReason: parsedPrinter.data.statusReason }
+        : {}),
       ...(parsedPrinter.data.fans ? { fans: parsedPrinter.data.fans } : {}),
       ...(parsedPrinter.data.light ? { light: parsedPrinter.data.light } : {}),
+      // The raw chamber reading is live evidence and stays current even when
+      // durable telemetry records are rate limited.
+      ...(parsedPrinter.data.chamberTemperatureCelsius === undefined
+        ? {}
+        : {
+            chamberTemperatureCelsius:
+              parsedPrinter.data.chamberTemperatureCelsius,
+          }),
       ...(parsedPrinter.data.progress === undefined
         ? {}
         : { progress: parsedPrinter.data.progress }),
       ...(parsedPrinter.data.identity
         ? { identity: Object.freeze({ ...parsedPrinter.data.identity }) }
+        : {}),
+      ...(parsedPrinter.data.toolHeaters
+        ? {
+            toolHeaters: parsedPrinter.data.toolHeaters.map((heater) => ({
+              ...heater,
+            })),
+          }
         : {}),
       observedAt: parsedPrinter.data.observedAt,
     })
@@ -463,6 +730,7 @@ export function createFarmSnapshotSource(input: {
       }),
     )
     epochs.set(value.printerKey, value.epoch)
+    silent.delete(value.printerKey)
     notify()
   }
   /** Spoolman mirror updates re-emit the snapshot; unavailable inventory is omitted. */
@@ -512,8 +780,14 @@ export function createFarmSnapshotSource(input: {
           stop(true)
           return
         }
-        timer = setTimeout(update, Math.max(1, value.validUntilMonoMs - now))
-        runSynchronous(() => options.onComplete(value))
+        timer = setTimeout(
+          update,
+          Math.max(
+            1,
+            Math.min(value.wakeAt, value.value.validUntilMonoMs) - now,
+          ),
+        )
+        runSynchronous(() => options.onComplete(value.value))
       } catch {
         stop(true)
       }

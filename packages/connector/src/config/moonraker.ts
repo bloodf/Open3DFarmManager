@@ -1,6 +1,6 @@
 import { createMoonrakerSession } from '../moonraker/auth.ts'
 import { z } from 'zod'
-import { readPrivateJsonFile } from './local.ts'
+import { readPrivateJsonFile } from './private-json.ts'
 
 const credentials = new WeakMap<
   MoonrakerLimits,
@@ -25,6 +25,22 @@ export function moonrakerAuthHeaders(
 export function moonrakerSession(origin: string, limits: MoonrakerLimits) {
   moonrakerAuthHeaders(origin, limits)
   return credentials.get(limits)?.session
+}
+
+/** Mainsail/Fluidd use the printer host's web origin, not Moonraker's API port. */
+export function moonrakerWebUiOrigin(input: string): string {
+  const url = new URL(input)
+  if (
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.pathname !== '/' ||
+    url.search ||
+    url.hash
+  )
+    throw new Error('Invalid local Moonraker origin')
+  url.port = ''
+  return url.origin
 }
 
 export type MoonrakerLimits = Readonly<{
@@ -121,4 +137,14 @@ export function validateMoonrakerInput(input: {
     }
   }
   return { printerKey, origin, limits }
+}
+
+/** The v8 collector allowlist also carries validated WebSocket endpoints. */
+export function moonrakerOrigins(collection: {
+  version: number
+  allowedOrigins: readonly string[]
+}) {
+  return collection.version === 8
+    ? collection.allowedOrigins.filter((origin) => !origin.startsWith('ws:'))
+    : collection.allowedOrigins
 }

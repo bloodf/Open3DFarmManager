@@ -1,6 +1,17 @@
+import {
+  Binding as PhrozenControlBinding,
+  type PhrozenBinding,
+} from '../phrozen/config.ts'
+import {
+  Binding as HalotControlBinding,
+  type HalotBinding,
+} from '../halot/config.ts'
 import { KobraLinkRuntimeBinding } from '../kobralink/configuration.ts'
 import { AnycubicBinding } from '../config/anycubic.ts'
+import { KobraXBinding } from '../config/kobra-x.ts'
 import { CrealityBinding } from '../config/creality.ts'
+import { FlashforgeBindingSchema } from '../flashforge/config.ts'
+import { sdcpProfile } from '../sdcp/models.ts'
 import { parseBambuBinding, type BambuBinding } from '../bambu/configuration.ts'
 import { z } from 'zod'
 import { BrowserDeviceUuid } from '../../../farm-protocol/src/browser-device-proof.ts'
@@ -120,19 +131,43 @@ const ReadonlyAssignment = Assignment.omit({ moonraker_origin: true }).extend({
   id: z.string().min(1).max(128),
   revision: z.number().int().positive(),
 })
+const SdcpAssignment = Assignment.omit({ moonraker_origin: true }).extend({
+  backend: z.enum([
+    'sdcp',
+    'formlabs',
+    'prusa-link',
+    'flashforge',
+    'phrozen',
+    'qidi',
+    'anycubic-resin',
+    'halot',
+  ]),
+})
 const readonlyBindings = new WeakMap<
   PrinterBinding,
-  z.infer<typeof ReadonlyAssignment>
+  z.infer<typeof ReadonlyAssignment> | z.infer<typeof SdcpAssignment>
 >()
 /** Read-only handles deliberately have no Moonraker command mapping. */
 export function provisionReadonlyPrinter(input: unknown): PrinterBinding {
-  const value = Object.freeze(ReadonlyAssignment.parse(input))
+  const value = Object.freeze(
+    z.union([ReadonlyAssignment, SdcpAssignment]).parse(input),
+  )
   const binding = new BoundPrinter()
   readonlyBindings.set(binding, value)
   return binding
 }
 export function readRuntimePrinterBinding(binding: PrinterBinding) {
   const mapping = readPrinterBinding(binding)
+  if (mapping && readKobraXPrinterBinding(binding)) {
+    const { assignment_id, farm_id, agent_id, printer_key } = mapping
+    return {
+      assignment_id,
+      farm_id,
+      agent_id,
+      printer_key,
+      backend: 'kobra-x' as const,
+    }
+  }
   const local = mapping ? kobraLinkBindings.get(binding) : undefined
   if (mapping && local) {
     const { assignment_id, farm_id, agent_id, printer_key } = mapping
@@ -149,7 +184,216 @@ export function readRuntimePrinterBinding(binding: PrinterBinding) {
       revision: local.revision,
     }
   }
+  if (mapping && sdcpBindings.has(binding)) {
+    const { assignment_id, farm_id, agent_id, printer_key } = mapping
+    return {
+      assignment_id,
+      farm_id,
+      agent_id,
+      printer_key,
+      backend: 'sdcp' as const,
+    }
+  }
+  if (mapping && phrozenBindings.has(binding)) {
+    const { assignment_id, farm_id, agent_id, printer_key } = mapping
+    return {
+      assignment_id,
+      farm_id,
+      agent_id,
+      printer_key,
+      backend: 'phrozen' as const,
+    }
+  }
+  if (mapping && halotBindings.has(binding)) {
+    const { assignment_id, farm_id, agent_id, printer_key } = mapping
+    return {
+      assignment_id,
+      farm_id,
+      agent_id,
+      printer_key,
+      backend: 'halot' as const,
+    }
+  }
+  if (mapping && flashforgeBindings.has(binding)) {
+    const { assignment_id, farm_id, agent_id, printer_key } = mapping
+    return {
+      assignment_id,
+      farm_id,
+      agent_id,
+      printer_key,
+      backend: 'flashforge' as const,
+    }
+  }
+  if (mapping && photonResinBindings.has(binding)) {
+    const { assignment_id, farm_id, agent_id, printer_key } = mapping
+    return {
+      assignment_id,
+      farm_id,
+      agent_id,
+      printer_key,
+      backend: 'anycubic-resin' as const,
+    }
+  }
   return mapping ?? readonlyBindings.get(binding) ?? null
+}
+
+const flashforgeBindings = new WeakMap<
+  PrinterBinding,
+  Readonly<z.infer<typeof FlashforgeBindingSchema>>
+>()
+/** Explicit local command opt-in; other Flashforge handles stay read-only. */
+export function provisionFlashforgePrinter(
+  assignmentInput: unknown,
+  bindingInput: unknown,
+): PrinterBinding {
+  const local = Object.freeze(FlashforgeBindingSchema.parse(bindingInput))
+  const scope = Assignment.omit({ moonraker_origin: true }).parse(
+    assignmentInput,
+  )
+  if (scope.printer_key !== local.printerKey)
+    throw new Error('Flashforge assignment mismatch')
+  const binding = new BoundPrinter()
+  bindings.set(binding, {
+    assignment: Object.freeze({ ...scope, moonraker_origin: '' }),
+    active: true,
+  })
+  flashforgeBindings.set(binding, local)
+  return binding
+}
+export function readFlashforgePrinterBinding(binding: PrinterBinding) {
+  return readPrinterBinding(binding)
+    ? (flashforgeBindings.get(binding) ?? null)
+    : null
+}
+
+const PhotonResinControlBinding = z.strictObject({
+  printerKey: z.string().min(1).max(128),
+  model: z.string().min(1).max(128),
+})
+const photonResinBindings = new WeakMap<
+  PrinterBinding,
+  Readonly<z.infer<typeof PhotonResinControlBinding>>
+>()
+/** Explicit local command opt-in; other resin handles stay read-only. */
+export function provisionPhotonResinPrinter(
+  assignmentInput: unknown,
+  bindingInput: unknown,
+): PrinterBinding {
+  const local = Object.freeze(PhotonResinControlBinding.parse(bindingInput))
+  const scope = Assignment.omit({ moonraker_origin: true }).parse(
+    assignmentInput,
+  )
+  if (scope.printer_key !== local.printerKey)
+    throw new Error('Anycubic resin assignment mismatch')
+  const binding = new BoundPrinter()
+  bindings.set(binding, {
+    assignment: Object.freeze({ ...scope, moonraker_origin: '' }),
+    active: true,
+  })
+  photonResinBindings.set(binding, local)
+  return binding
+}
+export function readPhotonResinPrinterBinding(binding: PrinterBinding) {
+  return readPrinterBinding(binding)
+    ? (photonResinBindings.get(binding) ?? null)
+    : null
+}
+
+const SdcpControlBinding = z.strictObject({
+  printerKey: z.string().min(1).max(128),
+  host: z.ipv4(),
+  mainboardId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  model: z
+    .string()
+    .min(1)
+    .max(128)
+    .refine((model) => sdcpProfile(model) !== undefined),
+  discoveryPort: z.number().int().min(1).max(65535).optional(),
+  websocketPort: z.number().int().min(1).max(65535).optional(),
+  uploadPort: z.number().int().min(1).max(65535).optional(),
+})
+const sdcpBindings = new WeakMap<
+  PrinterBinding,
+  Readonly<z.infer<typeof SdcpControlBinding>>
+>()
+/** Explicit local command opt-in; other SDCP handles stay read-only. */
+export function provisionSdcpPrinter(
+  assignmentInput: unknown,
+  bindingInput: unknown,
+): PrinterBinding {
+  const local = Object.freeze(SdcpControlBinding.parse(bindingInput))
+  const scope = Assignment.omit({ moonraker_origin: true }).parse(
+    assignmentInput,
+  )
+  if (scope.printer_key !== local.printerKey)
+    throw new Error('SDCP assignment mismatch')
+  const binding = new BoundPrinter()
+  bindings.set(binding, {
+    assignment: Object.freeze({ ...scope, moonraker_origin: '' }),
+    active: true,
+  })
+  sdcpBindings.set(binding, local)
+  return binding
+}
+export function readSdcpPrinterBinding(binding: PrinterBinding) {
+  return readPrinterBinding(binding)
+    ? (sdcpBindings.get(binding) ?? null)
+    : null
+}
+
+const phrozenBindings = new WeakMap<
+  PrinterBinding,
+  Readonly<Required<PhrozenBinding>>
+>()
+/** Explicit local command opt-in; other Phrozen handles stay read-only. */
+export function provisionPhrozenPrinter(
+  assignmentInput: unknown,
+  bindingInput: unknown,
+): PrinterBinding {
+  const local = Object.freeze(PhrozenControlBinding.parse(bindingInput))
+  const scope = Assignment.omit({ moonraker_origin: true }).parse(
+    assignmentInput,
+  )
+  if (scope.printer_key !== local.printerKey)
+    throw new Error('Phrozen assignment mismatch')
+  const binding = new BoundPrinter()
+  bindings.set(binding, {
+    assignment: Object.freeze({ ...scope, moonraker_origin: '' }),
+    active: true,
+  })
+  phrozenBindings.set(binding, local)
+  return binding
+}
+export function readPhrozenPrinterBinding(binding: PrinterBinding) {
+  return readPrinterBinding(binding)
+    ? (phrozenBindings.get(binding) ?? null)
+    : null
+}
+
+const halotBindings = new WeakMap<PrinterBinding, Readonly<HalotBinding>>()
+/** Explicit local command opt-in; other HALOT handles stay read-only. */
+export function provisionHalotPrinter(
+  assignmentInput: unknown,
+  bindingInput: unknown,
+): PrinterBinding {
+  const local = Object.freeze(HalotControlBinding.parse(bindingInput))
+  const scope = Assignment.omit({ moonraker_origin: true }).parse(
+    assignmentInput,
+  )
+  if (scope.printer_key !== local.printerKey)
+    throw new Error('HALOT assignment mismatch')
+  const binding = new BoundPrinter()
+  bindings.set(binding, {
+    assignment: Object.freeze({ ...scope, moonraker_origin: '' }),
+    active: true,
+  })
+  halotBindings.set(binding, local)
+  return binding
+}
+export function readHalotPrinterBinding(binding: PrinterBinding) {
+  return readPrinterBinding(binding)
+    ? (halotBindings.get(binding) ?? null)
+    : null
 }
 
 const bambuBindings = new WeakMap<PrinterBinding, BambuBinding>()
@@ -240,6 +484,33 @@ export function provisionAnycubicPrinter(
 export function readAnycubicPrinterBinding(binding: PrinterBinding) {
   return readPrinterBinding(binding)
     ? (anycubicBindings.get(binding) ?? null)
+    : null
+}
+
+const kobraXBindings = new WeakMap<PrinterBinding, Readonly<KobraXBinding>>()
+
+export function provisionKobraXPrinter(
+  assignmentInput: unknown,
+  bindingInput: unknown,
+): PrinterBinding {
+  const local = Object.freeze(KobraXBinding.parse(bindingInput))
+  const scope = Assignment.omit({ moonraker_origin: true }).parse(
+    assignmentInput,
+  )
+  if (scope.printer_key !== local.printerKey || local.modelId !== '20030')
+    throw new Error('Kobra X assignment mismatch')
+  const binding = new BoundPrinter()
+  bindings.set(binding, {
+    assignment: Object.freeze({ ...scope, moonraker_origin: '' }),
+    active: true,
+  })
+  kobraXBindings.set(binding, local)
+  return binding
+}
+
+export function readKobraXPrinterBinding(binding: PrinterBinding) {
+  return readPrinterBinding(binding)
+    ? (kobraXBindings.get(binding) ?? null)
     : null
 }
 

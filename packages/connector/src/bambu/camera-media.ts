@@ -6,6 +6,7 @@ import { isAbsolute } from 'node:path'
 import { once } from 'node:events'
 import type { CameraAccessUnit } from '../camera/session.ts'
 import type { HelperExecutable } from '../../../../tools/rtsp-ingest/supervisor/process.ts'
+import { startBambuRtspsBridge } from './rtsps-bridge.ts'
 import {
   selectBambuCamera,
   streamBambuJpegs,
@@ -15,9 +16,19 @@ import {
 /** FFmpeg emits an AUD before every access unit. Keep the final unit until EOF. */
 export async function* readBambuH264(
   chunks: AsyncIterable<Buffer>,
+  /** Remote streams have their own frame rate: stamp units by arrival time. */
+  realTime = false,
 ): AsyncGenerator<CameraAccessUnit> {
   let pending = Buffer.alloc(0)
   let timestampUs = 0
+  const startedMs = performance.now()
+  const stamp = () =>
+    realTime
+      ? (timestampUs = Math.max(
+          timestampUs + 1,
+          Math.round((performance.now() - startedMs) * 1000),
+        ))
+      : (timestampUs += 100000)
   for await (const chunk of chunks) {
     pending = Buffer.concat([pending, chunk])
     if (pending.length > 8 * 1024 * 1024)
@@ -37,7 +48,7 @@ export async function* readBambuH264(
       yield {
         data,
         keyframe: hasIdr(data),
-        timestampUs: (timestampUs += 100000),
+        timestampUs: stamp(),
       }
     }
     if (starts.length) pending = pending.subarray(starts[starts.length - 1])
@@ -46,7 +57,7 @@ export async function* readBambuH264(
     yield {
       data: pending,
       keyframe: hasIdr(pending),
-      timestampUs: timestampUs + 100000,
+      timestampUs: realTime ? stamp() : timestampUs + 100000,
     }
 }
 function hasIdr(data: Buffer) {
@@ -60,9 +71,8 @@ function hasIdr(data: Buffer) {
       return true
   return false
 }
-const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
 
-/** Local-only codec. Secrets enter a private pipe, never argv, stderr, or DTOs. */
+/** Secrets stay out of argv, stderr, and DTOs on both camera paths. */
 export async function openBambuCameraSource(input: {
   source: BambuCameraSource
   ffmpeg: HelperExecutable
@@ -72,6 +82,8 @@ export async function openBambuCameraSource(input: {
 }): Promise<AsyncIterable<CameraAccessUnit>> {
   const source = { ...input.source }
   const selected = selectBambuCamera(source)
+  if (selected.kind === 'rtsps' && !source.caFile)
+    throw Error('Bambu RTSPS camera CA required')
   const executable = { ...input.ffmpeg }
   if (
     !isAbsolute(executable.path) ||
@@ -81,21 +93,45 @@ export async function openBambuCameraSource(input: {
       .digest('hex') !== executable.sha256
   )
     throw Error('Invalid Bambu camera encoder')
-  if (
-    selected.kind === 'rtsps' &&
-    (!source.caFile ||
-      !isAbsolute(source.caFile) ||
-      /[\r\n\0]/.test(source.caFile))
-  )
-    throw Error('Bambu RTSPS camera CA required')
   const caPem = source.caFile ? await readFile(source.caFile) : undefined
   return (async function* () {
     if (input.signal.aborted) return
+    const bridge =
+      selected.kind === 'rtsps'
+        ? await startBambuRtspsBridge({
+            host: source.host,
+            port: selected.port,
+            accessCode: source.accessCode,
+            caPem: caPem!,
+            signal: input.signal,
+          })
+        : undefined
     const controller = new AbortController()
     const signal = AbortSignal.any([input.signal, controller.signal])
     const args = ['-hide_banner', '-loglevel', 'quiet', '-nostdin']
-    if (selected.kind === 'jpeg')
+    if (selected.kind === 'rtsps') {
       args.push(
+        '-protocol_whitelist',
+        'pipe,tcp,rtsp',
+        '-f',
+        'concat',
+        '-safe',
+        '0',
+        '-i',
+        'pipe:0',
+        '-an',
+        '-c:v',
+        'copy',
+        '-bsf:v',
+        'h264_mp4toannexb,h264_metadata=aud=insert',
+        '-f',
+        'h264',
+        'pipe:1',
+      )
+    } else {
+      args.push(
+        '-protocol_whitelist',
+        'pipe',
         '-probesize',
         '32',
         '-analyzeduration',
@@ -117,29 +153,24 @@ export async function openBambuCameraSource(input: {
         'yuv420p',
         '-x264-params',
         'aud=1:keyint=10',
-      )
-    else
-      args.push(
-        '-protocol_whitelist',
-        'pipe,file,tcp,tls,rtsp,rtsps,crypto',
         '-f',
-        'concat',
-        '-safe',
-        '0',
-        '-i',
-        'pipe:0',
-        '-an',
-        '-c:v',
-        'copy',
-        '-bsf:v',
-        'h264_mp4toannexb,h264_metadata=aud=insert',
+        'h264',
+        'pipe:1',
       )
-    args.push('-f', 'h264', 'pipe:1')
-    const child = spawn(executable.path, args, {
-      stdio: ['pipe', 'pipe', 'ignore'],
-      signal,
-      killSignal: 'SIGKILL',
-    })
+    }
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(executable.path, args, {
+        stdio: ['pipe', 'pipe', 'ignore'],
+        signal,
+        killSignal: 'SIGKILL',
+      })
+    } catch {
+      await bridge?.close()
+      throw Error('Bambu camera media unavailable')
+    }
+    const stdin = child.stdin!,
+      stdout = child.stdout!
     let failed = false
     child.on('error', () => {
       failed = true
@@ -150,25 +181,26 @@ export async function openBambuCameraSource(input: {
         resolve()
       }),
     )
-    child.stdin.on('error', () => {})
+    stdin.on('error', () => {})
     const feed = (async () => {
       try {
         if (selected.kind === 'rtsps') {
-          child.stdin.end(
-            `ffconcat version 1.0\nfile ${quote(selected.url)}\noption rtsp_transport tcp\noption tls_verify 1\noption ca_file ${quote(source.caFile!)}\n`,
+          // The bridge URL is generated here (hex token path); nothing to escape.
+          stdin.end(
+            `ffconcat version 1.0\nfile '${bridge!.url}'\noption rtsp_transport tcp\n`,
           )
         } else {
           for await (const jpeg of (input.jpegStream ?? streamBambuJpegs)({
             host: source.host,
+            port: selected.port,
             accessCode: source.accessCode,
             ...(caPem ? { caPem } : {}),
             ...(source.pinSha256 ? { pinSha256: source.pinSha256 } : {}),
             signal,
           })) {
-            if (!child.stdin.write(jpeg))
-              await once(child.stdin, 'drain', { signal })
+            if (!stdin.write(jpeg)) await once(stdin, 'drain', { signal })
           }
-          child.stdin.end()
+          stdin.end()
         }
       } catch {
         failed = true
@@ -176,7 +208,10 @@ export async function openBambuCameraSource(input: {
       }
     })()
     try {
-      for await (const unit of readBambuH264(child.stdout)) {
+      for await (const unit of readBambuH264(
+        stdout,
+        selected.kind === 'rtsps',
+      )) {
         if (signal.aborted || (input.isCurrent && !input.isCurrent())) return
         yield unit
       }
@@ -187,10 +222,11 @@ export async function openBambuCameraSource(input: {
       if (!input.signal.aborted) throw Error('Bambu camera media unavailable')
     } finally {
       controller.abort()
-      child.stdin.destroy()
-      child.stdout.destroy()
+      stdin.destroy()
+      stdout.destroy()
       await closed
       await feed
+      await bridge?.close()
     }
   })()
 }

@@ -1,3 +1,13 @@
+import {
+  durableTelemetryEvent,
+  equivalentTelemetryResend,
+} from './postgres-telemetry.ts'
+import { recordInventorySnapshot } from './postgres-inventory-snapshot.ts'
+import { recordNetworkTelemetry } from './postgres-farm-network.ts'
+import {
+  latestStateTableExists,
+  recordLatestStates,
+} from './postgres-printer-latest-state.ts'
 import { readAcceptanceCredentialRecords } from './postgres-connector-credential-record.ts'
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto'
 import type { Sql, TransactionSql } from 'postgres'
@@ -64,7 +74,9 @@ export type TelemetryCommitDecision =
       expiresAt: number
     }
   | Extract<CredentialAcceptanceDecision, { ok: false }>
-  | { ok: false; reason: 'forbidden-printer' | 'conflict' }
+  | { ok: false; reason: 'forbidden-printer' }
+  /** `conflictingEventIds` are stored with other content; none were committed. */
+  | { ok: false; reason: 'conflict'; conflictingEventIds: string[] }
 type ProofOperation = { kind: 'generic' } | TelemetryOperation
 type InternalDecision =
   | {
@@ -129,7 +141,13 @@ function matchesCredential(
     claims.expiresAt === credential.expires_at
   )
 }
-class TelemetryConflict extends Error {}
+class TelemetryConflict extends Error {
+  readonly eventIds: string[]
+  constructor(eventIds: string[]) {
+    super('Telemetry event conflict')
+    this.eventIds = eventIds
+  }
+}
 class ForbiddenPrinter extends Error {}
 interface Slot {
   jti: string
@@ -619,9 +637,10 @@ export class PostgresConnectorCredentialAcceptance {
               if (operation.kind === 'telemetry') {
                 const printerKeys = [
                   ...new Set(
-                    operation.records.map((record) =>
-                      telemetryPrinterKey(record),
-                    ),
+                    operation.records.flatMap((record) => {
+                      const key = telemetryPrinterKey(record)
+                      return key === null ? [] : [key]
+                    }),
                   ),
                 ].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
                 for (const key of printerKeys) {
@@ -649,17 +668,50 @@ export class PostgresConnectorCredentialAcceptance {
                 const batch = save.json(
                   sorted.map((record) => ({
                     id: record.eventId,
-                    payload: record,
+                    payload: durableTelemetryEvent(record),
+                    // Absent (SQL NULL) when the event has only one form.
+                    resend: equivalentTelemetryResend(record),
                   })),
                 )
-                await save`INSERT INTO farm.telemetry_events (farm_id,agent_id,event_id,payload) SELECT ${request.farmId}::uuid,${request.agentId}::uuid,(e->>'id')::uuid,e->'payload' FROM jsonb_array_elements(${batch}::jsonb) WITH ORDINALITY AS t(e,n) ORDER BY n ON CONFLICT (farm_id,agent_id,event_id) DO NOTHING`
+                const inserted = await save<
+                  { event_id: string }[]
+                >`INSERT INTO farm.telemetry_events (farm_id,agent_id,event_id,payload) SELECT ${request.farmId}::uuid,${request.agentId}::uuid,(e->>'id')::uuid,e->'payload' FROM jsonb_array_elements(${batch}::jsonb) WITH ORDINALITY AS t(e,n) ORDER BY n ON CONFLICT (farm_id,agent_id,event_id) DO NOTHING RETURNING event_id::text`
                 const stored =
-                  await save`SELECT s.payload=e->'payload' AS matches FROM jsonb_array_elements(${batch}::jsonb) WITH ORDINALITY AS t(e,n) JOIN farm.telemetry_events s ON s.farm_id=${request.farmId}::uuid AND s.agent_id=${request.agentId}::uuid AND s.event_id=(e->>'id')::uuid ORDER BY n FOR SHARE OF s`
-                if (
-                  stored.length !== sorted.length ||
-                  stored.some((row) => row.matches !== true)
+                  await save`SELECT s.event_id::text, s.payload IN (e->'payload', e->'resend') AS matches FROM jsonb_array_elements(${batch}::jsonb) WITH ORDINALITY AS t(e,n) JOIN farm.telemetry_events s ON s.farm_id=${request.farmId}::uuid AND s.agent_id=${request.agentId}::uuid AND s.event_id=(e->>'id')::uuid ORDER BY n FOR SHARE OF s`
+                const conflicting = stored
+                  .filter((row) => row.matches !== true)
+                  .map((row) => String(row.event_id))
+                if (stored.length !== sorted.length || conflicting.length)
+                  throw new TelemetryConflict(conflicting)
+                const insertedIds = new Set(
+                  inserted.map(({ event_id }) => event_id),
                 )
-                  throw new TelemetryConflict()
+                const accepted = operation.records.filter((event) =>
+                  insertedIds.has(event.eventId),
+                )
+                if (
+                  accepted.some((event) => event.kind === 'printer-state') &&
+                  (await latestStateTableExists(save))
+                )
+                  await recordLatestStates(
+                    save,
+                    { farmId: request.farmId, agentId: request.agentId },
+                    accepted,
+                  )
+                await recordNetworkTelemetry(
+                  save,
+                  { farmId: request.farmId, agentId: request.agentId },
+                  sorted,
+                )
+                for (const event of operation.inventorySnapshots) {
+                  if (!insertedIds.has(event.eventId)) continue
+                  await recordInventorySnapshot(
+                    save,
+                    request,
+                    event.inventory,
+                    event.ageAtSendMs,
+                  )
+                }
                 // Finished jobs carried by the snapshots are recorded in the
                 // same transaction as their events; repeats are a no-op.
                 await recordJobs(
@@ -710,6 +762,7 @@ export class PostgresConnectorCredentialAcceptance {
                 return {
                   ok: false,
                   reason: 'conflict',
+                  conflictingEventIds: error.eventIds,
                 } satisfies TelemetryCommitDecision
               if (error instanceof ForbiddenPrinter)
                 return {

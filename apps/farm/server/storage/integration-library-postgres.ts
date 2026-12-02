@@ -9,8 +9,10 @@ import {
   type LibraryVersionView,
   type NewLibraryVersion,
   type LibraryFile,
+  type LibraryThumbnailRecord,
   type ResolvedLibraryVersion,
 } from '../services/integration-library.ts'
+import { MAX_THUMBNAIL_BASE64_CHARS } from '../../../../packages/shared/src/print-file/schema.ts'
 import {
   checkQuota,
   defaultQuotaBytes,
@@ -22,6 +24,32 @@ import { LIBRARY_RELAY_MAX_READ } from '../../../../packages/farm-protocol/src/l
 
 const versionColumns = (sql: Sql) =>
   sql`v.id::text AS "id", v.item_id::text AS "itemId", v.version_number AS "versionNumber", v.sha256, v.size_bytes::float8 AS "sizeBytes", v.storage_location AS "storageLocation", v.original_name AS "originalName", v.kind, v.metadata->>'resinProfile' AS "resinProfile", v.plate_count AS "plateCount", v.created_at::float8 AS "createdAt"`
+
+/** A value as jsonb stores it: no undefined, functions or dates. */
+type StoredJson =
+  | null
+  | string
+  | number
+  | boolean
+  | StoredJson[]
+  | { [key: string]: StoredJson }
+
+/**
+ * Version metadata as stored: the validated ingest metadata projected to plain
+ * JSON (optional fields left out), with the resin profile under its existing
+ * key.
+ */
+function storedMetadata(version: NewLibraryVersion): {
+  [key: string]: StoredJson
+} {
+  const metadata: { [key: string]: StoredJson } =
+    version.metadata === undefined
+      ? {}
+      : JSON.parse(JSON.stringify(version.metadata))
+  return version.resinProfile === undefined
+    ? metadata
+    : { ...metadata, resinProfile: version.resinProfile }
+}
 
 interface VersionRow extends LibraryVersionView {
   farmId: string
@@ -404,9 +432,10 @@ export class PostgresIntegrationLibrary implements IntegrationLibraryStore {
       // The existing kind constraint only permits G-code and 3MF. The
       // immutable profile in version metadata identifies the resin artifact.
       const storedKind = version.kind === 'resin' ? '3mf' : version.kind
+      const metadata = storedMetadata(version)
       await tx`
         INSERT INTO farm.library_versions (id, farm_id, item_id, version_number, sha256, size_bytes, storage_location, agent_id, original_name, kind, plate_count, metadata, notes, uploaded_by, created_at)
-        VALUES (${version.id}::uuid, ${version.farmId}::uuid, ${version.itemId}::uuid, ${version.versionNumber}, ${version.sha256}, ${version.sizeBytes}, ${version.storageLocation}, ${version.agentId}, ${version.originalName}, ${storedKind}, ${version.plateCount}, ${tx.json(version.resinProfile === undefined ? {} : { resinProfile: version.resinProfile })}, '', 'integration', ${version.createdAt})`
+        VALUES (${version.id}::uuid, ${version.farmId}::uuid, ${version.itemId}::uuid, ${version.versionNumber}, ${version.sha256}, ${version.sizeBytes}, ${version.storageLocation}, ${version.agentId}, ${version.originalName}, ${storedKind}, ${version.plateCount}, ${tx.json(metadata)}, '', 'integration', ${version.createdAt})`
     })
     await record.catch((error: unknown) => {
       // 55P03: lock_not_available.
@@ -417,6 +446,40 @@ export class PostgresIntegrationLibrary implements IntegrationLibraryStore {
     const item = await this.getItem(version.itemId)
     if (!item) throw new Error('library version was not stored')
     return item
+  }
+
+  /**
+   * A non-deleted version's thumbnail from its stored metadata. The file may be
+   * purged: no blob, Connector or relay is read. A payload longer than the
+   * shared base64 bound is not selected and reads as malformed.
+   */
+  async thumbnail(versionId: string): Promise<LibraryThumbnailRecord | null> {
+    const rows = await this.sql<
+      {
+        farmId: string
+        sha256: string
+        mimeType: string | null
+        data: string | null
+        dataLength: number | null
+      }[]
+    >`
+      SELECT v.farm_id::text AS "farmId", v.sha256,
+        v.metadata->'thumbnail'->>'mimeType' AS "mimeType",
+        CASE WHEN length(v.metadata->'thumbnail'->>'data') <= ${MAX_THUMBNAIL_BASE64_CHARS}
+          THEN v.metadata->'thumbnail'->>'data' END AS "data",
+        length(v.metadata->'thumbnail'->>'data') AS "dataLength"
+      FROM farm.library_versions v
+      WHERE v.id = ${versionId}::uuid AND v.deleted_at IS NULL`
+    const row = rows[0]
+    if (!row) return null
+    if (row.mimeType === null && row.dataLength === null)
+      return { farmId: row.farmId, sha256: row.sha256, thumbnail: null }
+    return {
+      farmId: row.farmId,
+      sha256: row.sha256,
+      // Oversized or partial records keep a value the service refuses.
+      thumbnail: { mimeType: row.mimeType ?? '', data: row.data ?? '' },
+    }
   }
 
   async insertAudit(entry: LibraryAudit, now: number) {

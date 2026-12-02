@@ -400,7 +400,7 @@ test('a stopped job with a fault code does not confirm a cancel', async (t) => {
   assert.equal(sim.writes.length, 1)
 })
 
-for (const state of ['canceled', 'stoped']) {
+for (const state of ['canceled', 'cancelled', 'stoped', 'stopped']) {
   test(`an explicit "${state}" job confirms the cancel once`, async (t) => {
     const { sim, observations, result } = await cancelFixture(t)
     sim.control.publishReport(report({ state }))
@@ -409,3 +409,71 @@ for (const state of ['canceled', 'stoped']) {
     assert.equal(sim.writes.length, 1)
   })
 }
+
+for (const sample of [
+  {
+    name: 'a failed envelope',
+    project: { state: 'canceled' },
+    envelope: { state: 'failed' },
+  },
+  {
+    name: 'an envelope fault',
+    project: { state: 'cancelled' },
+    envelope: { code: 10111 },
+  },
+  {
+    name: 'a canceled job fault',
+    project: { state: 'canceled', code: 10111 },
+    envelope: {},
+  },
+  {
+    name: 'a stopped job fault',
+    project: { state: 'stopped', code: 10111 },
+    envelope: {},
+  },
+]) {
+  test(`${sample.name} never confirms a cancel`, async (t) => {
+    const { sim, observations, result } = await cancelFixture(t)
+    const rejected = assert.rejects(result, /timeout/)
+    sim.control.publishReport({ ...report(sample.project), ...sample.envelope })
+    await rejected
+    assert.equal(
+      observations.some((value) => value?.printState === 'cancelled'),
+      false,
+    )
+    assert.deepEqual(
+      sim.writes.map((value) => value.action),
+      ['stop'],
+    )
+  })
+}
+
+test('a cancel report for another filename leaves the outcome unknown', async (t) => {
+  const { sim, observations, result } = await cancelFixture(t)
+  const rejected = assert.rejects(result, /timeout/)
+  sim.control.publishReport(
+    report({ state: 'canceled', filename: 'another.gcode.3mf' }),
+  )
+  await rejected
+  assert.equal(
+    observations.some((value) => value?.printState === 'cancelled'),
+    false,
+  )
+  assert.deepEqual(
+    sim.writes.map((value) => value.action),
+    ['stop'],
+  )
+})
+
+test('a cancel report for the sent filename confirms once', async (t) => {
+  const { sim, observations, result } = await cancelFixture(t)
+  sim.control.publishReport(
+    report({ state: 'canceled', filename: 'synthetic.gcode.3mf' }),
+  )
+  assert.deepEqual(await result, { acknowledged: true })
+  assert.ok(observations.some((value) => value?.printState === 'cancelled'))
+  assert.deepEqual(
+    sim.writes.map((value) => value.action),
+    ['stop'],
+  )
+})

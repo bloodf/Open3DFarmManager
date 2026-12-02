@@ -24,6 +24,7 @@ import {
   readPrinterBinding,
   type PrinterBinding,
 } from '../control/printer-binding.ts'
+import { isAnycubicFaultCode } from './alerts.ts'
 import {
   buildAnycubicControlCommand,
   anycubicControls,
@@ -185,6 +186,55 @@ export async function readAnycubicFirmware(
   }
 }
 
+function reportFilename(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return
+  const data = (value as { data?: unknown }).data
+  if (!data || typeof data !== 'object') return
+  const row = data as { filename?: unknown; project?: unknown }
+  const project = row.project as { filename?: unknown } | null | undefined
+  const filename = row.filename ?? project?.filename
+  return typeof filename === 'string' &&
+    filename.length > 0 &&
+    filename.length <= 1024
+    ? filename
+    : undefined
+}
+
+/**
+ * An `info/report` whose job says it was cancelled or stopped without a fault
+ * code (`stoped` with one is a job the printer ended itself, see `alerts.ts`).
+ * A filename carried by both reports must identify the job we sent the stop for.
+ */
+function reportsCancelledJob(value: unknown, sentFilename?: string): boolean {
+  if (!value || typeof value !== 'object') return false
+  const envelope = value as { state?: unknown; code?: unknown; data?: unknown }
+  const data = envelope.data as { project?: unknown } | null | undefined
+  const project =
+    data?.project && typeof data.project === 'object'
+      ? (data.project as { state?: unknown; code?: unknown })
+      : undefined
+  const state = project?.state
+  if (
+    envelope.state === 'failed' ||
+    isAnycubicFaultCode(envelope.code) ||
+    isAnycubicFaultCode(project?.code)
+  )
+    return false
+  const filename = reportFilename(value)
+  if (
+    sentFilename !== undefined &&
+    filename !== undefined &&
+    filename !== sentFilename
+  )
+    return false
+  return (
+    state === 'canceled' ||
+    state === 'cancelled' ||
+    state === 'stoped' ||
+    state === 'stopped'
+  )
+}
+
 export function openQualifiedAnycubicControl(input: {
   binding: PrinterBinding
   connectionGeneration: number
@@ -227,6 +277,8 @@ export function openQualifiedAnycubicControl(input: {
   let actionArgs: Record<string, unknown> = {}
   let sentSequence = 0
   let sentMono = 0
+  let latestFilename: string | undefined
+  let sentFilename: string | undefined
   let lamp: { on: boolean; observedMono: number } | undefined
   let notify: (() => void) | undefined
   let poll: ReturnType<typeof setInterval> | undefined
@@ -330,7 +382,14 @@ export function openQualifiedAnycubicControl(input: {
       }
       const decoded = decodeAnycubicReport(payload, local.modelId)
       const state = 'state' in decoded ? decoded.state : undefined
+      // Only the printer's own word ends a cancel. `idle` alone is also what a
+      // job that just finished looks like, so it leaves the outcome unknown.
+      const cancelled =
+        action === 'cancel' &&
+        attempted &&
+        reportsCancelledJob(value, sentFilename)
       if (
+        !cancelled &&
         state !== 'printing' &&
         state !== 'paused' &&
         state !== 'idle' &&
@@ -338,18 +397,18 @@ export function openQualifiedAnycubicControl(input: {
       )
         return
       const effect = reportedEffect(info.data.data, now)
+      latestFilename = reportFilename(value)
       latest = Object.freeze({
         assignmentId: mapping.assignment_id,
         printerKey: mapping.printer_key,
         connectionGeneration: input.connectionGeneration,
         sequence: ++sequence,
         ready: true,
-        printState:
-          state === 'printing' || state === 'paused' || state === 'finished'
+        printState: cancelled
+          ? 'cancelled'
+          : state === 'printing' || state === 'paused' || state === 'finished'
             ? state
-            : state === 'idle' && action === 'cancel' && attempted
-              ? 'cancelled'
-              : 'idle',
+            : 'idle',
         readyObservedMono: now,
         printStateObservedMono: now,
         receivedMono: now,
@@ -426,6 +485,7 @@ export function openQualifiedAnycubicControl(input: {
       )
     }
     attempted = true
+    sentFilename = latestFilename
     action = next
     actionArgs = args
     sentSequence = sequence

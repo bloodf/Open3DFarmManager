@@ -262,7 +262,11 @@ try {
     }),
     { ok: false, reason: 'stale-revision' },
   )
-  assert.equal((await auditRows()).length, 1, 'Refused writes create no receipt')
+  assert.equal(
+    (await auditRows()).length,
+    1,
+    'Refused writes create no receipt',
+  )
   const identicalMetadata = await library.updateItemMetadata({
     ...auth('admin'),
     itemId: created.item.id,
@@ -289,9 +293,10 @@ try {
     }),
   ])
   assert.equal(competingMetadata.filter((result) => result.ok).length, 1)
-  assert.deepEqual(competingMetadata.filter((result) => !result.ok), [
-    { ok: false, reason: 'stale-revision' },
-  ])
+  assert.deepEqual(
+    competingMetadata.filter((result) => !result.ok),
+    [{ ok: false, reason: 'stale-revision' }],
+  )
   assert.equal(
     (await auditRows()).length,
     3,
@@ -304,7 +309,9 @@ try {
   assert.ok(metadataAfterRace.ok)
   assert.equal(metadataAfterRace.item.metadataRevision, 3)
   assert.ok(
-    ['owner contender', 'admin contender'].includes(metadataAfterRace.item.notes),
+    ['owner contender', 'admin contender'].includes(
+      metadataAfterRace.item.notes,
+    ),
   )
   let metadataClockReads = 0
   const expiringLibrary = new PostgresLibrary(runtime, () =>
@@ -332,7 +339,10 @@ try {
     search: { tag: 'EDITED' },
   })
   assert.ok(tagSearch.ok)
-  assert.deepEqual(tagSearch.items.map((item) => item.id), [created.item.id])
+  assert.deepEqual(
+    tagSearch.items.map((item) => item.id),
+    [created.item.id],
+  )
   assert.deepEqual(await immutableRows(), beforeMetadata)
   await assert.rejects(runtime`SELECT * FROM farm.library_item_metadata_audit`)
   await assert.rejects(
@@ -730,9 +740,10 @@ try {
     search: { tag: 'PAGE-EDIT' },
   })
   assert.ok(editedPageSearch.ok)
-  assert.deepEqual(editedPageSearch.items.map((item) => item.id), [
-    editedPageItem.id,
-  ])
+  assert.deepEqual(
+    editedPageSearch.items.map((item) => item.id),
+    [editedPageItem.id],
+  )
   assert.ok(
     (
       await library.addVersion({

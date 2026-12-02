@@ -130,3 +130,323 @@ test('maintained Node pins changing together expose stale runner guards', (t) =>
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /Expected 43, got 2/)
 })
+
+const guard =
+  "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'"
+
+function git(root, ...args) {
+  const result = spawnSync(
+    'git',
+    [
+      '-C',
+      root,
+      '-c',
+      'user.name=Regression',
+      '-c',
+      'user.email=regression@example.invalid',
+      '-c',
+      'commit.gpgsign=false',
+      '-c',
+      'core.hooksPath=/dev/null',
+      ...args,
+    ],
+    { encoding: 'utf8' },
+  )
+  assert.equal(result.status, 0, result.stderr)
+  return result.stdout.trim()
+}
+function write(root, path, text) {
+  mkdirSync(dirname(join(root, path)), { recursive: true })
+  writeFileSync(join(root, path), text)
+}
+function commit(root, message) {
+  git(root, 'add', '--all')
+  git(root, 'commit', '--quiet', '--allow-empty', '-m', message)
+  return git(root, 'rev-parse', 'HEAD')
+}
+
+// A base commit, a later main-only change, and a branch that adds, modifies,
+// renames and deletes tests of every class.
+function selectionFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'open3d-changed-tests-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  git(root, 'init', '--quiet', '-b', 'main')
+  write(
+    root,
+    'scripts/test-local-ci.sh',
+    readFileSync(join(source, 'scripts/test-local-ci.sh'), 'utf8'),
+  )
+  for (const name of ['kept', 'modified', 'removed', 'renamed']) {
+    write(root, `tests/node/${name}.test.ts`, `// ${name}\n`)
+  }
+  write(root, 'tests/helpers/shared.ts', 'export {}\n')
+  const fork = commit(root, 'base')
+  write(root, 'tests/node/main-only.test.ts', '// main only\n')
+  const base = commit(root, 'main moves on')
+  git(root, 'checkout', '--quiet', '-b', 'change', fork)
+  write(root, 'tests/node/modified.test.ts', '// modified again\n')
+  rmSync(join(root, 'tests/node/removed.test.ts'))
+  git(
+    root,
+    'mv',
+    'tests/node/renamed.test.ts',
+    'tests/node/renamed-to.test.ts',
+  )
+  write(root, 'tests/helpers/shared.ts', 'export const related = 1\n')
+  write(root, 'README.md', 'docs only\n')
+  write(root, 'scripts/test-local-ci-regression.mjs', '// regression\n')
+  write(root, 'tests/unit/pause-authority-timeout.test.ts', '// node entry\n')
+  write(root, 'tests/unit/added.test.ts', '// vitest\n')
+  write(
+    root,
+    'tests/unit/pg.test.ts',
+    "import '../helpers/vitest-postgres.ts'\n",
+  )
+  write(root, 'tests/node/pg-bin.test.ts', 'process.env.OPENFARM_PG_BIN\n')
+  write(root, 'tests/node/nested/deep.test.ts', '// not in test:node\n')
+  write(root, 'tests/e2e/flow.spec.ts', '// browser\n')
+  write(root, 'scripts/test-postgres-extra.ts', '// postgres suite\n')
+  write(root, 'tools/rtsp-ingest/ingest_test.go', 'package ingest\n')
+  const head = commit(root, 'change')
+  return { root, base, head }
+}
+const outside =
+  'deferred:outside the exact-file unit gate (acceptance, E2E, journey, Go, RTSP or simulator)'
+const expectedSelection = {
+  'scripts/test-local-ci-regression.mjs': 'node',
+  'scripts/test-postgres-extra.ts': outside,
+  'tests/e2e/flow.spec.ts': outside,
+  'tests/node/modified.test.ts': 'node',
+  'tests/node/nested/deep.test.ts': outside,
+  'tests/node/pg-bin.test.ts': 'deferred:Postgres-dependent',
+  'tests/node/renamed-to.test.ts': 'node',
+  'tests/unit/added.test.ts': 'vitest',
+  'tests/unit/pause-authority-timeout.test.ts': 'node',
+  'tests/unit/pg.test.ts': 'deferred:Postgres-dependent',
+  'tools/rtsp-ingest/ingest_test.go': outside,
+}
+const nodeCall =
+  'node --test --test-concurrency=1 --test-timeout=120000 --test-force-exit scripts/test-local-ci-regression.mjs tests/node/modified.test.ts tests/node/renamed-to.test.ts tests/unit/pause-authority-timeout.test.ts'
+
+// Records runner calls. `vitest list` reports the filtered files plus any
+// STUB_VITEST_EXTRA, as Vitest does when a filter matches another file.
+function stubRunners(root) {
+  const bin = join(root, '.stub-bin')
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(
+    join(bin, 'node'),
+    `#!/usr/bin/env bash
+if [[ \${1:-} == --test ]]; then
+  printf 'node %s\\n' "$*" >> "$STUB_CALLS"
+  exit "\${STUB_NODE_STATUS:-0}"
+fi
+exec "$REGRESSION_REAL_NODE" "$@"
+`,
+    { mode: 0o755 },
+  )
+  writeFileSync(
+    join(bin, 'npx'),
+    `#!/usr/bin/env bash
+printf 'npx %s\\n' "$*" >> "$STUB_CALLS"
+if [[ \${3:-} == list ]]; then
+  out=\${5#--json=}
+  shift 5
+  entries=()
+  for file in "$@" \${STUB_VITEST_EXTRA:-}; do entries+=("{\\"file\\":\\"$PWD/$file\\"}"); done
+  (IFS=,; printf '[%s]' "\${entries[*]}") > "$out"
+  exit 0
+fi
+exit "\${STUB_VITEST_STATUS:-0}"
+`,
+    { mode: 0o755 },
+  )
+  return bin
+}
+function changed(root, args, env = {}) {
+  const calls = join(root, '.stub-calls')
+  writeFileSync(calls, '')
+  const result = spawnSync(
+    'bash',
+    ['scripts/test-local-ci.sh', '--changed-tests', ...args],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${stubRunners(root)}:${process.env.PATH}`,
+        REGRESSION_REAL_NODE: process.execPath,
+        STUB_CALLS: calls,
+        TMPDIR: root,
+        GITHUB_STEP_SUMMARY: '',
+        ...env,
+      },
+    },
+  )
+  const recorded = readFileSync(calls, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => line.replace(/--json=\S+/, '--json=LIST'))
+  return { ...result, calls: recorded }
+}
+function selection(stdout) {
+  const entries = stdout
+    .split('\n')
+    .filter((line) => /^(node|vitest|selftest|deferred:)/.test(line))
+    .map((line) => {
+      const split = line.lastIndexOf(' ')
+      return [line.slice(split + 1), line.slice(0, split)]
+    })
+  return Object.fromEntries(entries)
+}
+
+test('changed-test plan selects exactly the tests the change adds or modifies', (t) => {
+  const { root, base, head } = selectionFixture(t)
+  const result = changed(root, ['--plan', base, head])
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.deepEqual(selection(result.stdout), expectedSelection)
+  assert.match(result.stdout, /whole-project completion; deferred, not waived/)
+  assert.deepEqual(result.calls, [])
+})
+
+test('changed-test run invokes only the selected files and proves Vitest exactness', (t) => {
+  const { root, base, head } = selectionFixture(t)
+  const passed = changed(root, [base, head])
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr)
+  assert.deepEqual(passed.calls, [
+    'npx --no-install vitest list --filesOnly --json=LIST tests/unit/added.test.ts',
+    'npx --no-install vitest run tests/unit/added.test.ts',
+    nodeCall,
+  ])
+
+  const widened = changed(root, [base, head], {
+    STUB_VITEST_EXTRA: 'tests/unit/added.test.ts.extra',
+  })
+  assert.notEqual(widened.status, 0)
+  assert.match(widened.stderr, /expected exactly/)
+  assert.equal(widened.calls.length, 1)
+
+  const vitestFailed = changed(root, [base, head], { STUB_VITEST_STATUS: '7' })
+  assert.equal(vitestFailed.status, 7)
+  assert.equal(vitestFailed.calls.includes(nodeCall), false)
+
+  const nodeFailed = changed(root, [base, head], { STUB_NODE_STATUS: '9' })
+  assert.equal(nodeFailed.status, 9)
+  assert.equal(nodeFailed.calls.at(-1), nodeCall)
+})
+
+test('an unknown or unrelated base fails closed without running tests', (t) => {
+  const { root, base, head } = selectionFixture(t)
+  git(root, 'checkout', '--quiet', '--orphan', 'unrelated')
+  const unrelated = commit(root, 'unrelated history')
+  for (const args of [
+    [],
+    [head],
+    ['', head],
+    ['main', head],
+    ['0'.repeat(40), head],
+    ['f'.repeat(40), head],
+    [base, 'e'.repeat(40)],
+    [unrelated, head],
+  ]) {
+    const result = changed(root, args)
+    assert.equal(result.status, 2, `${args}: ${result.stdout}${result.stderr}`)
+    assert.deepEqual(result.calls, [])
+    assert.doesNotMatch(result.stdout, /^(node|vitest) /m)
+  }
+})
+
+test('changed test paths that runners would expand fail closed', (t) => {
+  for (const name of ['odd name', '[x]', 'star*']) {
+    const { root, base } = selectionFixture(t)
+    write(root, `tests/node/${name}.test.ts`, '// unsafe\n')
+    const head = commit(root, 'unsafe')
+    const result = changed(root, [base, head])
+    assert.equal(result.status, 2, result.stdout + result.stderr)
+    assert.match(result.stderr, /unsafe test path/)
+    assert.deepEqual(result.calls, [])
+  }
+})
+
+function jobs(workflow) {
+  const path = join(source, '.github/workflows', workflow)
+  const text = readFileSync(path, 'utf8')
+  const parts = text
+    .slice(text.indexOf('\njobs:\n'))
+    .split(/^ {2}([a-z0-9-]+):\n/m)
+    .slice(1)
+  const result = {}
+  for (let index = 0; index < parts.length; index += 2) {
+    const job = parts[index + 1]
+    result[parts[index]] = {
+      if: /^ {4}if: (.*)$/m.exec(job)?.[1],
+      steps: job
+        .split(/^ {6}- /m)
+        .slice(1)
+        .map((step) => ({
+          text: step,
+          if: /(?:^|\n {8})if: (.*)/.exec(step)?.[1],
+          run: /(?:^|\n {8})run: (.*)/.exec(step)?.[1],
+        })),
+    }
+  }
+  return result
+}
+const heldCommand =
+  /check:all|npm run test|playwright|postgresql-17|test-rtc-farm-acceptance|desktop:check|docker (?:build|compose|run)|node --test|sim:|-cli\.ts|bash scripts\/test-local-ci\.sh\s*$/m
+
+test('workflows hold acceptance behind the default-closed owner declaration', () => {
+  let held = 0
+  for (const workflow of ['ci.yml', 'sim.yml', 'desktop-check.yml']) {
+    const path = join(source, '.github/workflows', workflow)
+    const text = readFileSync(path, 'utf8')
+    assert.doesNotMatch(text, /OPENFARM_WHOLE_PROJECT_COMPLETION:/)
+    for (const [name, job] of Object.entries(jobs(workflow))) {
+      for (const step of job.steps) {
+        if (!heldCommand.test(step.text)) continue
+        held += 1
+        assert.ok(
+          job.if === guard || step.if === guard,
+          `${workflow} ${name} runs held acceptance unguarded:\n${step.text}`,
+        )
+      }
+    }
+  }
+  assert.ok(held >= 20, `expected the held acceptance steps, saw ${held}`)
+})
+
+test('code jobs keep lint, typecheck, build, CLI and exact tests on both pins', () => {
+  const ci = jobs('ci.yml')
+  for (const [name, pin] of [
+    ['code', '24.22.3'],
+    ['code-node22', '22.23.5'],
+  ]) {
+    const { if: condition, steps } = ci[name]
+    assert.equal(condition, undefined)
+    assert.match(steps[0].text, /fetch-depth: 0/)
+    assert.match(steps[1].text, new RegExp(`node-version: '${pin}'`))
+    assert.deepEqual(
+      steps
+        .filter((step) => step.run && step.if === undefined)
+        .map((step) => step.run),
+      [
+        'npm ci --ignore-scripts',
+        'npm run lint',
+        'npm run typecheck',
+        'npm run build',
+        'node packages/connector/dist/cli.js --version',
+      ],
+    )
+    const exact = steps.find((step) => step.run?.includes('--changed-tests'))
+    assert.equal(exact?.if, `\${{ !(${guard}) }}`)
+    assert.equal(
+      exact.run,
+      'bash scripts/test-local-ci.sh --changed-tests "$CHANGED_BASE" "$CHANGED_HEAD"',
+    )
+    assert.match(
+      exact.text,
+      /CHANGED_BASE: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.before \}\}/,
+    )
+    const checkAll = steps.find((step) => step.run === 'npm run check:all')
+    assert.equal(checkAll?.if, guard)
+  }
+})

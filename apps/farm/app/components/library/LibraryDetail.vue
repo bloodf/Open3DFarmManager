@@ -16,6 +16,7 @@ import {
   type LibraryVersion,
   type StorageMode,
 } from '../../utils/library-view.ts'
+import LibraryItemEditor from './LibraryItemEditor.vue'
 import LibraryMetadata from './LibraryMetadata.vue'
 import LibraryUpload from './LibraryUpload.vue'
 import ReplayDialog from './ReplayDialog.vue'
@@ -37,6 +38,25 @@ const emit = defineEmits<{ (e: 'changed'): void }>()
 const open = defineModel<boolean>({ required: true })
 
 const versions = ref<LibraryVersion[]>([])
+/** Title confirmed by a metadata save, for this farm and item only. */
+const savedTitle = ref<{ key: string; title: string }>()
+const dialogTitle = computed(() => {
+  const item = props.item
+  if (!item) return 'Item da biblioteca'
+  const key = `${props.farmId}/${item.id}`
+  return savedTitle.value?.key === key ? savedTitle.value.title : item.title
+})
+function metadataSaved(saved: { id: string; title: string }) {
+  savedTitle.value = { key: `${props.farmId}/${saved.id}`, title: saved.title }
+  emit('changed')
+}
+// A newer title from the parent list replaces the locally confirmed one.
+watch(
+  () => [props.farmId, props.item?.id, props.item?.title] as const,
+  () => {
+    savedTitle.value = undefined
+  },
+)
 const loading = ref(false)
 const error = ref('')
 const status = ref('')
@@ -194,7 +214,16 @@ async function uploaded() {
 </script>
 
 <template>
-  <Dialog v-model="open" :title="item?.title ?? 'Item da biblioteca'">
+  <Dialog v-model="open" :title="dialogTitle">
+    <!-- Item metadata stays available whatever happens to the version history. -->
+    <LibraryItemEditor
+      v-if="open && item"
+      :key="`${farmId}/${item.id}`"
+      :farm-id="farmId"
+      :item-id="item.id"
+      :can-manage="canManage"
+      @changed="metadataSaved"
+    />
     <p v-if="status" role="status">{{ status }}</p>
     <p v-if="error && !loading && versions.length" role="alert" class="error">
       {{ error }}
@@ -226,6 +255,12 @@ async function uploaded() {
           current.versionNumber
         }}
         e valem para todas as placas.
+      </p>
+      <p v-if="current.notes" class="note snapshot">
+        Observações registradas no envio da versão v{{
+          current.versionNumber
+        }}
+        (registro original, não muda ao editar o item): {{ current.notes }}
       </p>
       <LibraryMetadata :metadata="current.metadata" />
       <DataTable
@@ -319,6 +354,10 @@ async function uploaded() {
 }
 .error {
   color: var(--ops-fault);
+}
+.snapshot {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .versions {
   margin-block-start: var(--ops-space-4);

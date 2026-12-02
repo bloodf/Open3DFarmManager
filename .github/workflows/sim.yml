@@ -24,6 +24,7 @@ jobs:
         with:
           node-version: '24.22.3'
       - run: npm ci --ignore-scripts
+      # Non-unit integration: drives the whole loopback simulator CLI end to end.
       - name: Verify loopback mocks
         shell: bash
         run: |

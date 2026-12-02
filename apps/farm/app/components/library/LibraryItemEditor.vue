@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import Button from '../ui/Button.vue'
 import ErrorState from '../ui/ErrorState.vue'
 import Field from '../ui/Field.vue'
@@ -11,13 +11,19 @@ import {
   createRequestScope,
   editDraft,
   loadItemMetadata,
+  loadTagSuggestions,
   metadataKey,
   METADATA_LIMITS,
   openEditor,
   parseTags,
   prepareSave,
   saveItemMetadata,
+  selectTagSuggestion,
   startReload,
+  TAG_SUGGESTION_DEBOUNCE_MS,
+  tagSuggestionKey,
+  tagSuggestionPrefix,
+  usableSuggestions,
   type EditorState,
   type ItemMetadata,
   type MetadataDraft,
@@ -60,6 +66,97 @@ const savedTags = computed(() => state.value.item?.tags ?? [])
 const draftTagCount = computed(
   () => parseTags(state.value.draft.tagsText).length,
 )
+
+// Suggestions of tags already used in the farm, for the last tag line only.
+interface SuggestionView {
+  key: string
+  phase: 'loading' | 'ready' | 'error'
+  tags: string[]
+}
+const suggestScope = createRequestScope()
+const suggestId = useId()
+const tagsInput = ref<HTMLTextAreaElement | null>(null)
+const suggestions = ref<SuggestionView | null>(null)
+let suggestTimer: ReturnType<typeof setTimeout> | undefined
+const suggestPrefix = computed(() =>
+  tagSuggestionPrefix(state.value.draft.tagsText),
+)
+/** Empty when no suggestion request is allowed: read-only, stopped or no item. */
+const suggestKey = computed(() =>
+  editable.value && state.value.item && suggestPrefix.value !== null
+    ? tagSuggestionKey(props.farmId, props.itemId, suggestPrefix.value)
+    : '',
+)
+const currentSuggestions = computed(() =>
+  suggestions.value && suggestions.value.key === suggestKey.value
+    ? suggestions.value
+    : null,
+)
+const visibleSuggestions = computed(() =>
+  currentSuggestions.value?.phase === 'ready'
+    ? usableSuggestions(
+        currentSuggestions.value.tags,
+        state.value.draft.tagsText,
+      )
+    : [],
+)
+const suggestMessage = computed(() => {
+  const view = currentSuggestions.value
+  if (!view || view.phase === 'loading') return 'Buscando etiquetas já usadas…'
+  if (view.phase === 'error')
+    return 'Não foi possível carregar sugestões. Continue digitando as etiquetas normalmente.'
+  return visibleSuggestions.value.length
+    ? `${visibleSuggestions.value.length} sugestões disponíveis.`
+    : 'Nenhuma etiqueta já usada combina com a última linha.'
+})
+
+function stopSuggestions() {
+  clearTimeout(suggestTimer)
+  suggestScope.cancel()
+}
+
+// Each farm, item, permission or prefix change supersedes the previous request.
+watch(suggestKey, (key) => {
+  stopSuggestions()
+  const prefix = suggestPrefix.value
+  if (!key || prefix === null) {
+    suggestions.value = null
+    return
+  }
+  const farmId = props.farmId
+  suggestions.value = { key, phase: 'loading', tags: [] }
+  suggestTimer = setTimeout(async () => {
+    const ticket = suggestScope.begin(key)
+    const result = await loadTagSuggestions(
+      fetcher,
+      farmId,
+      prefix,
+      ticket.signal,
+    )
+    if (!ticket.isCurrent() || suggestKey.value !== key) return
+    if (result.kind === 'aborted') return
+    suggestions.value =
+      result.kind === 'ok'
+        ? { key, phase: 'ready', tags: result.tags }
+        : { key, phase: 'error', tags: [] }
+  }, TAG_SUGGESTION_DEBOUNCE_MS)
+})
+
+async function chooseSuggestion(tag: string) {
+  const view = currentSuggestions.value
+  if (!view) return
+  const next = selectTagSuggestion(state.value, view.key, tag)
+  if (next === state.value) return
+  state.value = {
+    ...next,
+    status: `Etiqueta “${tag}” colocada na última linha.`,
+  }
+  await nextTick()
+  const input = tagsInput.value
+  if (!input) return
+  input.focus()
+  input.setSelectionRange(input.value.length, input.value.length)
+}
 
 async function load() {
   const farmId = props.farmId
@@ -109,7 +206,10 @@ watch(
   },
   { immediate: true },
 )
-onBeforeUnmount(() => scope.cancel())
+onBeforeUnmount(() => {
+  scope.cancel()
+  stopSuggestions()
+})
 </script>
 
 <template>
@@ -158,6 +258,7 @@ onBeforeUnmount(() => scope.cancel())
           <template #default="{ control }">
             <textarea
               v-bind="control"
+              ref="tagsInput"
               rows="4"
               :value="state.draft.tagsText"
               :readonly="saving"
@@ -165,6 +266,30 @@ onBeforeUnmount(() => scope.cancel())
             />
           </template>
         </Field>
+        <div
+          v-if="suggestKey"
+          class="suggestions"
+          role="group"
+          :aria-labelledby="suggestId"
+        >
+          <p :id="suggestId" class="suggestions-label">
+            Sugestões para a última linha de etiquetas{{
+              suggestPrefix ? ` (começando com “${suggestPrefix}”)` : ''
+            }}
+          </p>
+          <p role="status" class="suggestions-status">{{ suggestMessage }}</p>
+          <ul v-if="visibleSuggestions.length" class="suggestion-list">
+            <li v-for="tag in visibleSuggestions" :key="tag">
+              <Button
+                :disabled="saving || state.phase === 'loading'"
+                :aria-label="`Usar a etiqueta ${tag} na última linha`"
+                @click="chooseSuggestion(tag)"
+              >
+                {{ tag }}
+              </Button>
+            </li>
+          </ul>
+        </div>
         <Field
           label="Observações do item"
           :hint="`Valem para o item, não para uma versão. ${state.draft.notes.length} de ${METADATA_LIMITS.notes} caracteres.`"
@@ -264,6 +389,25 @@ onBeforeUnmount(() => scope.cancel())
 }
 .notes {
   white-space: pre-wrap;
+}
+.suggestions {
+  display: grid;
+  gap: var(--ops-space-1);
+}
+.suggestions-label {
+  margin: 0;
+  font-weight: 600;
+}
+.suggestions-status {
+  margin: 0;
+}
+.suggestion-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ops-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 .error {
   color: var(--ops-fault);

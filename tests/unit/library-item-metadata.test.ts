@@ -6,12 +6,18 @@ import {
   createRequestScope,
   editDraft,
   loadItemMetadata,
+  loadTagSuggestions,
   metadataKey,
   openEditor,
   parseTags,
   prepareSave,
   saveItemMetadata,
+  selectTagSuggestion,
   startReload,
+  TAG_SUGGESTION_LIMIT,
+  tagSuggestionKey,
+  tagSuggestionPrefix,
+  usableSuggestions,
   validateDraft,
   type EditorState,
   type ItemMetadata,
@@ -385,5 +391,184 @@ describe('farm and item switching', () => {
       item: item({ title: 'Novo', metadataRevision: 5 }),
     })
     expect(applied).toBe(other)
+  })
+})
+
+describe('tag suggestions', () => {
+  const signal = () => new AbortController().signal
+
+  it('asks for a fixed bounded page with a literal prefix, read-only and without retries', async () => {
+    const { fetcher, calls } = fakeFetch({ tags: ['50%_off, a'] })
+    const result = await loadTagSuggestions(
+      fetcher,
+      'farm a',
+      '50%_off, a',
+      signal(),
+    )
+    expect(result).toEqual({ kind: 'ok', tags: ['50%_off, a'] })
+    expect(calls).toHaveLength(1)
+    const url = new URL(calls[0]!.url, 'http://x')
+    expect(url.pathname).toBe('/api/farms/farm%20a/library/tags')
+    expect(url.searchParams.get('prefix')).toBe('50%_off, a')
+    expect(url.searchParams.get('limit')).toBe(String(TAG_SUGGESTION_LIMIT))
+    expect(TAG_SUGGESTION_LIMIT).toBe(20)
+    expect(calls[0]!.url).toContain('prefix=50%25_off%2C+a')
+    expect(calls[0]!.init).toMatchObject({ retry: 0 })
+    expect(calls[0]!.init.method).toBeUndefined()
+    expect(calls[0]!.init.body).toBeUndefined()
+    expect(calls[0]!.init.timeout).toBeGreaterThan(0)
+  })
+
+  it('validates the response shape and bounds before use', async () => {
+    const bad = [
+      null,
+      { tags: 'PLA' },
+      { tags: [1] },
+      { tags: [''] },
+      { tags: ['y'.repeat(65)] },
+      { tags: ['a\u0007b'] },
+      { tags: Array.from({ length: 21 }, (_, i) => `t${i}`) },
+    ]
+    for (const body of bad) {
+      const { fetcher } = fakeFetch(body)
+      expect(await loadTagSuggestions(fetcher, FARM, 'p', signal())).toEqual({
+        kind: 'error',
+      })
+    }
+    // Exactly the limit is accepted; exact duplicates collapse, case stays.
+    const max = Array.from({ length: 17 }, (_, i) => `t${i}`)
+    const { fetcher } = fakeFetch({ tags: [...max, 'PLA', 'pla', 'PLA'] })
+    expect(await loadTagSuggestions(fetcher, FARM, '', signal())).toEqual({
+      kind: 'ok',
+      tags: [...max, 'PLA', 'pla'],
+    })
+  })
+
+  it('treats a read failure as optional and cancellation as aborted', async () => {
+    const failed = fakeFetch(httpError(503))
+    expect(
+      await loadTagSuggestions(failed.fetcher, FARM, 'p', signal()),
+    ).toEqual({ kind: 'error' })
+    const scope = createRequestScope()
+    let release!: (value: unknown) => void
+    const slow = new Promise((resolve) => (release = resolve))
+    const { fetcher } = fakeFetch(() => slow)
+    const ticket = scope.begin(tagSuggestionKey(FARM, ITEM, 'p'))
+    const pending = loadTagSuggestions(fetcher, FARM, 'p', ticket.signal)
+    scope.cancel()
+    expect(ticket.signal.aborted).toBe(true)
+    release({ tags: ['PLA'] })
+    expect(await pending).toEqual({ kind: 'aborted' })
+    // An optional failure leaves the editor fully usable.
+    const state = editDraft(ready(), 'tagsText', 'PLA\nmanual')
+    expect(state.draft.tagsText).toBe('PLA\nmanual')
+    expect(prepareSave(state).body).toMatchObject({
+      tags: ['PLA', 'manual'],
+    })
+  })
+
+  it('uses the trimmed last line as prefix and skips impossible prefixes', () => {
+    expect(tagSuggestionPrefix('PLA\n  dec ')).toBe('dec')
+    expect(tagSuggestionPrefix('PLA\n')).toBe('')
+    expect(tagSuggestionPrefix('a\r\nb, c')).toBe('b, c')
+    expect(tagSuggestionPrefix('y'.repeat(65))).toBeNull()
+    expect(tagSuggestionPrefix('a\tb')).toBeNull()
+  })
+
+  it('replaces only the last line, keeping commas, case, title and notes, without writing', () => {
+    const start = editDraft(
+      editDraft(ready(), 'title', ' Meu título '),
+      'tagsText',
+      'Pla\ndecoração, sala\n de',
+    )
+    const key = tagSuggestionKey(FARM, ITEM, 'de')
+    const chosen = selectTagSuggestion(start, key, 'Decoração, Sala')
+    expect(chosen.draft).toEqual({
+      ...start.draft,
+      tagsText: 'Pla\ndecoração, sala\nDecoração, Sala',
+    })
+    expect(chosen.phase).toBe('ready')
+    expect(chosen.item).toBe(start.item)
+    // Adding to an empty last line.
+    const empty = editDraft(ready(), 'tagsText', 'PLA\n')
+    expect(
+      selectTagSuggestion(empty, tagSuggestionKey(FARM, ITEM, ''), 'PETG').draft
+        .tagsText,
+    ).toBe('PLA\nPETG')
+    // Selection never talks to the server; only an explicit save would.
+    expect(prepareSave(chosen).body).toEqual({
+      expectedMetadataRevision: 4,
+      title: 'Meu título',
+      tags: ['Pla', 'decoração, sala', 'Decoração, Sala'],
+    })
+  })
+
+  it('never adds an exact duplicate, but keeps case variants', () => {
+    const state = editDraft(ready(), 'tagsText', 'PLA\ndecoração, sala\n')
+    expect(
+      usableSuggestions(
+        ['PLA', 'pla', 'decoração, sala', 'PETG'],
+        state.draft.tagsText,
+      ),
+    ).toEqual(['pla', 'PETG'])
+    const key = tagSuggestionKey(FARM, ITEM, '')
+    expect(selectTagSuggestion(state, key, 'PLA')).toBe(state)
+    expect(selectTagSuggestion(state, key, 'pla').draft.tagsText).toBe(
+      'PLA\ndecoração, sala\npla',
+    )
+  })
+
+  it('refuses a stale selection after the farm, item or prefix changed', () => {
+    const state = editDraft(ready(), 'tagsText', 'PLA\nde')
+    const tag = 'decoração'
+    expect(
+      selectTagSuggestion(state, tagSuggestionKey('farm-b', ITEM, 'de'), tag),
+    ).toBe(state)
+    expect(
+      selectTagSuggestion(state, tagSuggestionKey(FARM, 'other', 'de'), tag),
+    ).toBe(state)
+    expect(
+      selectTagSuggestion(state, tagSuggestionKey(FARM, ITEM, 'd'), tag),
+    ).toBe(state)
+    const typedMore = editDraft(state, 'tagsText', 'PLA\ndecor')
+    expect(
+      selectTagSuggestion(typedMore, tagSuggestionKey(FARM, ITEM, 'de'), tag),
+    ).toBe(typedMore)
+    // Saving or stopped editors are not changed either.
+    const saving = prepareSave(state).state
+    expect(saving.phase).toBe('saving')
+    expect(
+      selectTagSuggestion(saving, tagSuggestionKey(FARM, ITEM, 'de'), tag),
+    ).toBe(saving)
+    const stopped = { ...state, phase: 'stopped' as const }
+    expect(
+      selectTagSuggestion(stopped, tagSuggestionKey(FARM, ITEM, 'de'), tag),
+    ).toBe(stopped)
+  })
+
+  it('supersedes an older prefix request so its late answer is not used', async () => {
+    const scope = createRequestScope()
+    let release!: (value: unknown) => void
+    const slow = new Promise((resolve) => (release = resolve))
+    const { fetcher, calls } = fakeFetch(() => slow, { tags: ['decoração'] })
+    const first = scope.begin(tagSuggestionKey(FARM, ITEM, 'd'))
+    const pending = loadTagSuggestions(fetcher, FARM, 'd', first.signal)
+    const second = scope.begin(tagSuggestionKey(FARM, ITEM, 'de'))
+    expect(first.isCurrent()).toBe(false)
+    release({ tags: ['dourado'] })
+    expect(await pending).toEqual({ kind: 'aborted' })
+    expect(
+      await loadTagSuggestions(fetcher, FARM, 'de', second.signal),
+    ).toEqual({
+      kind: 'ok',
+      tags: ['decoração'],
+    })
+    expect(second.isCurrent()).toBe(true)
+    expect(
+      calls.map((call) =>
+        new URL(call.url, 'http://x').searchParams.get('prefix'),
+      ),
+    ).toEqual(['d', 'de'])
+    expect(calls.every((call) => call.init.method === undefined)).toBe(true)
   })
 })

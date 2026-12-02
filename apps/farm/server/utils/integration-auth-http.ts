@@ -372,7 +372,7 @@ const policies: RoutePolicy[] = [
   },
   {
     method: 'DELETE',
-    path: /^\/library\/versions\/[^/]+$/,
+    path: /^\/library\/items\/[^/]+\/versions\/[^/]+$/,
     scopes: ['library:write'],
   },
   {

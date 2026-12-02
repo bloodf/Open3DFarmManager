@@ -2192,7 +2192,7 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
-  /library/versions/{versionId}:
+  /library/items/{itemId}/versions/{versionId}:
     delete:
       operationId: deleteLibraryVersion
       tags: [Library]
@@ -2200,9 +2200,11 @@ paths:
       description: |
         Additive in v1. Marks one library version deleted. Needs
         `library:write` on a farm-wide grant for the version's farm; a
-        printer-only grant, a version of another farm, an unknown version and
-        an already deleted version answer 404. The request takes no query and
-        no body.
+        printer-only grant, a version of another farm, a version of a different
+        item, an unknown version and an already deleted version answer 404.
+        Both path IDs must be UUIDs or the response is 400. The transaction
+        binds the version to the expected item and the authorized farm. The
+        request takes no query and no body.
 
         Only the deletion mark changes, together with an app audit entry in the
         same transaction. No file, Connector copy, print or printer command is
@@ -2220,6 +2222,11 @@ paths:
       security:
         - clientCredentials: ['library:write']
       parameters:
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Uuid'
         - name: versionId
           in: path
           required: true

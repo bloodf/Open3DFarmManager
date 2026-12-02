@@ -393,7 +393,13 @@ describe.skipIf(!postgresReady)(
       const store = new PostgresIntegrationLibraryDeletion(
         asRole(admin, 'farm_integration_jobs'),
       )
-      const input = { farmId: f.farm, versionId: v.id, appId: f.app, now: 9 }
+      const input = {
+        farmId: f.farm,
+        itemId: v.item,
+        versionId: v.id,
+        appId: f.app,
+        now: 9,
+      }
       expect(await store.softDelete(input)).toBe('in-use')
       const audits = () =>
         admin`SELECT outcome, resource_id, details FROM farm.integration_audit

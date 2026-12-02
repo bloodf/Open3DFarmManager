@@ -28,6 +28,7 @@ export class PostgresIntegrationLibraryDeletion implements LibraryVersionDeletio
 
   async softDelete(input: {
     farmId: string
+    itemId: string
     versionId: string
     appId: string
     now: number
@@ -38,6 +39,7 @@ export class PostgresIntegrationLibraryDeletion implements LibraryVersionDeletio
         await tx`SET LOCAL lock_timeout = '1000ms'`
         return softDeleteLibraryVersion(tx as unknown as Sql, {
           farmId: input.farmId,
+          expectedItemId: input.itemId,
           versionId: input.versionId,
           now: input.now,
           audit: (scoped, version) =>

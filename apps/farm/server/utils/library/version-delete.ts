@@ -12,6 +12,8 @@ export interface DeletedLibraryVersion {
  * (session) and the integration API (app). Marks a live version of the farm
  * deleted and writes the caller's audit entry on the same transaction. File
  * bytes are never touched: retention purges them after the retention window.
+ * Integration callers also bind the write to the expected item; session
+ * callers omit that constraint.
  *
  * Migration 0134 refuses the mark while an unresolved job uses the version.
  * That refusal aborts the transaction, so it is never caught here: callers
@@ -23,13 +25,14 @@ export async function softDeleteLibraryVersion(
   input: {
     farmId: string
     versionId: string
+    expectedItemId?: string
     now: number
     audit: (tx: Sql, version: DeletedLibraryVersion) => Promise<unknown>
   },
 ): Promise<DeletedLibraryVersion | null> {
   const rows = await tx<
     DeletedLibraryVersion[]
-  >`UPDATE farm.library_versions SET deleted_at=${input.now} WHERE id=${input.versionId}::uuid AND farm_id=${input.farmId}::uuid AND deleted_at IS NULL RETURNING id, item_id AS "itemId", deleted_at::float8 AS "deletedAt"`
+  >`UPDATE farm.library_versions SET deleted_at=${input.now} WHERE id=${input.versionId}::uuid AND farm_id=${input.farmId}::uuid AND (${input.expectedItemId ?? null}::uuid IS NULL OR item_id=${input.expectedItemId ?? null}::uuid) AND deleted_at IS NULL RETURNING id, item_id AS "itemId", deleted_at::float8 AS "deletedAt"`
   const version = rows[0]
   if (!version) return null
   await input.audit(tx, version)

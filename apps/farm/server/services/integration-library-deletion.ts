@@ -24,6 +24,7 @@ export interface LibraryVersionDeletionStore {
    */
   softDelete(input: {
     farmId: string
+    itemId: string
     versionId: string
     appId: string
     now: number
@@ -46,7 +47,7 @@ function farmWideWrite(principal: IntegrationPrincipal, farmId: string) {
 }
 
 /**
- * DELETE /library/versions/{versionId}: a soft delete of one version under a
+ * DELETE /library/items/{itemId}/versions/{versionId}: a soft delete of one version under a
  * farm-wide `library:write` grant. No file, copy, print or Connector command:
  * retention purges the bytes after the farm's retention window. A version an
  * unresolved print job uses is refused by the database guard (migration 0134).
@@ -67,16 +68,19 @@ export class IntegrationLibraryDeletionService {
 
   async delete(
     principal: IntegrationPrincipal,
+    itemId: string,
     versionId: string,
   ): Promise<LibraryDeletionResult> {
     if (!principal.scopes.includes('library:write'))
       return fail('insufficient-scope')
-    if (!uuidPattern.test(versionId)) return fail('invalid-request')
+    if (!uuidPattern.test(itemId) || !uuidPattern.test(versionId))
+      return fail('invalid-request')
     try {
       const farmId = await this.store.farmOf(versionId)
       if (!farmId || !farmWideWrite(principal, farmId)) return fail('not-found')
       const outcome = await this.store.softDelete({
         farmId,
+        itemId,
         versionId,
         appId: principal.appId,
         now: this.now(),

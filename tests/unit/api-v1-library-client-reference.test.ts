@@ -25,6 +25,7 @@ import {
   isClientReference,
   type IntegrationLibraryUploads,
 } from '../../apps/farm/server/services/integration-library.ts'
+import type { IntegrationGrant } from '../../apps/farm/server/services/integration-apps.ts'
 import type { IntegrationPrincipal } from '../../apps/farm/server/utils/integration-auth.ts'
 import {
   listIntegrationLibrary,
@@ -52,9 +53,15 @@ const writes = () => retained?.mock.calls.length ?? 0
 function principalFor(
   appId: string,
   farms: string[],
-  options: { printer?: string | null; scopes?: string[] } = {},
+  options: {
+    printer?: string | null
+    scopes?: IntegrationGrant['scopes']
+  } = {},
 ): IntegrationPrincipal {
-  const scopes = options.scopes ?? ['library:read', 'library:write']
+  const scopes: IntegrationGrant['scopes'] = options.scopes ?? [
+    'library:read',
+    'library:write',
+  ]
   return {
     appId,
     scopes,

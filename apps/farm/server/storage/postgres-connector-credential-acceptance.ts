@@ -360,33 +360,47 @@ export class PostgresConnectorCredentialAcceptance {
             ) {
               // The root path refuses a superseded or lapsed telemetry proof
               // before it takes a database crypto-admission slot (below). A
-              // successor candidate must do the same: it is not yet
-              // authenticated here, so this only refuses and never writes.
-              // Generations only grow and a lapsed pending challenge cannot
-              // complete, so an unlocked read cannot refuse a proof that the
-              // locked path would accept. Its durable expiry is recorded by
-              // the next authenticated request on this slot.
+              // successor candidate does the same here, before admission and
+              // before authentication. Nothing below trusts the request: the
+              // slot is addressed by the stored, locked successor identity
+              // (candidate.jti under root.jti), read under the same row lock
+              // the authenticated path takes, and every refusal is one that
+              // path would reach for any token. Success still requires the
+              // full signed-identity path below.
               if (
                 completion &&
                 operation.kind === 'telemetry' &&
-                proof?.success &&
-                proof.data.challenge.jti === candidate.jti
+                proof?.success
               ) {
+                // Only a challenge for this successor can match its slot.
+                if (proof.data.challenge.jti !== candidate.jti) return deny
                 const current = (
                   await tx<
-                    Pick<Slot, 'generation' | 'status' | 'expires_at'>[]
-                  >`SELECT generation::float8,status,expires_at::float8 FROM farm.connector_successor_proofs WHERE jti=${candidate.jti}::uuid AND root_jti=${root.jti}::uuid`
+                    Pick<
+                      Slot,
+                      'generation' | 'status' | 'expires_at' | 'observed_at'
+                    >[]
+                  >`SELECT generation::float8,status,expires_at::float8,observed_at::float8 FROM farm.connector_successor_proofs WHERE jti=${candidate.jti}::uuid AND root_jti=${root.jti}::uuid FOR UPDATE`
                 )[0]
                 if (current) {
                   const { generation } = proof.data.challenge
                   if (generation < current.generation) return deny
+                  const lapseAt = readNow()
+                  // A lapsed pending challenge can never complete. Record
+                  // the lapse durably, as the locked path's expireProof does,
+                  // so a later clock rollback cannot revive it. The write is
+                  // conditional on the locked stored generation, status and
+                  // expiry; a regressed clock observes nothing here.
                   if (
                     generation === current.generation &&
                     current.status === 'pending' &&
                     current.expires_at !== null &&
-                    readNow() >= current.expires_at
-                  )
+                    lapseAt >= current.expires_at &&
+                    lapseAt >= current.observed_at
+                  ) {
+                    await tx`UPDATE farm.connector_successor_proofs SET observed_at=${lapseAt},status='expired',consumed_at=${lapseAt} WHERE jti=${candidate.jti}::uuid AND root_jti=${root.jti}::uuid AND generation=${current.generation} AND status='pending' AND expires_at<=${lapseAt} AND observed_at<=${lapseAt}`
                     return deny
+                  }
                 }
               }
               const admission =

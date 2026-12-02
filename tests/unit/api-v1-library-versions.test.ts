@@ -411,6 +411,31 @@ describe('library item versions through the v1 HTTP route (in-memory provider)',
     expect((await list(token, ids.itemB, `?cursor=${valid}`)).status).toBe(200)
   })
 
+  // Source-level bound only: version_number is a PostgreSQL integer and the
+  // version SQL casts the cursor ::int. No real PostgreSQL is exercised here.
+  it('refuses cursor version numbers beyond the stored integer range with 400 before reading versions', async () => {
+    const world = freshWorld()
+    const { token } = await asToken(world, ['library:read'])
+    const versions = vi.spyOn(world.libraryStore, 'versions')
+    for (const versionNumber of [2_147_483_648, Number.MAX_SAFE_INTEGER]) {
+      const cursor = cursorOf([ids.itemB, versionNumber, ids.versionB])
+      const response = await list(token, ids.itemB, `?cursor=${cursor}`)
+      expect(response.status, String(versionNumber)).toBe(400)
+      expect(response.json).toMatchObject({ code: 'invalid-request' })
+    }
+    expect(versions).not.toHaveBeenCalled()
+
+    const largest = cursorOf([ids.itemB, 2_147_483_647, ids.versionB])
+    const accepted = await list(token, ids.itemB, `?cursor=${largest}`)
+    expect(accepted.status).toBe(200)
+    expect(versions).toHaveBeenCalledTimes(1)
+    expect(versions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        after: { versionNumber: 2_147_483_647, id: ids.versionB },
+      }),
+    )
+  })
+
   it('leaves item reads, metadata and the item list unchanged', async () => {
     const world = freshWorld()
     addVersion(world, { n: 2, versionNumber: 2 })
@@ -526,6 +551,8 @@ describe('library item versions service', () => {
       [null, Number.NaN],
       ['!!', 10],
       [cursorOf([ids.itemA, 1, ids.versionA]), 10],
+      [cursorOf([ids.itemB, 2_147_483_648, ids.versionB]), 10],
+      [cursorOf([ids.itemB, Number.MAX_SAFE_INTEGER, ids.versionB]), 10],
     ] as const)
       await expect(
         service.versions(principal(['library:read']), ids.itemB, cursor, limit),
@@ -578,6 +605,13 @@ describe('library item versions service', () => {
     expect(decodeLibraryVersionCursor(cursor, ids.itemB)).toEqual(after)
     expect(decodeLibraryVersionCursor(cursor, ids.itemA)).toBeNull()
     expect(decodeLibraryVersionCursor(null, ids.itemB)).toBeUndefined()
+    const largest = { versionNumber: 2_147_483_647, id: ids.versionB }
+    expect(
+      decodeLibraryVersionCursor(
+        encodeLibraryVersionCursor(ids.itemB, largest),
+        ids.itemB,
+      ),
+    ).toEqual(largest)
   })
 })
 

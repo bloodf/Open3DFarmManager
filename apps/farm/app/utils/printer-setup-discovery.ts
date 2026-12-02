@@ -30,6 +30,9 @@ export function createPrinterDiscovery(
     moonrakerPassword,
     crealityHost,
     anycubicHost,
+    anycubicPort,
+    anycubicModelId,
+    anycubicDeviceId,
     kobraIp,
     kobraSetupMode,
     anycubicUsername,
@@ -106,6 +109,13 @@ export function createPrinterDiscovery(
         break
       case 'anycubic-lan':
         anycubicHost.value = prefill.host
+        // Discovery only reports what the printer answered. A missing field
+        // keeps the default the setup form already holds.
+        if (prefill.port !== undefined) anycubicPort.value = prefill.port
+        if (prefill.modelId !== undefined)
+          anycubicModelId.value = prefill.modelId
+        if (prefill.deviceId !== undefined)
+          anycubicDeviceId.value = prefill.deviceId
         anycubicUsername.value = ''
         anycubicPassword.value = ''
         break

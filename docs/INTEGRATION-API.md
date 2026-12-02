@@ -438,6 +438,23 @@ the server's library directory and Connector mode needs the Connector online;
 an upload that cannot keep the bytes answers 503 `service-unavailable`. An
 upload that finds the farm's library busy answers the same 503 with
 `library-busy`; send it again.
+An upload may carry an optional `clientReference`: any JSON string of at most
+2048 UTF-8 bytes, the empty string included, without NUL or unpaired
+surrogates. Anything else, including `null`, a non-string or a body that is not
+valid UTF-8, answers 400 `invalid-request` before any bytes are stored. The
+reference is opaque: it is kept and returned exactly as sent, never trimmed,
+normalized, parsed or fetched, and it grants no access, job or print authority.
+It belongs to the calling app, the farm and the resolved version, and is
+returned as `clientReference` on that app's version objects only (`version` of
+the upload, `latest` of `GET /library` and `GET /library/{itemId}`, and the
+entries of `GET /library/{itemId}/versions`); it is omitted when the app has
+none, and other apps never see it. The app's first reference for a version
+wins: a repeated upload of the same content returns the original reference
+unchanged, an upload without one keeps it, and a version uploaded without one
+can receive one later. Attaching a reference creates no version and no event,
+and content deduplication ignores it. A server whose library storage cannot
+keep references answers 503 `service-unavailable` for an upload that names one,
+before storing any bytes.
 Uploading the same bytes again restores a missing file, including one that
 retention removed. Uploads count against the library quota; one that does not
 fit answers 413 `payload-too-large` with `quota-exceeded`. In Connector mode a
@@ -806,8 +823,10 @@ The existing `library.version.created` event (`LibraryVersionCreatedEvent`) is
 captured durably by migration `0133`. When `POST /library` inserts a new
 library version, the same database transaction queues one event per eligible
 subscription in the webhook outbox, all sharing one event `id`. `data` carries
-only `farmId`, `itemId`, `versionId`, `storageMode` and `sha256`; it has no
-file bytes, URLs, thumbnails, notes or other metadata. A subscription is
+only `farmId`, `itemId`, `versionId`, `storageMode` and `sha256`, plus
+`clientReference` when the subscription's own app attached one to that version
+in that upload (migration `0135`); another app's reference is never sent. It
+has no file bytes, URLs, thumbnails, notes or other metadata. A subscription is
 eligible only when its app holds a farm-wide `events:subscribe` grant for the
 version's farm; printer-only, foreign-farm, disabled and revoked grants, and a
 sandbox app on a production farm, receive nothing. Delivery rechecks the grant.
@@ -816,8 +835,9 @@ A repeated upload that returns an existing version (`deduplicated: true`)
 creates no version and sends no event. A rolled-back upload queues nothing.
 Versions created in the web app, by the sandbox seed or before `0133` produce
 no event, and existing versions are not replayed. The capture's PostgreSQL
-tests in `tests/unit/rv-940f.test.ts` have not run yet; treat this event as
-pending acceptance until they pass.
+tests in `tests/unit/rv-940f.test.ts` and
+`tests/unit/library-client-reference-postgres.test.ts` have not run yet; treat
+this event and its `clientReference` as pending acceptance until they pass.
 
 ## Sandbox and reference client
 

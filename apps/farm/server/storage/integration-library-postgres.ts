@@ -199,6 +199,39 @@ function fileOf(version: NewLibraryVersion): LibraryFile {
   }
 }
 
+type UploadClient = { appId: string; reference?: string } | undefined
+
+/**
+ * Inside the upload's locked transaction: attaches the app's first reference
+ * to the resolved version (an existing reference is kept) and returns the
+ * app's reference after that. Private rows, separate from version metadata
+ * and content identity. For a new version this runs before the version row
+ * is inserted, so its creation event sees the reference; the version key is
+ * checked at commit. A new version has no earlier reference to read.
+ */
+async function associateReference(
+  tx: Sql,
+  client: UploadClient,
+  farmId: string,
+  versionId: string,
+  fresh: boolean,
+): Promise<{ clientReference?: string }> {
+  if (!client) return {}
+  const { appId, reference } = client
+  if (reference !== undefined)
+    await tx`
+      INSERT INTO farm.library_version_client_references (farm_id, app_id, version_id, client_reference)
+      VALUES (${farmId}::uuid, ${appId}::uuid, ${versionId}::uuid, ${reference})
+      ON CONFLICT (farm_id, app_id, version_id) DO NOTHING`
+  if (fresh)
+    return reference === undefined ? {} : { clientReference: reference }
+  const rows = await tx<{ clientReference: string }[]>`
+    SELECT client_reference AS "clientReference" FROM farm.library_version_client_references
+    WHERE farm_id = ${farmId}::uuid AND app_id = ${appId}::uuid AND version_id = ${versionId}::uuid`
+  const kept = rows[0]?.clientReference
+  return kept === undefined ? {} : { clientReference: kept }
+}
+
 /** One app audit row, on the pool or inside a transaction. */
 async function insertAuditRow(sql: Sql, entry: LibraryAudit, now: number) {
   await sql`
@@ -583,7 +616,7 @@ export class PostgresIntegrationLibrary implements IntegrationLibraryStore {
       const row = await findContent(this.sql, identity)
       return row && contentMatch(row, await this.getMode(identity.farmId))
     },
-    findOrCreate: async ({ candidate, rewrite }) => {
+    findOrCreate: async ({ candidate, rewrite, client }) => {
       const identity = libraryContentIdentity(candidate)
       const decided = await this.locked(
         candidate.farmId,
@@ -592,21 +625,57 @@ export class PostgresIntegrationLibrary implements IntegrationLibraryStore {
           const row = await findContent(tx, identity)
           if (row) {
             await this.keep(tx, fileOfRow(row), candidate.createdAt, rewrite)
-            return { row, deduplicated: true }
+            const reference = await associateReference(
+              tx,
+              client,
+              row.farmId,
+              row.id,
+              false,
+            )
+            return { row, deduplicated: true, reference }
           }
           await this.keep(tx, fileOf(candidate), candidate.createdAt, rewrite)
+          // Before the version row: its AFTER INSERT capture reads it.
+          const reference = await associateReference(
+            tx,
+            client,
+            candidate.farmId,
+            candidate.id,
+            true,
+          )
           await this.insertVersion(tx, candidate)
           const created = await findContent(tx, identity)
           if (created?.id !== candidate.id)
             throw new Error('library version was not stored')
-          return { row: created, deduplicated: false }
+          return { row: created, deduplicated: false, reference }
         },
       )
       const { item, version } = contentMatch(
         decided.row,
         await this.getMode(candidate.farmId),
       )
-      return { item, version, deduplicated: decided.deduplicated }
+      return {
+        item,
+        version,
+        deduplicated: decided.deduplicated,
+        ...decided.reference,
+      }
+    },
+    /**
+     * One indexed lookup for a page of versions, scoped to the app and farm;
+     * a row is returned only with its version in that same farm.
+     */
+    clientReferences: async ({ farmId, appId, versionIds }) => {
+      if (versionIds.length === 0) return new Map()
+      const rows = await this.sql<
+        { versionId: string; clientReference: string }[]
+      >`
+        SELECT r.version_id::text AS "versionId", r.client_reference AS "clientReference"
+        FROM farm.library_version_client_references r
+        JOIN farm.library_versions v ON v.id = r.version_id AND v.farm_id = r.farm_id
+        WHERE r.farm_id = ${farmId}::uuid AND r.app_id = ${appId}::uuid
+          AND r.version_id = ANY(${versionIds}::uuid[])`
+      return new Map(rows.map((row) => [row.versionId, row.clientReference]))
     },
   }
 

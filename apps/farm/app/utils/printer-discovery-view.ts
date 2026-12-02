@@ -2,10 +2,9 @@ import type { DiscoveryResult } from '../../../../packages/farm-protocol/src/con
 
 type Printer = Extract<DiscoveryResult, { ok: true }>['printers'][number]
 
-export function discoveryLabel(printer: Printer): string {
-  if (printer.name) return printer.name
-  if (printer.model) return printer.model
-  switch (printer.vendor) {
+// The vendor label is the fallback label of a discovered printer.
+export function discoveryVendorLabel(vendor: Printer['vendor']): string {
+  switch (vendor) {
     case 'bambu':
       return 'Bambu Lab'
     case 'moonraker':
@@ -19,10 +18,16 @@ export function discoveryLabel(printer: Printer): string {
     case 'sdcp':
       return 'Elegoo SDCP'
     default: {
-      const _exhaustive: never = printer.vendor
+      const _exhaustive: never = vendor
       return _exhaustive
     }
   }
+}
+
+export function discoveryLabel(printer: Printer): string {
+  if (printer.name) return printer.name
+  if (printer.model) return printer.model
+  return discoveryVendorLabel(printer.vendor)
 }
 
 export function discoveryPrefill(printer: Printer) {
@@ -47,9 +52,14 @@ export function discoveryPrefill(printer: Printer) {
         label: printer.name ?? '',
       }
     case 'anycubic':
+      // Discovery reports what the printer answered. An absent field stays
+      // absent so the setup form keeps its own default.
       return {
         family: 'anycubic-lan' as const,
         host: printer.host,
+        port: printer.port,
+        modelId: printer.model,
+        deviceId: printer.serial,
         label: printer.name ?? '',
       }
     case 'sdcp':

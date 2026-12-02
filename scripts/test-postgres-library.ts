@@ -1,4 +1,4 @@
-// Synthetic PostgreSQL only. Caller owns the database, migrations (through 0057) and teardown.
+// Synthetic PostgreSQL only. Caller owns the database, migrations (through 0129) and teardown.
 // Library store + blob store: dedupe, per-farm storage mode, crash safety, quota, roles.
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
@@ -65,7 +65,14 @@ try {
       await admin`SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'farm' AND table_name = 'library_versions'`
     )[0]?.n,
     1,
-    'Apply migration 0056 before running this fixture',
+    'Apply migrations through 0129 before running this fixture',
+  )
+  assert.equal(
+    (
+      await admin`SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'farm' AND table_name = 'library_item_metadata_audit'`
+    )[0]?.n,
+    1,
+    'Apply migration 0129 before running this fixture',
   )
   await admin`CREATE ROLE ${admin(role)} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS IN ROLE farm_library`
   roleCreated = true
@@ -74,6 +81,7 @@ try {
   const [farm, otherFarm, agent] = [randomUUID(), randomUUID(), randomUUID()]
   const people = {
     owner: 'acc-owner',
+    admin: 'acc-admin',
     operator: 'acc-op',
     viewer: 'acc-view',
     stranger: 'acc-out',
@@ -143,6 +151,7 @@ try {
     ...auth('operator'),
     version: version(connectorHash, 14, {
       title: 'Benchy',
+      notes: 'original item notes',
       tags: ['test', 'test', ' boat '],
     }),
   })
@@ -179,6 +188,169 @@ try {
     'Connector must be an approved enrollment of the farm',
   )
   check('connector-mode-metadata-only-and-dedupe')
+
+  // --- Real PostgreSQL metadata locking, receipts, and immutable file history.
+  const metadataInitial = await library.getItemMetadata({
+    ...auth('viewer'),
+    itemId: created.item.id,
+  })
+  assert.ok(metadataInitial.ok)
+  assert.equal(metadataInitial.item.notes, 'original item notes')
+  assert.equal(metadataInitial.item.metadataRevision, 0)
+  const immutableRows = async () => ({
+    versions: (
+      await admin`SELECT to_jsonb(v) AS row FROM farm.library_versions v WHERE farm_id = ${farm}::uuid ORDER BY id`
+    ).map((entry) => entry.row),
+    blobs: (
+      await admin`SELECT to_jsonb(b) AS row FROM farm.library_blobs b WHERE farm_id = ${farm}::uuid ORDER BY sha256`
+    ).map((entry) => entry.row),
+  })
+  const auditRows = async () =>
+    (
+      await admin`SELECT actor_account_id, prior_revision::float8 AS prior, new_revision::float8 AS next, applied_fields FROM farm.library_item_metadata_audit WHERE farm_id = ${farm}::uuid AND item_id = ${created.item.id}::uuid ORDER BY id`
+    ).map((entry) => ({ ...entry }))
+  const beforeMetadata = await immutableRows()
+  const ownerMetadata = await library.updateItemMetadata({
+    ...auth('owner'),
+    itemId: created.item.id,
+    metadata: {
+      expectedMetadataRevision: 0,
+      title: '  Edited Benchy  ',
+      tags: [' edited ', 'edited', 'BOAT'],
+      notes: 'edited item notes',
+    },
+  })
+  assert.ok(ownerMetadata.ok)
+  assert.equal(ownerMetadata.item.title, 'Edited Benchy')
+  assert.deepEqual(ownerMetadata.item.tags, ['edited', 'BOAT'])
+  assert.equal(ownerMetadata.item.notes, 'edited item notes')
+  assert.equal(ownerMetadata.item.metadataRevision, 1)
+  assert.equal(ownerMetadata.item.createdAt, metadataInitial.item.createdAt)
+  assert.deepEqual(await immutableRows(), beforeMetadata)
+  assert.deepEqual(await files(), [], 'Metadata edits do not store file bytes')
+  assert.deepEqual(await auditRows(), [
+    {
+      actor_account_id: people.owner,
+      prior: 0,
+      next: 1,
+      applied_fields: ['title', 'tags', 'notes'],
+    },
+  ])
+  for (const who of ['operator', 'viewer'] as const) {
+    assert.deepEqual(
+      await library.updateItemMetadata({
+        ...auth(who),
+        itemId: created.item.id,
+        metadata: { expectedMetadataRevision: 1, notes: 'forbidden' },
+      }),
+      { ok: false, reason: 'denied' },
+    )
+  }
+  assert.deepEqual(
+    await library.updateItemMetadata({
+      ...auth('owner', otherFarm),
+      itemId: created.item.id,
+      metadata: { expectedMetadataRevision: 1, notes: 'wrong farm' },
+    }),
+    { ok: false, reason: 'forbidden' },
+  )
+  assert.deepEqual(
+    await library.updateItemMetadata({
+      ...auth('owner'),
+      itemId: created.item.id,
+      metadata: { expectedMetadataRevision: 0, notes: 'stale' },
+    }),
+    { ok: false, reason: 'stale-revision' },
+  )
+  assert.equal(
+    (await auditRows()).length,
+    1,
+    'Refused writes create no receipt',
+  )
+  const identicalMetadata = await library.updateItemMetadata({
+    ...auth('admin'),
+    itemId: created.item.id,
+    metadata: { expectedMetadataRevision: 1, notes: 'edited item notes' },
+  })
+  assert.ok(identicalMetadata.ok)
+  assert.equal(identicalMetadata.item.metadataRevision, 2)
+  assert.deepEqual((await auditRows())[1], {
+    actor_account_id: people.admin,
+    prior: 1,
+    next: 2,
+    applied_fields: ['notes'],
+  })
+  const competingMetadata = await Promise.all([
+    library.updateItemMetadata({
+      ...auth('owner'),
+      itemId: created.item.id,
+      metadata: { expectedMetadataRevision: 2, notes: 'owner contender' },
+    }),
+    library.updateItemMetadata({
+      ...auth('admin'),
+      itemId: created.item.id,
+      metadata: { expectedMetadataRevision: 2, notes: 'admin contender' },
+    }),
+  ])
+  assert.equal(competingMetadata.filter((result) => result.ok).length, 1)
+  assert.deepEqual(
+    competingMetadata.filter((result) => !result.ok),
+    [{ ok: false, reason: 'stale-revision' }],
+  )
+  assert.equal(
+    (await auditRows()).length,
+    3,
+    'Only the winning update is audited',
+  )
+  const metadataAfterRace = await library.getItemMetadata({
+    ...auth('viewer'),
+    itemId: created.item.id,
+  })
+  assert.ok(metadataAfterRace.ok)
+  assert.equal(metadataAfterRace.item.metadataRevision, 3)
+  assert.ok(
+    ['owner contender', 'admin contender'].includes(
+      metadataAfterRace.item.notes,
+    ),
+  )
+  let metadataClockReads = 0
+  const expiringLibrary = new PostgresLibrary(runtime, () =>
+    metadataClockReads++ === 0 ? 500 : 10_000_001,
+  )
+  const beforeExpiredAudit = await auditRows()
+  assert.deepEqual(
+    await expiringLibrary.updateItemMetadata({
+      ...auth('owner'),
+      itemId: created.item.id,
+      metadata: { expectedMetadataRevision: 3, notes: 'must roll back' },
+    }),
+    { ok: false, reason: 'unauthorized' },
+  )
+  assert.deepEqual(
+    await library.getItemMetadata({
+      ...auth('viewer'),
+      itemId: created.item.id,
+    }),
+    metadataAfterRace,
+  )
+  assert.deepEqual(await auditRows(), beforeExpiredAudit)
+  const tagSearch = await library.searchItems({
+    ...auth('viewer'),
+    search: { tag: 'EDITED' },
+  })
+  assert.ok(tagSearch.ok)
+  assert.deepEqual(
+    tagSearch.items.map((item) => item.id),
+    [created.item.id],
+  )
+  assert.deepEqual(await immutableRows(), beforeMetadata)
+  await assert.rejects(runtime`SELECT * FROM farm.library_item_metadata_audit`)
+  await assert.rejects(
+    runtime`UPDATE farm.library_item_metadata_audit SET actor_account_id = 'forged'`,
+  )
+  await assert.rejects(runtime`DELETE FROM farm.library_item_metadata_audit`)
+  await assert.rejects(runtime`TRUNCATE farm.library_item_metadata_audit`)
+  check('metadata-real-row-lock-revision-race-audit-and-authority-rollback')
 
   // --- Input and authority edges
   assert.deepEqual(
@@ -262,6 +434,26 @@ try {
   assert.ok(stored.ok)
   assert.equal(stored.version.storageLocation, 'server')
   assert.equal(stored.version.agentId, null)
+  const serverMetadataBefore = await library.getItemMetadata({
+    ...auth('viewer'),
+    itemId: created.item.id,
+  })
+  assert.ok(serverMetadataBefore.ok)
+  assert.equal(serverMetadataBefore.item.notes, metadataAfterRace.item.notes)
+  assert.equal(serverMetadataBefore.item.metadataRevision, 3)
+  const beforeServerMetadata = await immutableRows()
+  const filesBeforeServerMetadata = await files()
+  const serverMetadata = await library.updateItemMetadata({
+    ...auth('owner'),
+    itemId: created.item.id,
+    metadata: { expectedMetadataRevision: 3, notes: 'server-mode item notes' },
+  })
+  assert.ok(serverMetadata.ok)
+  assert.equal(serverMetadata.item.metadataRevision, 4)
+  assert.deepEqual(await immutableRows(), beforeServerMetadata)
+  assert.deepEqual(await files(), filesBeforeServerMetadata)
+  assert.equal((await auditRows()).length, 4)
+  check('server-mode-metadata-preserves-version-snapshots-and-bytes')
   // Same bytes twice: one file on disk, one blob row.
   const second = await blobs.put(bytes('server-file'))
   assert.equal(second.created, false)
@@ -534,6 +726,24 @@ try {
     limit: 2,
   })
   assert.ok(pageOne.ok && pageOne.next !== null)
+  const editedPageItem = pageOne.items[0]
+  assert.ok(editedPageItem)
+  const editedPageMetadata = await library.updateItemMetadata({
+    ...auth('owner'),
+    itemId: editedPageItem.id,
+    metadata: { expectedMetadataRevision: 0, tags: ['page-edit'] },
+  })
+  assert.ok(editedPageMetadata.ok)
+  assert.equal(editedPageMetadata.item.createdAt, editedPageItem.createdAt)
+  const editedPageSearch = await library.searchItems({
+    ...auth('viewer'),
+    search: { tag: 'PAGE-EDIT' },
+  })
+  assert.ok(editedPageSearch.ok)
+  assert.deepEqual(
+    editedPageSearch.items.map((item) => item.id),
+    [editedPageItem.id],
+  )
   assert.ok(
     (
       await library.addVersion({

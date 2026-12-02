@@ -33,6 +33,7 @@ export type LibraryFailure = {
     | 'mode-mismatch'
     | 'quota-exceeded'
     | 'storage-unavailable'
+    | 'stale-revision'
   /** Accessible pt-BR text for the user, when the refusal needs one (quota). */
   message?: string
 }
@@ -104,6 +105,17 @@ export interface LibraryItem {
   archived: boolean
   createdAt: number
 }
+/** Mutable item metadata, separate from immutable version snapshots. */
+export interface LibraryItemMetadata extends LibraryItem {
+  notes: string
+  metadataRevision: number
+}
+export interface UpdateItemMetadataInput {
+  expectedMetadataRevision: number
+  title?: string
+  tags?: string[]
+  notes?: string
+}
 export interface AddVersionInput {
   /** Existing item to add a version to; otherwise a new item is created from `title`. */
   itemId?: string
@@ -136,6 +148,9 @@ const sha256Pattern = /^[0-9a-f]{64}$/
 const writers = ['owner', 'admin', 'operator']
 const managers = ['owner', 'admin']
 const MAX_PAGE = 100
+
+/** Session lapsed or the clock regressed while the action ran; rejects the transaction. */
+class AuthorityLost extends Error {}
 
 const ITEM_COLUMNS = (tx: Sql) =>
   tx`id, title, tags, archived, created_at::float8 AS "createdAt"`
@@ -220,12 +235,14 @@ export class PostgresLibrary {
           now,
           input.policy,
         )
-        if (now < firstAt || !current.ok)
-          return { ok: false as const, reason: 'unauthorized' as const }
+        // Throwing (not returning) makes the driver roll back the action's writes.
+        if (now < firstAt || !current.ok) throw new AuthorityLost()
         await tx`UPDATE farm.account_sessions SET last_seen_at=${current.touchAt} WHERE id=${input.sessionRecordId}`
         return result
       })
-    } catch {
+    } catch (error) {
+      if (error instanceof AuthorityLost)
+        return { ok: false, reason: 'unauthorized' }
       return { ok: false, reason: 'storage-unavailable' }
     } finally {
       this.inflight--
@@ -267,6 +284,86 @@ export class PostgresLibrary {
       locations: await this.locationsOf(tx, input.farmId),
       canManage: managers.includes(member.role),
     }))
+  }
+
+  getItemMetadata(input: Authority & { itemId: string }) {
+    if (!uuid.test(input.itemId))
+      return Promise.resolve({ ok: false, reason: 'invalid-input' } as const)
+    return this.scoped<{ ok: true; item: LibraryItemMetadata }>(
+      input,
+      async (tx) => {
+        const rows = await tx<
+          LibraryItemMetadata[]
+        >`SELECT ${ITEM_COLUMNS(tx)}, notes, metadata_revision::float8 AS "metadataRevision"
+          FROM farm.library_items WHERE farm_id=${input.farmId}::uuid AND id=${input.itemId}::uuid`
+        const item = rows[0]
+        return item
+          ? { ok: true as const, item }
+          : { ok: false as const, reason: 'not-found' as const }
+      },
+    )
+  }
+
+  updateItemMetadata(
+    input: Authority & { itemId: string; metadata: UpdateItemMetadataInput },
+  ) {
+    const patch = input.metadata
+    const title = patch.title?.trim()
+    const tags =
+      patch.tags === undefined
+        ? undefined
+        : [...new Set(patch.tags.map((tag) => tag.trim()).filter(Boolean))]
+    const fields = (['title', 'tags', 'notes'] as const).filter(
+      (field) => patch[field] !== undefined,
+    )
+    if (
+      !uuid.test(input.itemId) ||
+      !Number.isSafeInteger(patch.expectedMetadataRevision) ||
+      patch.expectedMetadataRevision < 0 ||
+      fields.length === 0 ||
+      (title !== undefined &&
+        (!title || title.length > 200 || /[\p{Cc}\p{Cs}]/u.test(title))) ||
+      (tags !== undefined &&
+        (tags.length > 32 ||
+          tags.some(
+            (tag) => tag.length > 64 || /[\p{Cc}\p{Cs}]/u.test(tag),
+          ))) ||
+      (patch.notes !== undefined && patch.notes.length > 2000)
+    )
+      return Promise.resolve({ ok: false, reason: 'invalid-input' } as const)
+    return this.scoped<{ ok: true; item: LibraryItemMetadata }>(
+      input,
+      async (tx, member, accountId, now) => {
+        if (!managers.includes(member.role))
+          return { ok: false as const, reason: 'denied' as const }
+        const rows = await tx<
+          LibraryItemMetadata[]
+        >`SELECT ${ITEM_COLUMNS(tx)}, notes, metadata_revision::float8 AS "metadataRevision"
+          FROM farm.library_items WHERE farm_id=${input.farmId}::uuid AND id=${input.itemId}::uuid FOR UPDATE`
+        const current = rows[0]
+        if (!current)
+          return { ok: false as const, reason: 'not-found' as const }
+        if (current.metadataRevision !== patch.expectedMetadataRevision)
+          return { ok: false as const, reason: 'stale-revision' as const }
+        if (
+          !Number.isSafeInteger(current.metadataRevision) ||
+          current.metadataRevision >= Number.MAX_SAFE_INTEGER
+        )
+          return { ok: false as const, reason: 'storage-unavailable' as const }
+        const updated = await tx<
+          LibraryItemMetadata[]
+        >`UPDATE farm.library_items
+          SET title=${title ?? current.title}, tags=${tags ?? current.tags}, notes=${patch.notes ?? current.notes}, metadata_revision=metadata_revision+1
+          WHERE farm_id=${input.farmId}::uuid AND id=${input.itemId}::uuid AND metadata_revision=${patch.expectedMetadataRevision}
+          RETURNING ${ITEM_COLUMNS(tx)}, notes, metadata_revision::float8 AS "metadataRevision"`
+        const item = updated[0]
+        if (!item)
+          return { ok: false as const, reason: 'stale-revision' as const }
+        await tx`INSERT INTO farm.library_item_metadata_audit (farm_id, item_id, actor_account_id, prior_revision, new_revision, applied_fields, occurred_at)
+          VALUES (${input.farmId}::uuid, ${input.itemId}::uuid, ${accountId}, ${current.metadataRevision}, ${item.metadataRevision}, ${fields}, ${now})`
+        return { ok: true as const, item }
+      },
+    )
   }
 
   /** Owner/admin only. Affects future uploads; existing versions keep their recorded location. */
@@ -504,8 +601,8 @@ export class PostgresLibrary {
         item ??= (
           await tx<
             LibraryItem[]
-          >`INSERT INTO farm.library_items (id, farm_id, title, tags, created_by, created_at)
-          VALUES (${randomUUID()}::uuid, ${farm}::uuid, ${title!}, ${tags}, ${accountId}, ${now})
+          >`INSERT INTO farm.library_items (id, farm_id, title, tags, notes, created_by, created_at)
+          VALUES (${randomUUID()}::uuid, ${farm}::uuid, ${title!}, ${tags}, ${v.notes ?? ''}, ${accountId}, ${now})
           RETURNING id, title, tags, archived, created_at::float8 AS "createdAt"`
         )[0]
         if (!item)

@@ -1,6 +1,6 @@
 # Print library: storage, retention and replay rules
 
-Status: rule set for [E17.1, #373](https://github.com/bloodf/Open3DFarmManager/issues/373). Nothing in this document is implemented on this branch. Values marked **proposed** are conservative starting values chosen for this rule set; the implementing issue may change them only by amending this file.
+Status: rule set for [E17.1, #373](https://github.com/bloodf/Open3DFarmManager/issues/373). The original rule set below includes proposals. The farm manager decisions and session API sections describe implemented behavior. Values marked **proposed** are conservative starting values chosen for this rule set; the implementing issue may change them only by amending this file.
 
 Scope boundary: [E7, #204](https://github.com/bloodf/Open3DFarmManager/issues/204) excludes server-side print file storage. A library and replay need stored files, so this document is the only place that permits them, and only under the two modes below. The integration API keeps its existing rule: the Connector fetches a job file from an HTTPS `fileUrl`, and the server does not host it (see [INTEGRATION-API.md](INTEGRATION-API.md)).
 
@@ -148,7 +148,7 @@ starting. A blocked version cannot be replayed.
 ### Session API
 
 Routes live under `/api/farms/{farmId}/library`. Viewers read; operators and
-above upload; owners and admins delete and change settings. A farm the caller
+above upload; owners and admins edit item metadata, delete versions, and change settings. A farm the caller
 does not belong to answers 404 on reads and 403 on writes.
 
 - `POST /` uploads a raw `application/octet-stream` body (`.gcode` or `.3mf`,
@@ -165,6 +165,66 @@ does not belong to answers 404 on reads and 403 on writes.
 - `GET`/`PUT /settings` read and change `storageMode`, `quotaBytes` and
   `retentionDays`. Both answers include `locations`: how many files and bytes
   stay on the server and on each Connector. Nothing is migrated.
+
+### Item metadata API
+
+The backend core of [#993](https://github.com/bloodf/Open3DFarmManager/issues/993)
+adds `GET` and `PATCH /api/farms/{farmId}/library/items/{itemId}`. It does not
+complete #993 or provide the #994 UI.
+
+`GET` returns `{ item }` with `id`, `title`, `tags`, `archived`, `createdAt`,
+`notes`, and `metadataRevision`. All farm members can read it. Existing list,
+item, and version responses retain their contracts. Item notes are separate
+from immutable version notes. A new item starts with revision `0` and the
+upload's notes. Adding a version preserves the item's edited metadata and
+stores that version's own notes as its original snapshot.
+
+`PATCH` accepts a strict JSON object with `expectedMetadataRevision` and at
+least one of `title`, `tags`, or `notes`. The revision is a non-negative safe
+integer. Only owners and admins can edit. Operators retain upload and read
+access, and viewers retain read access. Unknown fields, including identity,
+role, storage, version, hash, and extracted metadata fields, are refused.
+
+Titles are trimmed and contain 1 to 200 characters. Tags are trimmed, empty
+tags are removed, and exact duplicates are removed with case preserved.
+The normalized result permits at most 32 tags of at most 64 characters each.
+Notes permit at most 2000 characters and preserve whitespace. Empty notes
+and an empty tag list are valid. Existing text validation also applies.
+The body requires `application/json` and is bounded to 32 KiB.
+
+A successful edit returns the updated metadata DTO and advances its revision,
+including when supplied values are identical to the current values. A stale
+revision returns HTTP 409 without an audit entry or metadata change. The API
+does not retry it. The store locks the item row and conditionally updates the
+expected revision inside the existing session and farm authorization transaction.
+The same transaction inserts an audit row with the trusted account identity,
+prior and new revision, applied field names, and time. Applied field names
+identify accepted input fields, not a claim that their values changed.
+Loss of session authority rejects the transaction callback, including metadata
+and audit writes. SQL failures remain `storage-unavailable`.
+
+Both storage modes use the same item metadata. An edit does not read or write
+file bytes, call a Connector, change a version's digest, size, extracted metadata
+or notes, or change the item's `createdAt`. Updated tags use the existing search
+filter. Pagination retains its `createdAt` and item ID ordering.
+
+Migration `0129_library_item_metadata` adds item notes and revision columns and
+an append-only metadata audit table. Existing item notes are seeded from the
+latest live version without rewriting versions or truncating notes. The
+application library role receives only the required column update and audit
+insert privileges. Integration credentials receive no additional privileges.
+The down migration refuses to discard populated metadata or audit evidence.
+A code rollback can retain the additive schema.
+
+The exact-file `tests/unit/library-routes.test.ts` checks production handlers
+with the existing FakeLibrary and production store callbacks with a SQL mock.
+Fake concurrent requests do not prove PostgreSQL locking or races. The SQL mock
+checks callback rejection and audit statement behavior, not a live database
+rollback. Real PostgreSQL assertions are retained in
+`scripts/test-postgres-library.ts` for the deferred integration gate. No migration,
+PostgreSQL, browser, journey, hardware, or final acceptance run is part of this
+backend slice. Tag suggestions, item deletion, replay audit, and UI callers
+remain separate work, and #993 stays open.
 
 Connector mode goes through the Connector relay. The server cannot dial a
 Connector, so the Connector asks: it long-polls

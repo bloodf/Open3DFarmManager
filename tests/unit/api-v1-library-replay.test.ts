@@ -692,37 +692,37 @@ describe('library version thumbnail', () => {
     const world = freshWorld()
     const token = await scoped(world, [{ scopes: ['library:read'] }])
     const refused: [string, StoredThumb | undefined][] = [
-        ['aaaaaaaa-3333-4333-8333-aaaaaaaaaac1', undefined],
-        [
-          'aaaaaaaa-3333-4333-8333-aaaaaaaaaac2',
-          {
-            mimeType: 'image/svg+xml',
-            data: Buffer.from('<svg/>').toString('base64'),
-          },
-        ],
-        [
-          'aaaaaaaa-3333-4333-8333-aaaaaaaaaac3',
-          { mimeType: 'image/png', data: 'not base64!' },
-        ],
-        [
-          'aaaaaaaa-3333-4333-8333-aaaaaaaaaac4',
-          {
-            mimeType: 'image/png',
-            data:
-              pngBytes.toString('base64').slice(0, 12) +
-              'A'.repeat(MAX_THUMBNAIL_BASE64_CHARS),
-          },
-        ],
-        [
-          'aaaaaaaa-3333-4333-8333-aaaaaaaaaac5',
-          { mimeType: 'image/png', data: jpegBytes.toString('base64') },
-        ],
-        [
-          'aaaaaaaa-3333-4333-8333-aaaaaaaaaac6',
-          { mimeType: 'text/html', data: pngBytes.toString('base64') },
-        ],
-        ['aaaaaaaa-3333-4333-8333-aaaaaaaaaac7', { mimeType: '', data: '' }],
-      ]
+      ['aaaaaaaa-3333-4333-8333-aaaaaaaaaac1', undefined],
+      [
+        'aaaaaaaa-3333-4333-8333-aaaaaaaaaac2',
+        {
+          mimeType: 'image/svg+xml',
+          data: Buffer.from('<svg/>').toString('base64'),
+        },
+      ],
+      [
+        'aaaaaaaa-3333-4333-8333-aaaaaaaaaac3',
+        { mimeType: 'image/png', data: 'not base64!' },
+      ],
+      [
+        'aaaaaaaa-3333-4333-8333-aaaaaaaaaac4',
+        {
+          mimeType: 'image/png',
+          data:
+            pngBytes.toString('base64').slice(0, 12) +
+            'A'.repeat(MAX_THUMBNAIL_BASE64_CHARS),
+        },
+      ],
+      [
+        'aaaaaaaa-3333-4333-8333-aaaaaaaaaac5',
+        { mimeType: 'image/png', data: jpegBytes.toString('base64') },
+      ],
+      [
+        'aaaaaaaa-3333-4333-8333-aaaaaaaaaac6',
+        { mimeType: 'text/html', data: pngBytes.toString('base64') },
+      ],
+      ['aaaaaaaa-3333-4333-8333-aaaaaaaaaac7', { mimeType: '', data: '' }],
+    ]
     for (const [versionId, thumbnail] of refused) {
       seedThumb(world, versionId, ids.farmA, thumbnail)
       const response = await call({

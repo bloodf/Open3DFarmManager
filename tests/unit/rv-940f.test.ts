@@ -358,9 +358,10 @@ describe.skipIf(!postgresReady)('with PostgreSQL', () => {
     })
     const old = await f.upload(library, gcode(`old ${f.farm}`), 'old.gcode')
     if (!old.ok) throw new Error(old.problem)
-    expect(
-      await library.thumbnail(f.principal, old.value.version.id),
-    ).toEqual({ ok: false, problem: 'not-found' })
+    expect(await library.thumbnail(f.principal, old.value.version.id)).toEqual({
+      ok: false,
+      problem: 'not-found',
+    })
     await root`UPDATE farm.library_versions SET deleted_at = ${Date.now()} WHERE id = ${version.id}`
     expect(await store.thumbnail(version.id)).toBeNull()
     expect(await library.thumbnail(f.principal, version.id)).toEqual({

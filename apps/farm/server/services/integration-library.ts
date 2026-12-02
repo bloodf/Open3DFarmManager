@@ -293,8 +293,7 @@ export function decodeLibraryThumbnail(thumbnail: {
   if (
     bytes.length === 0 ||
     bytes.length > MAX_THUMBNAIL_BYTES ||
-    bytes.toString('base64').replace(/=+$/u, '') !==
-      data.replace(/=+$/u, '')
+    bytes.toString('base64').replace(/=+$/u, '') !== data.replace(/=+$/u, '')
   )
     return null
   const signature = mimeType === 'image/png' ? PNG_SIGNATURE : JPEG_SIGNATURE

@@ -2042,7 +2042,8 @@ paths:
 
         Only `limit` (1-100, default 50) and `cursor` are accepted, each at
         most once. A cursor is valid only for the item that returned it: a
-        malformed cursor or one from another item answers 400. Pages are
+        malformed cursor, one from another item, or one whose version number
+        is outside 1-2147483647 (the stored integer range) answers 400. Pages are
         keyset pages, so versions added after the first page never repeat an
         earlier row and deleted versions are skipped. Reads version metadata
         only, in both storage modes: a listed version's file may have been

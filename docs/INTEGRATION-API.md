@@ -566,7 +566,9 @@ accepted and each may appear once. `nextCursor` is `null` on the last page,
 and a page past the last version has an empty `data`. Pages are keyset
 pages: a version uploaded while paging appears only when the list is read
 from the start again and never repeats an earlier row, and a version deleted
-while paging is skipped. A cursor is bound to its item.
+while paging is skipped. A cursor is bound to its item, and its version
+number must be 1-2147483647 (the stored integer range); any other cursor
+answers 400.
 
 | Status | When                                                                                                                                     |
 | ------ | ---------------------------------------------------------------------------------------------------------------------------------------- |

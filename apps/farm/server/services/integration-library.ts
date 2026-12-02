@@ -330,6 +330,13 @@ export function decodeLibraryCursor(
 }
 
 /**
+ * Largest `farm.library_versions.version_number`: the column is a PostgreSQL
+ * `integer` (signed 32-bit), and the version SQL casts cursor values `::int`.
+ * A storage representation bound, not a quota.
+ */
+const MAX_VERSION_NUMBER = 2_147_483_647
+
+/**
  * Version page cursor: base64url of the canonical JSON `[itemId,
  * versionNumber, versionId]`. The item ID binds it to one item's list.
  */
@@ -344,7 +351,8 @@ export function encodeLibraryVersionCursor(
 
 /**
  * Undefined without a cursor; null for anything other than a canonical cursor
- * of `itemId` (bad encoding, other JSON shape, unsafe number, other item).
+ * of `itemId` (bad encoding, other JSON shape, version number outside
+ * 1..2147483647, other item).
  */
 export function decodeLibraryVersionCursor(
   cursor: string | null,
@@ -369,6 +377,7 @@ export function decodeLibraryVersionCursor(
       typeof versionNumber !== 'number' ||
       !Number.isSafeInteger(versionNumber) ||
       versionNumber < 1 ||
+      versionNumber > MAX_VERSION_NUMBER ||
       typeof id !== 'string' ||
       id !== id.toLowerCase() ||
       !uuidPattern.test(id)

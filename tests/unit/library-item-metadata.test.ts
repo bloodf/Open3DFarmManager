@@ -224,6 +224,22 @@ describe('editor state', () => {
     expect(unchanged.state.status).toBe('Nenhuma alteração para salvar.')
   })
 
+  it('clears only the tags error when tags are edited', () => {
+    let state = editDraft(ready(), 'title', ' ')
+    state = editDraft(state, 'tagsText', 'a\tb')
+    state = editDraft(state, 'notes', 'n'.repeat(2001))
+    const rejected = prepareSave(state).state
+    expect(rejected.errors.tags).toBeTruthy()
+    expect(rejected.errors.title).toBeTruthy()
+    expect(rejected.errors.notes).toBeTruthy()
+    const edited = editDraft(rejected, 'tagsText', 'PLA')
+    expect(edited.draft.tagsText).toBe('PLA')
+    expect(edited.errors).toStrictEqual({
+      title: rejected.errors.title,
+      notes: rejected.errors.notes,
+    })
+  })
+
   it('keeps the draft on 409, never retries, and reload discards it explicitly', async () => {
     const { fetcher, calls } = fakeFetch(httpError(409))
     const prepared = prepareSave(editDraft(ready(), 'notes', 'meu rascunho'))

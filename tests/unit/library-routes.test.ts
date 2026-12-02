@@ -2340,7 +2340,7 @@ describe('PostgresLibrary tag suggestions SQL', () => {
     const times = [1_050, 1_060]
     return new PostgresLibrary(sql, () => times.shift() ?? Number.NaN)
   }
-  const suggestionQuery = (queries: { query: string }[]) =>
+  const suggestionQuery = (queries: ReturnType<typeof stubTagSql>['queries']) =>
     queries.find(({ query }) => query.includes('unnest(i.tags)'))
 
   test('the query stays inside the farm and the visible-item joins', async () => {

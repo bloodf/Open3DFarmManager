@@ -473,7 +473,14 @@ describe('library item metadata service', () => {
       ...parsed,
       fields: ['title', 'tags'],
     })
-    expect(normalizeItemMetadataPatch(parsed)).toEqual(
+    const { expectedMetadataRevision, title, tags, notes } = parsed
+    const validated = {
+      expectedMetadataRevision,
+      ...(title === undefined ? {} : { title }),
+      ...(tags === undefined ? {} : { tags }),
+      ...(notes === undefined ? {} : { notes }),
+    }
+    expect(normalizeItemMetadataPatch(validated)).toEqual(
       normalizeItemMetadataPatch(body),
     )
   })

@@ -43,6 +43,11 @@ export interface LibraryVersionView {
   resinProfile?: string
   plateCount: number
   createdAt: number
+  /**
+   * The caller app's own opaque reference for this version, when it attached
+   * one. Never another app's, and absent when there is none.
+   */
+  clientReference?: string
 }
 export interface LibraryItemView {
   id: string
@@ -189,6 +194,39 @@ export interface LibraryUploadOutcome {
   item: Omit<LibraryItemView, 'latest'>
   version: LibraryVersionView
   deduplicated: boolean
+  /**
+   * The uploading app's reference for the resolved version after this upload,
+   * when the store keeps references and one exists.
+   */
+  clientReference?: string
+}
+
+/**
+ * Largest client reference, in UTF-8 bytes. A technical input and storage
+ * bound, not a plan limit.
+ */
+export const MAX_CLIENT_REFERENCE_BYTES = 2048
+
+/**
+ * An opaque client reference: any string, the empty string included, of at
+ * most `MAX_CLIENT_REFERENCE_BYTES` UTF-8 bytes, without NUL or an unpaired
+ * surrogate. Never trimmed, normalized, parsed or fetched.
+ */
+export function isClientReference(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    !value.includes('\u0000') &&
+    !/\p{Cs}/u.test(value) &&
+    Buffer.byteLength(value, 'utf8') <= MAX_CLIENT_REFERENCE_BYTES
+  )
+}
+
+/** One app's references to versions of one farm. */
+export interface LibraryClientReferenceQuery {
+  farmId: string
+  appId: string
+  /** At most one page of version IDs. */
+  versionIds: string[]
 }
 
 /**
@@ -209,7 +247,25 @@ export interface IntegrationLibraryUploads {
   findOrCreate(input: {
     candidate: NewLibraryVersion
     rewrite: (file: LibraryFile) => Promise<void>
+    /**
+     * The authenticated uploading app, given only to stores that keep client
+     * references. In the same atomic decision, `reference` is attached to the
+     * resolved version for this app and farm unless the app already has one
+     * there: the first reference wins and is never replaced or erased. The
+     * outcome carries the app's reference after the decision.
+     */
+    client?: { appId: string; reference?: string }
   }): Promise<LibraryUploadOutcome>
+  /**
+   * Client reference capability, optional for stores that predate it. The
+   * caller app's references to these versions of the farm, by version ID;
+   * versions without one are left out. A store that has this also honours
+   * `findOrCreate`'s `client`. Without it, an upload that names a reference
+   * answers `service-unavailable` before storing any bytes.
+   */
+  clientReferences?(
+    query: LibraryClientReferenceQuery,
+  ): Promise<ReadonlyMap<string, string>>
 }
 
 /** A live version's stored thumbnail, as kept in its metadata. */
@@ -571,8 +627,14 @@ function metadataProblemOf(
   }
 }
 
-/** The public version view only, whatever else a store row carries. */
-function versionOf(row: LibraryVersionView): LibraryVersionView {
+/**
+ * The public version view only, whatever else a store row carries. A client
+ * reference comes only from the caller's own lookup, never from the row.
+ */
+function versionOf(
+  row: LibraryVersionView,
+  clientReference?: string,
+): LibraryVersionView {
   return {
     id: row.id,
     itemId: row.itemId,
@@ -587,16 +649,20 @@ function versionOf(row: LibraryVersionView): LibraryVersionView {
       : { resinProfile: row.resinProfile }),
     plateCount: row.plateCount,
     createdAt: row.createdAt,
+    ...(clientReference === undefined ? {} : { clientReference }),
   }
 }
 
-function itemOf(row: LibraryItemView): LibraryItemView {
+function itemOf(
+  row: LibraryItemView,
+  references?: ReadonlyMap<string, string>,
+): LibraryItemView {
   return {
     id: row.id,
     farmId: row.farmId,
     title: row.title,
     storageMode: row.storageMode,
-    latest: row.latest,
+    latest: versionOf(row.latest, references?.get(row.latest.id)),
   }
 }
 
@@ -614,6 +680,25 @@ export class IntegrationLibraryService {
   constructor(store: IntegrationLibraryStore, now: () => number = Date.now) {
     this.store = store
     this.now = now
+  }
+
+  /**
+   * The caller app's references to one page of already authorized versions:
+   * one bounded lookup, scoped to the authenticated app and the farm. None
+   * when the store does not keep references.
+   */
+  private async referencesOf(
+    principal: IntegrationPrincipal,
+    farmId: string,
+    versionIds: string[],
+  ): Promise<ReadonlyMap<string, string>> {
+    const uploads = this.store.uploads
+    if (!uploads?.clientReferences || versionIds.length === 0) return new Map()
+    return uploads.clientReferences({
+      farmId,
+      appId: principal.appId,
+      versionIds: versionIds.slice(0, MAX_PAGE),
+    })
   }
 
   async list(
@@ -635,7 +720,13 @@ export class IntegrationLibraryService {
     try {
       const storageMode = await this.store.getMode(farmId)
       const rows = await this.store.list(farmId, after ?? null, limit + 1)
-      const page = rows.slice(0, limit).map(itemOf)
+      const kept = rows.slice(0, limit)
+      const references = await this.referencesOf(
+        principal,
+        farmId,
+        kept.map((row) => row.latest.id),
+      )
+      const page = kept.map((row) => itemOf(row, references))
       const last = page.at(-1)
       return {
         ok: true,
@@ -664,7 +755,10 @@ export class IntegrationLibraryService {
       const item = await this.store.getItem(itemId)
       if (!item || !farmWide(principal, 'library:read', item.farmId))
         return fail('not-found')
-      return { ok: true, value: itemOf(item) }
+      const references = await this.referencesOf(principal, item.farmId, [
+        item.latest.id,
+      ])
+      return { ok: true, value: itemOf(item, references) }
     } catch {
       return fail('service-unavailable')
     }
@@ -705,7 +799,13 @@ export class IntegrationLibraryService {
         after: after ?? null,
         limit: limit + 1,
       })
-      const page = rows.slice(0, limit).map(versionOf)
+      const kept = rows.slice(0, limit)
+      const references = await this.referencesOf(
+        principal,
+        item.farmId,
+        kept.map((row) => row.id),
+      )
+      const page = kept.map((row) => versionOf(row, references.get(row.id)))
       const last = page.at(-1)
       return {
         ok: true,
@@ -879,6 +979,8 @@ export class IntegrationLibraryService {
       name: string
       bytes: Uint8Array
       resinProfile?: string
+      /** Opaque; see `isClientReference`. */
+      clientReference?: unknown
     },
     maxBytes: number,
   ): Promise<LibraryResult<LibraryUploadView>> {
@@ -890,6 +992,9 @@ export class IntegrationLibraryService {
     )
       return fail('not-found')
     if (!NAME.test(input.name)) return fail('invalid-request')
+    const reference = input.clientReference
+    const named = reference !== undefined
+    if (named && !isClientReference(reference)) return fail('invalid-request')
     const resin = resinArtifactFormatFor(input.name)
     const kind = resin ? 'resin' : kindOf(input.name)
     if (resin || input.resinProfile !== undefined) {
@@ -910,6 +1015,9 @@ export class IntegrationLibraryService {
     // No list-page fallback: without the atomic lookup nothing is stored.
     const uploads = this.store.uploads
     if (!uploads) return fail('service-unavailable')
+    // A reference is never accepted where it cannot be kept atomically.
+    const keepsReferences = typeof uploads.clientReferences === 'function'
+    if (named && !keepsReferences) return fail('service-unavailable')
     try {
       const mode = await this.store.getMode(input.farmId)
       const agentId =
@@ -926,8 +1034,7 @@ export class IntegrationLibraryService {
         itemId: randomUUID(),
         farmId: input.farmId,
         title:
-          input.name.slice(0, input.name.lastIndexOf('.')).trim() ||
-          input.name,
+          input.name.slice(0, input.name.lastIndexOf('.')).trim() || input.name,
         originalName: input.name,
         kind,
         ...(input.resinProfile === undefined
@@ -967,6 +1074,14 @@ export class IntegrationLibraryService {
       const outcome = await uploads.findOrCreate({
         candidate,
         rewrite: retain,
+        ...(keepsReferences
+          ? {
+              client: {
+                appId: principal.appId,
+                ...(named ? { reference: reference as string } : {}),
+              },
+            }
+          : {}),
       })
       if (!outcome.deduplicated) {
         this.events.push({
@@ -992,7 +1107,10 @@ export class IntegrationLibraryService {
         ok: true,
         value: {
           item: outcome.item,
-          version: outcome.version,
+          version: versionOf(
+            outcome.version,
+            keepsReferences ? outcome.clientReference : undefined,
+          ),
           storageMode: mode,
           deduplicated: outcome.deduplicated,
         },
@@ -1241,9 +1359,50 @@ export class MemoryLibraryStore implements IntegrationLibraryStore {
     })
     return run
   }
+  /**
+   * Client references by app, farm and version, apart from the version rows
+   * and their content identity.
+   */
+  private readonly references = new Map<string, string>()
+  private static referenceKey(
+    appId: string,
+    farmId: string,
+    versionId: string,
+  ) {
+    return JSON.stringify([appId, farmId, versionId])
+  }
+  /**
+   * Inside `serialized`: attaches the first reference of an app to a version
+   * and returns the app's reference after that.
+   */
+  private associate(
+    client: { appId: string; reference?: string } | undefined,
+    farmId: string,
+    versionId: string,
+  ) {
+    if (!client) return {}
+    const key = MemoryLibraryStore.referenceKey(client.appId, farmId, versionId)
+    if (client.reference !== undefined && !this.references.has(key))
+      this.references.set(key, client.reference)
+    const kept = this.references.get(key)
+    return kept === undefined ? {} : { clientReference: kept }
+  }
   readonly uploads: IntegrationLibraryUploads = {
     find: (identity) => this.match(identity),
-    findOrCreate: ({ candidate, rewrite }) =>
+    clientReferences: async ({ farmId, appId, versionIds }) => {
+      const found = new Map<string, string>()
+      for (const versionId of versionIds) {
+        const kept = this.references.get(
+          MemoryLibraryStore.referenceKey(appId, farmId, versionId),
+        )
+        const live = this.rows.some(
+          (row) => row.id === versionId && row.farmId === farmId,
+        )
+        if (kept !== undefined && live) found.set(versionId, kept)
+      }
+      return found
+    },
+    findOrCreate: ({ candidate, rewrite, client }) =>
       this.serialized(candidate.farmId, async () => {
         const match = await this.match(libraryContentIdentity(candidate))
         const file: LibraryFile = match?.file ?? {
@@ -1262,6 +1421,7 @@ export class MemoryLibraryStore implements IntegrationLibraryStore {
             item: match.item,
             version: match.version,
             deduplicated: true,
+            ...this.associate(client, candidate.farmId, match.version.id),
           }
         // Nothing is recorded until the file is kept.
         this.rows.push(candidate)
@@ -1269,7 +1429,12 @@ export class MemoryLibraryStore implements IntegrationLibraryStore {
           candidate,
           await this.getMode(candidate.farmId),
         )
-        return { item, version, deduplicated: false }
+        return {
+          item,
+          version,
+          deduplicated: false,
+          ...this.associate(client, candidate.farmId, candidate.id),
+        }
       }),
   }
 

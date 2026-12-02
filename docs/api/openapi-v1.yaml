@@ -1726,6 +1726,9 @@ paths:
         Use `GET /library` to discover extension/profile pairs. A mismatched
         declaration returns 422 with a reason in `errors`.
         A new version emits `library.version.created`.
+        An optional opaque `clientReference` is attached to the resolved
+        version for the calling app only; the app's first reference for that
+        version is kept and later uploads never replace or erase it.
       security:
         - clientCredentials: ['library:write']
       requestBody:
@@ -3238,7 +3241,10 @@ webhooks:
     post:
       operationId: onLibraryVersionCreated
       summary: A library version was stored
-      description: Sent when an integration upload creates a library version.
+      description: |
+        Sent when an integration upload creates a library version. `data`
+        includes `clientReference` only for a subscription whose own app
+        attached one to that version.
       security: []
       parameters:
         - $ref: '#/components/parameters/WebhookEventId'
@@ -4914,6 +4920,17 @@ components:
           maximum: 1000
         createdAt:
           $ref: '#/components/schemas/TimestampMs'
+        clientReference:
+          $ref: '#/components/schemas/LibraryClientReference'
+    LibraryClientReference:
+      type: string
+      maxLength: 2048
+      description: |
+        Opaque reference an app attaches to a library version, kept and
+        returned exactly as sent (case, whitespace and Unicode unchanged) and
+        never interpreted. At most 2048 UTF-8 bytes, without NUL or unpaired
+        surrogates; the empty string is allowed. Returned only to the app that
+        attached it and omitted when it attached none. It grants no access.
     LibraryItem:
       type: object
       additionalProperties: false
@@ -5071,6 +5088,8 @@ components:
           type: string
           minLength: 4
           maxLength: 70000000
+        clientReference:
+          $ref: '#/components/schemas/LibraryClientReference'
     LibraryUploadResult:
       type: object
       additionalProperties: false
@@ -5706,6 +5725,8 @@ components:
                 sha256:
                   type: string
                   pattern: '^[0-9a-f]{64}$'
+                clientReference:
+                  $ref: '#/components/schemas/LibraryClientReference'
     WebhookTestEvent:
       allOf:
         - $ref: '#/components/schemas/EventEnvelope'

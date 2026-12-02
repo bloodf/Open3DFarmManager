@@ -12,6 +12,9 @@ import type { BlobStore } from './blob-store.ts'
  *     host in Connector mode).
  * A blob is marked purged and its file removed in one transaction under the
  * the farm and blob-hash advisory locks; if removal fails the mark rolls back and a later run retries.
+ * Versions and files an unresolved integration job uses (migration 0134) are
+ * skipped by both steps and rechecked under those locks; the database guard
+ * refuses a protected soft delete as the backstop.
  */
 const DAY_MS = 86_400_000
 /** Files and rows younger than this may belong to an upload still in flight. */
@@ -53,6 +56,11 @@ export interface BlobFacts {
    * Connector (integration replays copy it to the target printer's Connector).
    */
   copyOfLive?: boolean
+  /**
+   * An unresolved integration job uses a version of this farm's file, deleted
+   * or not (migration 0134). Every copy of the file stays, Connector copies too.
+   */
+  inUse?: boolean
   newestDeletedAt: number | null
 }
 
@@ -62,7 +70,7 @@ export function isPurgeable(
   now: number,
   graceMs: number = ORPHAN_GRACE_MS,
 ): boolean {
-  if (facts.live) return false
+  if (facts.live || facts.inUse === true) return false
   if (facts.refs === 0)
     return !facts.copyOfLive && now - facts.createdAt >= graceMs
   return (
@@ -121,7 +129,8 @@ const FACT_COLUMNS = (
   COALESCE(s.retention_days, ${DEFAULT_RETENTION_DAYS})::int AS "retentionDays",
   count(v.id)::int AS refs, COALESCE(bool_or(v.id IS NOT NULL AND v.deleted_at IS NULL), false) AS live,
   b.storage_location = 'connector' AND EXISTS (SELECT 1 FROM farm.library_versions o WHERE o.farm_id = b.farm_id AND o.sha256 = b.sha256 AND o.storage_location = 'connector' AND o.deleted_at IS NULL) AS "copyOfLive",
-  max(v.deleted_at)::float8 AS "newestDeletedAt"
+  max(v.deleted_at)::float8 AS "newestDeletedAt",
+  farm.library_sha256_in_use(b.farm_id, b.sha256) AS "inUse"
   FROM farm.library_blobs b
   LEFT JOIN farm.library_settings s ON s.farm_id = b.farm_id
   LEFT JOIN farm.library_versions v ON v.farm_id = b.farm_id AND v.sha256 = b.sha256 AND v.storage_location = b.storage_location AND v.location_agent_id = b.location_agent_id`
@@ -143,14 +152,19 @@ function purgeCandidates(
   return sql<
     BlobFacts[]
   >`${FACT_COLUMNS(sql)} WHERE b.purged_at IS NULL ${FACT_GROUP(sql)}
-  HAVING bool_or(v.id IS NOT NULL AND v.deleted_at IS NULL) IS NOT TRUE AND (
+  HAVING bool_or(v.id IS NOT NULL AND v.deleted_at IS NULL) IS NOT TRUE
+  AND NOT farm.library_sha256_in_use(b.farm_id, b.sha256) AND (
     (count(v.id) = 0 AND b.created_at <= ${now - graceMs}
       AND NOT (b.storage_location = 'connector' AND EXISTS (SELECT 1 FROM farm.library_versions o WHERE o.farm_id = b.farm_id AND o.sha256 = b.sha256 AND o.storage_location = 'connector' AND o.deleted_at IS NULL)))
     OR max(v.deleted_at) <= ${now} - COALESCE(s.retention_days, ${DEFAULT_RETENTION_DAYS})::bigint * ${DAY_MS})
   ORDER BY b.created_at LIMIT ${limit}`
 }
 
-/** Soft-deletes live versions beyond the owner's "keep newest N" (purge happens after the retention window). */
+/**
+ * Soft-deletes live versions beyond the owner's "keep newest N" (purge happens
+ * after the retention window). Versions an unresolved job uses stay, and rows
+ * another transaction holds are skipped for a later run instead of waited on.
+ */
 async function trimVersions(sql: Sql, now: number, limit: number) {
   const rows = await sql`UPDATE farm.library_versions v SET deleted_at=${now}
     WHERE v.id IN (
@@ -160,7 +174,9 @@ async function trimVersions(sql: Sql, now: number, limit: number) {
         SELECT count(*) FROM farm.library_versions newer
         WHERE newer.item_id = old.item_id AND newer.deleted_at IS NULL AND newer.version_number > old.version_number
       ) >= s.keep_versions
-      ORDER BY old.created_at LIMIT ${limit})
+        AND NOT farm.library_version_in_use(old.id, old.farm_id, old.sha256)
+      ORDER BY old.created_at LIMIT ${limit}
+      FOR NO KEY UPDATE OF old SKIP LOCKED)
     RETURNING v.id`
   return rows.length
 }

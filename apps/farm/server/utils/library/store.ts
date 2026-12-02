@@ -27,6 +27,10 @@ import {
   type LibraryItemMetadata,
 } from './item-metadata.ts'
 import { DEFAULT_RETENTION_DAYS, lockLibraryBlob } from './retention.ts'
+import {
+  isLibraryVersionInUse,
+  softDeleteLibraryVersion,
+} from './version-delete.ts'
 
 export { DEFAULT_QUOTA_BYTES } from './quota.ts'
 export { DEFAULT_RETENTION_DAYS }
@@ -45,6 +49,8 @@ export type LibraryFailure = {
     | 'quota-exceeded'
     | 'storage-unavailable'
     | 'stale-revision'
+    /** An unresolved print job uses the version (migration 0134). */
+    | 'in-use'
   /** Accessible pt-BR text for the user, when the refusal needs one (quota). */
   message?: string
 }
@@ -248,6 +254,8 @@ export class PostgresLibrary {
     } catch (error) {
       if (error instanceof AuthorityLost)
         return { ok: false, reason: 'unauthorized' }
+      // The transaction already rolled back; only the guard's exact signal is a conflict.
+      if (isLibraryVersionInUse(error)) return { ok: false, reason: 'in-use' }
       return { ok: false, reason: 'storage-unavailable' }
     } finally {
       this.inflight--
@@ -894,13 +902,15 @@ export class PostgresLibrary {
       async (tx, member, accountId, now) => {
         if (!managers.includes(member.role))
           return { ok: false as const, reason: 'denied' as const }
-        const rows = await tx<
-          { id: string; itemId: string; deletedAt: number }[]
-        >`UPDATE farm.library_versions SET deleted_at=${now} WHERE id=${input.versionId}::uuid AND farm_id=${input.farmId}::uuid AND deleted_at IS NULL RETURNING id, item_id AS "itemId", deleted_at::float8 AS "deletedAt"`
-        if (!rows[0])
+        const version = await softDeleteLibraryVersion(tx, {
+          farmId: input.farmId,
+          versionId: input.versionId,
+          now,
+          audit: (scoped, deleted) =>
+            scoped`INSERT INTO farm.library_version_delete_audit (farm_id, version_id, item_id, actor_account_id, deleted_at) VALUES (${input.farmId}::uuid, ${deleted.id}::uuid, ${deleted.itemId}::uuid, ${accountId}, ${now})`,
+        })
+        if (!version)
           return { ok: false as const, reason: 'not-found' as const }
-        const version = rows[0]
-        await tx`INSERT INTO farm.library_version_delete_audit (farm_id, version_id, item_id, actor_account_id, deleted_at) VALUES (${input.farmId}::uuid, ${version.id}::uuid, ${version.itemId}::uuid, ${accountId}, ${now})`
         return { ok: true as const, deletedAt: version.deletedAt }
       },
     )

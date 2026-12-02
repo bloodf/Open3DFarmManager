@@ -2189,6 +2189,70 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /library/versions/{versionId}:
+    delete:
+      operationId: deleteLibraryVersion
+      tags: [Library]
+      summary: Soft-delete a library version
+      description: |
+        Additive in v1. Marks one library version deleted. Needs
+        `library:write` on a farm-wide grant for the version's farm; a
+        printer-only grant, a version of another farm, an unknown version and
+        an already deleted version answer 404. The request takes no query and
+        no body.
+
+        Only the deletion mark changes, together with an app audit entry in the
+        same transaction. No file, Connector copy, print or printer command is
+        touched: the farm's retention purges the file after its retention
+        window, and retention keeps files that unresolved jobs still use.
+
+        A version that an integration print job still uses answers `409`
+        `library-version-in-use` and nothing changes. That covers a held job
+        until it is rejected or expired, and a submitted job until its original
+        job envelope reaches a known final state (`completed`, `cancelled`,
+        `refused`, `rejected`, `expired`, or `failed` with a known outcome).
+        A job without that envelope, an envelope still in flight, an outcome
+        that is unknown and any other state keep the version. Retry after the
+        job ends. Success answers `204` with an empty, uncached body.
+      security:
+        - clientCredentials: ['library:write']
+      parameters:
+        - name: versionId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Uuid'
+      responses:
+        '204':
+          description: The version is marked deleted. No body.
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+                enum: [no-store]
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /jobs:
     get:
       operationId: listJobHistory
@@ -3500,7 +3564,8 @@ components:
       description: |
         `idempotency-key-reused`, `intent-conflict`, `request-conflict`,
         `webhook-limit-reached`, `spool-already-bound`, `spool-not-observed`,
-        `device-stale`, `device-not-ready` or `metadata-revision-stale`.
+        `device-stale`, `device-not-ready`, `metadata-revision-stale` or
+        `library-version-in-use`.
       headers:
         RateLimit-Limit:
           $ref: '#/components/headers/RateLimit-Limit'
@@ -3734,6 +3799,7 @@ components:
         - device-stale
         - device-not-ready
         - metadata-revision-stale
+        - library-version-in-use
     Problem:
       type: object
       description: RFC 9457 problem details.

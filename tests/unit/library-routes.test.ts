@@ -71,6 +71,11 @@ type FakeItem = LibraryItem & { farmId: string }
 type FakeVersion = LibraryVersion & { farmId: string }
 
 class FakeLibrary {
+  requestReplay: LibraryStore['requestReplay'] = async () => ({
+    ok: false,
+    reason: 'storage-unavailable',
+  })
+
   settings = new Map<string, LibrarySettings>()
   items: FakeItem[] = []
   versions: FakeVersion[] = []
@@ -612,6 +617,8 @@ function operation(
   if (!a) {
     if (method === 'GET') return { op: 'list', target: {} }
     if (method === 'POST') return { op: 'upload', target: {} }
+  } else if (a === 'replay-requests' && !b && method === 'POST') {
+    return { op: 'replay-request', target: {} }
   } else if (a === 'replay-source' && !b && method === 'GET') {
     return { op: 'replay-source', target: {} }
   } else if (a === 'settings' && !b) {
@@ -2528,5 +2535,282 @@ describe('PostgresLibrary tag suggestions SQL', () => {
     const result = await libraryWithClock(stub.sql).getTagSuggestions(authority)
     expect(result).toEqual({ ok: false, reason: 'storage-unavailable' })
     expect(stub.settled).toEqual(['rejected'])
+  })
+})
+
+/** Real library session route and store callback. No PostgreSQL or printer is run. */
+describe('requested replay receipt session route and transaction', () => {
+  const versionId = '44444444-4444-4444-8444-444444444444'
+  const itemId = '55555555-5555-4555-8555-555555555555'
+  const printerAssignmentId = '66666666-6666-4666-8666-666666666666'
+  const sha256 = 'a'.repeat(64)
+  const body = { versionId, sha256, printerAssignmentId, plate: 2 }
+  function fixture(
+    options: {
+      role?: string
+      member?: boolean
+      unauthorized?: boolean
+      missing?: boolean
+      fail?: 'source' | 'audit' | 'touch' | 'commit'
+      second?: number
+    } = {},
+  ) {
+    const statements: { query: string; values: unknown[] }[] = []
+    const settled: string[] = []
+    const committed: unknown[][] = []
+    const tx = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const query = strings.join('?')
+      statements.push({ query, values })
+      if (query.includes('FROM farm.session_accounts'))
+        return [{ id: 'stored-account', sessionVersion: 1, disabled: false }]
+      if (query.includes('FROM farm.account_sessions'))
+        return options.unauthorized
+          ? []
+          : [
+              {
+                id: 'owner',
+                accountId: 'stored-account',
+                accountVersion: 1,
+                createdAt: 1000,
+                lastSeenAt: 1000,
+                absoluteExpiresAt: 10000,
+                revokedAt: null,
+              },
+            ]
+      if (query.includes('FROM farm.memberships'))
+        return options.member === false
+          ? []
+          : [{ role: options.role ?? 'owner', revoked_at: null }]
+      if (query.includes('FROM farm.library_versions')) {
+        if (options.fail === 'source') throw new Error('read failed')
+        return options.missing
+          ? []
+          : [{ versionId, itemId, sha256, printerAssignmentId }]
+      }
+      if (
+        query.includes('INSERT INTO farm.library_replay_requests') &&
+        options.fail === 'audit'
+      )
+        throw new Error('audit failed')
+      if (
+        query.includes('UPDATE farm.account_sessions') &&
+        options.fail === 'touch'
+      )
+        throw new Error('touch failed')
+      return []
+    }
+    const sql = {
+      begin: async (callback: (transaction: typeof tx) => Promise<unknown>) => {
+        try {
+          const value = await callback(tx)
+          if (options.fail === 'commit') throw new Error('commit failed')
+          committed.push(
+            ...statements
+              .filter(({ query }) =>
+                query.includes('INSERT INTO farm.library_replay_requests'),
+              )
+              .map(({ values }) => values),
+          )
+          settled.push('resolved')
+          return value
+        } catch (error) {
+          settled.push('rejected')
+          throw error
+        }
+      },
+    } as unknown as Sql
+    const times = [1050, options.second ?? 1060]
+    const store = new PostgresLibrary(sql, () => times.shift() ?? Number.NaN)
+    async function request(
+      overrides: {
+        body?: unknown
+        farmId?: string
+        cookie?: string | null
+        headers?: Record<string, string>
+        method?: string
+      } = {},
+    ) {
+      const headers = new Headers({
+        origin,
+        cookie: 'session=owner',
+        'content-type': 'application/json',
+        ...overrides.headers,
+      })
+      if (overrides.cookie === null) headers.delete('cookie')
+      else if (overrides.cookie) headers.set('cookie', overrides.cookie)
+      const event = {
+        req: new Request(
+          `${origin}/api/farms/${overrides.farmId ?? farmA}/library/replay-requests`,
+          {
+            method: overrides.method ?? 'POST',
+            headers,
+            body: JSON.stringify(overrides.body ?? body),
+          },
+        ),
+        res: { headers: new Headers() },
+      } as unknown as Parameters<typeof libraryRoutes>[0]
+      return libraryRoutes(
+        event,
+        'replay-request',
+        { farmId: overrides.farmId ?? farmA },
+        { auth, runtime: { store } },
+      )
+    }
+    return { request, statements, settled, committed, store }
+  }
+  test.each(['owner', 'admin', 'operator'])(
+    'existing start policy allows %s and records trusted values',
+    async (role) => {
+      const f = fixture({ role })
+      const receipt = await f.request()
+      expect(receipt).toEqual({
+        requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        ...body,
+        outcome: 'requested',
+      })
+      expect(f.settled).toEqual(['resolved'])
+      expect(f.committed).toEqual([
+        [
+          expect.any(String),
+          farmA,
+          versionId,
+          itemId,
+          sha256,
+          printerAssignmentId,
+          2,
+          'stored-account',
+          1050,
+        ],
+      ])
+      const source = f.statements.find(({ query }) =>
+        query.includes('FROM farm.library_versions'),
+      )!
+      expect(source.values).toEqual([
+        expect.anything(),
+        printerAssignmentId,
+        farmA,
+        versionId,
+        sha256,
+        2,
+      ])
+      for (const predicate of [
+        'p.farm_id=v.farm_id',
+        'p.revoked_at IS NULL',
+        'e.agent_id=p.agent_id',
+        'e.farm_id=p.farm_id',
+        "e.status='approved'",
+        'v.deleted_at IS NULL',
+        'b.purged_at IS NULL',
+        'v.plate_count >= ?',
+      ])
+        expect(source.query).toContain(predicate)
+      expect(
+        f.statements.some(({ query }) =>
+          /(?:INSERT|UPDATE).*farm\.printer_assignments/.test(query),
+        ),
+      ).toBe(false)
+    },
+  )
+  test.each([
+    [{ role: 'viewer' }, 403],
+    [{ member: false }, 403],
+    [{ unauthorized: true }, 401],
+    [{ missing: true }, 404],
+  ] as const)(
+    'stored refusal %j writes no success receipt',
+    async (options, status) => {
+      const f = fixture(options)
+      await expect(f.request()).rejects.toMatchObject({ status })
+      expect(f.committed).toEqual([])
+      expect(
+        f.statements.some(({ query }) =>
+          query.includes('INSERT INTO farm.library_replay_requests'),
+        ),
+      ).toBe(false)
+    },
+  )
+  test.each([
+    [{ versionId: 'bad', sha256, printerAssignmentId, plate: 2 }, 400],
+    [{ ...body, sha256: 'A'.repeat(64) }, 400],
+    [{ ...body, printerAssignmentId: 'bad' }, 400],
+    [{ versionId, sha256, printerAssignmentId }, 400],
+    [{ ...body, plate: 0 }, 400],
+    [{ ...body, plate: 1001 }, 400],
+    [{ ...body, plate: 1.5 }, 400],
+    [{ ...body, actorAccountId: 'forged' }, 400],
+    [{ ...body, outcome: 'accepted' }, 400],
+    [{ ...body, padding: 'x'.repeat(4096) }, 413],
+  ])(
+    'strict bounded JSON refuses %j before SQL',
+    async (invalidBody, status) => {
+      const f = fixture()
+      await expect(f.request({ body: invalidBody })).rejects.toMatchObject({
+        status,
+      })
+      expect(f.statements).toEqual([])
+    },
+  )
+  test.each([
+    [{ headers: { origin: 'https://foreign.test' } }, 403],
+    [{ headers: { 'content-type': 'text/plain' } }, 415],
+    [{ headers: { 'content-encoding': 'gzip' } }, 415],
+    [{ headers: { 'content-length': '4097' } }, 413],
+    [{ cookie: null }, 401],
+    [{ farmId: 'bad' }, 400],
+    [{ method: 'PUT' }, 405],
+  ] as const)(
+    'boundary refusal %j never reaches SQL',
+    async (overrides, status) => {
+      const f = fixture()
+      await expect(f.request(overrides)).rejects.toMatchObject({ status })
+      expect(f.statements).toEqual([])
+    },
+  )
+  test('foreign farm remains scoped to stored membership lookup', async () => {
+    const f = fixture({ member: false })
+    await expect(f.request({ farmId: farmB })).rejects.toMatchObject({
+      status: 403,
+    })
+    expect(
+      f.statements.find(({ query }) => query.includes('FROM farm.memberships'))
+        ?.values,
+    ).toEqual([farmB, 'stored-account'])
+    expect(f.committed).toEqual([])
+  })
+  test.each(['source', 'audit', 'touch', 'commit'] as const)(
+    'SQL %s failure rejects callback and returns no success receipt',
+    async (fail) => {
+      const f = fixture({ fail })
+      await expect(f.request()).rejects.toMatchObject({ status: 503 })
+      expect(f.settled).toEqual(['rejected'])
+      expect(f.committed).toEqual([])
+    },
+  )
+  test.each([1100, 1040])(
+    'authority loss at %s rejects after insert before commit',
+    async (second) => {
+      const f = fixture({ second })
+      await expect(f.request()).rejects.toMatchObject({ status: 401 })
+      expect(
+        f.statements.some(({ query }) =>
+          query.includes('INSERT INTO farm.library_replay_requests'),
+        ),
+      ).toBe(true)
+      expect(f.settled).toEqual(['rejected'])
+      expect(f.committed).toEqual([])
+    },
+  )
+  test('store rejects invalid plate before opening transaction', async () => {
+    const f = fixture()
+    expect(
+      await f.store.requestReplay({
+        sessionRecordId: 'owner',
+        farmId: farmA,
+        policy: { idleTimeoutMs: 100 },
+        ...body,
+        plate: 0,
+      }),
+    ).toEqual({ ok: false, reason: 'invalid-input' })
+    expect(f.statements).toEqual([])
   })
 })

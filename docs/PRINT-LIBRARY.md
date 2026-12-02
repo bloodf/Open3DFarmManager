@@ -357,3 +357,53 @@ The retention job (`libraryRetention`, off by default, login in
   without the disk or a Connector transport the purge is deferred;
 - version rows are kept: a purged version shows "arquivo removido" instead of
   being replayed, and uploading the same bytes again restores the file.
+
+### Browser requested-intent audit (#993)
+
+Before the existing WebRTC replay callback starts, the browser resolves the exact
+stored version with `GET /api/farms/{farmId}/library/versions/{versionId}`.
+Legacy callers without a version ID use the existing `replay-source?sha256`
+lookup for the same bytes. An explicit missing version never switches versions.
+The browser checks the source hash, deletion/purge state and plate bound, freezes
+the farm, view epoch, assignment and arguments, and checks selection after every
+await and immediately before dispatch.
+
+`POST /api/farms/{farmId}/library/replay-requests` accepts only bounded JSON
+`{versionId, sha256, printerAssignmentId, plate}`. It uses the existing session,
+origin and role boundaries and exactly `controlRoleAllowed(role,
+'start_library_print')`. In the existing scoped transaction, it matches the
+nondeleted, unpurged stored source and plate with an unrevoked farm assignment
+and approved enrollment at the stored snapshot. It records trusted account,
+time, version, item, hash, assignment and plate in `farm.library_replay_requests`.
+It returns `{requestId, versionId, sha256, printerAssignmentId, plate,
+outcome: 'requested'}`. No file bytes are read or stored by this endpoint.
+
+The request ID is an audit receipt only. It is never authentication,
+authorization, a command capability, a readiness guarantee or proof that a
+command was sent, accepted, completed or physically printed. Existing
+Integration Jobs `job.submitted` and library replay records describe the API job
+accepted/held path. The browser receipt describes only requested intent.
+Connector and physical outcomes remain unverified by this receipt.
+
+A failed, refused, timed-out or malformed/mismatched receipt stops before the
+RTC callback, so no printer command has been attempted by that send. A lost
+response may still have persisted an audit row. The browser never automatically
+retries the POST or continues without a confirmed matching receipt. There is
+one intent per explicit user send, independent of existing confirmed-unsent
+reconnect attempts inside the RTC callback. Once that callback starts, its
+result passes through unchanged, especially `outcome-unknown`. Signed-session,
+Connector role, freshness, hold and delivery checks remain in their existing
+paths. SQL/audit failures reject the scoped callback; authority loss keeps the
+existing rollback and unauthorized translation.
+
+Additive migration `0131_library_replay_requests` grants the library role only
+INSERT on the evidence table and minimal assignment identity column SELECT.
+It adds no command or printer write authority. Its down migration refuses to
+discard populated requested-intent evidence.
+
+The narrow helper and route tests are unit evidence for orchestration and SQL
+callback behavior, not database, WebRTC, Connector or physical verification.
+The synthetic PostgreSQL fixture includes requested-receipt values, refusal,
+least-privilege and rollback assertions but remains held and unexecuted.
+Coordinator qualification is pending. #993 remains open pending owner acceptance;
+the whole project is not declared complete, and hardware outcomes are not claimed.

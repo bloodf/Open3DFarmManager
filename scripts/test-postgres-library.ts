@@ -1,8 +1,15 @@
-// Synthetic PostgreSQL only. Caller owns the database, migrations (through 0130) and teardown.
+// Synthetic PostgreSQL only. Caller owns the database, migrations (through 0131) and teardown.
 // Library store + blob store: dedupe, per-farm storage mode, crash safety, quota, roles.
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -82,6 +89,15 @@ try {
     ),
     1,
     'Apply migration 0130 before running this fixture',
+  )
+  assert.equal(
+    Number(
+      (
+        await admin`SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema='farm' AND table_name='library_replay_requests'`
+      )[0]?.n,
+    ),
+    1,
+    'Apply migration 0131 before running this fixture',
   )
   await admin`CREATE ROLE ${admin(role)} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS IN ROLE farm_library`
   roleCreated = true
@@ -197,6 +213,134 @@ try {
     'Connector must be an approved enrollment of the farm',
   )
   check('connector-mode-metadata-only-and-dedupe')
+
+  // --- Requested intent only, against a synthetic approved assignment.
+  const replayAssignment = randomUUID()
+  await admin`INSERT INTO farm.printer_assignments (id, farm_id, agent_id, printer_key, created_at, created_by) VALUES (${replayAssignment}::uuid, ${farm}::uuid, ${agent}::uuid, 'synthetic-replay', 100, ${people.owner})`
+  const intent = {
+    versionId: created.version.id,
+    sha256: connectorHash,
+    printerAssignmentId: replayAssignment,
+    plate: 1,
+  }
+  const replayRows = async () =>
+    (
+      await admin`SELECT id, farm_id, version_id, item_id, sha256, printer_assignment_id, plate, actor_account_id, requested_at::float8 AS requested_at FROM farm.library_replay_requests WHERE farm_id=${farm}::uuid ORDER BY id`
+    ).map((row) => ({ ...row }))
+  for (const who of ['owner', 'admin', 'operator'] as const) {
+    const before = await replayRows()
+    const receipt = await library.requestReplay({ ...auth(who), ...intent })
+    assert.ok(receipt.ok)
+    assert.deepEqual(receipt, {
+      ok: true,
+      requestId: receipt.requestId,
+      ...intent,
+      outcome: 'requested',
+    })
+    const rows = await replayRows()
+    assert.equal(rows.length, before.length + 1)
+    assert.deepEqual(
+      rows.find((row) => row.id === receipt.requestId),
+      {
+        id: receipt.requestId,
+        farm_id: farm,
+        version_id: created.version.id,
+        item_id: created.item.id,
+        sha256: connectorHash,
+        printer_assignment_id: replayAssignment,
+        plate: 1,
+        actor_account_id: people[who],
+        requested_at: 500,
+      },
+    )
+  }
+  const requestedBeforeRefusals = await replayRows()
+  const replayDown = await readFile(
+    new URL(
+      '../infra/db/migrations/0131_library_replay_requests.down.sql',
+      import.meta.url,
+    ),
+    'utf8',
+  )
+  await assert.rejects(
+    admin.begin(async (tx) => {
+      await tx.unsafe(replayDown)
+    }),
+    /requested replay evidence must be retained/,
+  )
+  assert.deepEqual(await replayRows(), requestedBeforeRefusals)
+
+  for (const [who, reason] of [
+    ['viewer', 'denied'],
+    ['stranger', 'forbidden'],
+  ] as const)
+    assert.deepEqual(await library.requestReplay({ ...auth(who), ...intent }), {
+      ok: false,
+      reason,
+    })
+  for (const refused of [
+    { ...intent, versionId: randomUUID() },
+    { ...intent, sha256: sha('wrong-replay-hash') },
+    { ...intent, plate: 2 },
+    { ...intent, printerAssignmentId: randomUUID() },
+  ])
+    assert.deepEqual(
+      await library.requestReplay({ ...auth('owner'), ...refused }),
+      { ok: false, reason: 'not-found' },
+    )
+  assert.deepEqual(
+    await library.requestReplay({ ...auth('owner', otherFarm), ...intent }),
+    { ok: false, reason: 'forbidden' },
+  )
+  // A real audit INSERT error and authority loss must roll back rather than return a receipt.
+  await admin`CREATE FUNCTION farm.test_library_replay_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic replay audit failure'; END; $$`
+  try {
+    await admin`CREATE TRIGGER test_library_replay_failure BEFORE INSERT ON farm.library_replay_requests FOR EACH ROW EXECUTE FUNCTION farm.test_library_replay_failure()`
+    try {
+      assert.deepEqual(
+        await library.requestReplay({ ...auth('owner'), ...intent }),
+        { ok: false, reason: 'storage-unavailable' },
+      )
+    } finally {
+      await admin`DROP TRIGGER test_library_replay_failure ON farm.library_replay_requests`
+    }
+  } finally {
+    await admin`DROP FUNCTION farm.test_library_replay_failure()`
+  }
+  for (const second of [10_000_001, 499]) {
+    let reads = 0
+    const expiring = new PostgresLibrary(runtime, () =>
+      reads++ === 0 ? 500 : second,
+    )
+    assert.deepEqual(
+      await expiring.requestReplay({ ...auth('owner'), ...intent }),
+      { ok: false, reason: 'unauthorized' },
+    )
+  }
+  assert.deepEqual(await replayRows(), requestedBeforeRefusals)
+  await assert.rejects(runtime`SELECT * FROM farm.library_replay_requests`)
+  await assert.rejects(
+    runtime`UPDATE farm.library_replay_requests SET actor_account_id='forged'`,
+  )
+  await assert.rejects(runtime`DELETE FROM farm.library_replay_requests`)
+  await assert.rejects(runtime`TRUNCATE farm.library_replay_requests`)
+  await runtime`SELECT id, farm_id, agent_id, revoked_at FROM farm.printer_assignments LIMIT 1`
+  await assert.rejects(
+    runtime`SELECT printer_key FROM farm.printer_assignments`,
+  )
+  await assert.rejects(
+    runtime`UPDATE farm.printer_assignments SET revoked_at=500, revoked_by=${people.owner} WHERE id=${replayAssignment}::uuid`,
+  )
+  await assert.rejects(
+    runtime`INSERT INTO farm.printer_assignments (id, farm_id, agent_id, printer_key, created_at, created_by) VALUES (${randomUUID()}::uuid, ${farm}::uuid, ${agent}::uuid, 'forbidden-write', 100, ${people.owner})`,
+  )
+  await admin`UPDATE farm.printer_assignments SET revoked_at=500, revoked_by=${people.owner} WHERE id=${replayAssignment}::uuid`
+  assert.deepEqual(
+    await library.requestReplay({ ...auth('owner'), ...intent }),
+    { ok: false, reason: 'not-found' },
+  )
+  assert.deepEqual(await replayRows(), requestedBeforeRefusals)
+  check('requested-replay-intent-stored-values-least-privilege-and-rollback')
 
   // --- Real PostgreSQL metadata locking, receipts, and immutable file history.
   const metadataInitial = await library.getItemMetadata({

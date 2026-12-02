@@ -1822,6 +1822,7 @@ describe('PostgresLibrary authority recheck after a mutation', () => {
     revokedAt: null,
   }
   const versionId = '44444444-4444-4444-8444-444444444444'
+  const itemId = '55555555-5555-4555-8555-555555555555'
   const authority = {
     sessionRecordId: session.id,
     policy: { idleTimeoutMs: 100 },
@@ -1829,27 +1830,49 @@ describe('PostgresLibrary authority recheck after a mutation', () => {
     versionId,
   }
 
-  function stubSql(failVersionUpdate = false) {
+  function stubSql(
+    failVersionUpdate = false,
+    options: {
+      role?: string
+      missing?: boolean
+      unauthorized?: boolean
+      failAudit?: boolean
+    } = {},
+  ) {
     const queries: string[] = []
     const settled: ('resolved' | 'rejected')[] = []
-    const tx = async (strings: TemplateStringsArray) => {
+    const statements: { query: string; values: unknown[] }[] = []
+    const committedAudits: unknown[][] = []
+    let pendingAudits: unknown[][] = []
+    let deleted = false
+    const tx = async (strings: TemplateStringsArray, ...values: unknown[]) => {
       const query = strings.join('?')
       queries.push(query)
+      statements.push({ query, values })
       if (query.includes('FROM farm.session_accounts'))
         return [{ id: 'acct_1', sessionVersion: 1, disabled: false }]
-      if (query.includes('FROM farm.account_sessions')) return [session]
+      if (query.includes('FROM farm.account_sessions'))
+        return options.unauthorized ? [] : [session]
       if (query.includes('FROM farm.memberships'))
-        return [{ role: 'owner', revoked_at: null }]
+        return [{ role: options.role ?? 'owner', revoked_at: null }]
       if (query.includes('UPDATE farm.library_versions')) {
         if (failVersionUpdate) throw new Error('connection reset')
-        return [{ deletedAt: 1_050 }]
+        if (options.missing || deleted) return []
+        return [{ id: versionId, itemId, deletedAt: 1_050 }]
+      }
+      if (query.includes('INSERT INTO farm.library_version_delete_audit')) {
+        if (options.failAudit) throw new Error('audit unavailable')
+        pendingAudits.push(values)
       }
       return []
     }
     const sql = {
       begin: async (callback: (t: typeof tx) => Promise<unknown>) => {
+        pendingAudits = []
         try {
           const result = await callback(tx)
+          committedAudits.push(...pendingAudits)
+          if (pendingAudits.length) deleted = true
           settled.push('resolved')
           return result
         } catch (error) {
@@ -1858,7 +1881,7 @@ describe('PostgresLibrary authority recheck after a mutation', () => {
         }
       },
     } as unknown as Sql
-    return { sql, queries, settled }
+    return { sql, queries, settled, statements, committedAudits }
   }
   /** First reading authorizes; the second is taken after the action ran. */
   const clockOf = (...times: number[]) => {
@@ -1876,7 +1899,7 @@ describe('PostgresLibrary authority recheck after a mutation', () => {
   })
 
   test('a session that idles out during the delete rejects the callback and answers unauthorized', async () => {
-    const { sql, queries, settled } = stubSql()
+    const { sql, queries, settled, committedAudits } = stubSql()
     // 1_100 - lastSeenAt 1_000 reaches the 100 ms idle timeout.
     const library = new PostgresLibrary(sql, clockOf(1_050, 1_100))
     const result = await library.softDeleteVersion(authority)
@@ -1884,15 +1907,23 @@ describe('PostgresLibrary authority recheck after a mutation', () => {
     expect(settled).toEqual(['rejected'])
     expect(queries.join('\n')).toContain('UPDATE farm.library_versions')
     expect(queries.join('\n')).not.toContain('UPDATE farm.account_sessions')
+    expect(queries.join('\n')).toContain(
+      'INSERT INTO farm.library_version_delete_audit',
+    )
+    expect(committedAudits).toEqual([])
   })
 
   test('a clock that moves backwards during the delete rejects the callback and answers unauthorized', async () => {
-    const { sql, settled } = stubSql()
+    const { sql, settled, queries, committedAudits } = stubSql()
     // 1_040 still passes the session policy alone; only the regression refuses it.
     const library = new PostgresLibrary(sql, clockOf(1_050, 1_040))
     const result = await library.softDeleteVersion(authority)
     expect(result).toEqual({ ok: false, reason: 'unauthorized' })
     expect(settled).toEqual(['rejected'])
+    expect(queries.join('\n')).toContain(
+      'INSERT INTO farm.library_version_delete_audit',
+    )
+    expect(committedAudits).toEqual([])
   })
 
   test('a failing SQL statement still answers storage-unavailable', async () => {
@@ -1901,6 +1932,86 @@ describe('PostgresLibrary authority recheck after a mutation', () => {
     const result = await library.softDeleteVersion(authority)
     expect(result).toEqual({ ok: false, reason: 'storage-unavailable' })
     expect(settled).toEqual(['rejected'])
+  })
+
+  test('successful deletion records trusted identity, actor and time in the same callback', async () => {
+    const stub = stubSql()
+    const library = new PostgresLibrary(
+      stub.sql,
+      clockOf(1_050, 1_060, 1_070, 1_080),
+    )
+    // Extra client properties cannot supply the actor or deletion time.
+    const input = { ...authority, accountId: 'forged', now: 999_999 }
+    expect(await library.softDeleteVersion(input)).toEqual({
+      ok: true,
+      deletedAt: 1_050,
+    })
+    const update = stub.statements.find(({ query }) =>
+      query.includes('UPDATE farm.library_versions'),
+    )
+    expect(update?.values).toEqual([1_050, versionId, farmA])
+    expect(update?.query).toContain(
+      'AND deleted_at IS NULL RETURNING id, item_id AS "itemId"',
+    )
+    expect(stub.committedAudits).toEqual([
+      [farmA, versionId, itemId, 'acct_1', 1_050],
+    ])
+    expect(
+      stub.queries.filter((query) =>
+        query.includes('INSERT INTO farm.library_version_delete_audit'),
+      ),
+    ).toHaveLength(1)
+    expect(stub.settled).toEqual(['resolved'])
+    expect(stub.queries.at(-1)).toContain('UPDATE farm.account_sessions')
+
+    expect(await library.softDeleteVersion(authority)).toEqual({
+      ok: false,
+      reason: 'not-found',
+    })
+    expect(stub.committedAudits).toHaveLength(1)
+    expect(
+      stub.queries.filter((query) =>
+        query.includes('INSERT INTO farm.library_version_delete_audit'),
+      ),
+    ).toHaveLength(1)
+  })
+
+  test.each([
+    [{ role: 'operator' }, 'denied'],
+    [{ missing: true }, 'not-found'],
+    [{ unauthorized: true }, 'unauthorized'],
+  ] as const)(
+    'refused deletion %j creates no success receipt',
+    async (options, reason) => {
+      const stub = stubSql(false, options)
+      const library = new PostgresLibrary(stub.sql, clockOf(1_050, 1_060))
+      expect(await library.softDeleteVersion(authority)).toEqual({
+        ok: false,
+        reason,
+      })
+      expect(stub.committedAudits).toEqual([])
+      expect(stub.queries.join('\n')).not.toContain(
+        'INSERT INTO farm.library_version_delete_audit',
+      )
+    },
+  )
+
+  test('audit SQL failure rejects the callback before storage-unavailable translation', async () => {
+    const stub = stubSql(false, { failAudit: true })
+    const library = new PostgresLibrary(stub.sql, clockOf(1_050, 1_060))
+    expect(await library.softDeleteVersion(authority)).toEqual({
+      ok: false,
+      reason: 'storage-unavailable',
+    })
+    expect(stub.settled).toEqual(['rejected'])
+    expect(stub.committedAudits).toEqual([])
+    expect(stub.queries.join('\n')).toContain('UPDATE farm.library_versions')
+    expect(stub.queries.join('\n')).toContain(
+      'INSERT INTO farm.library_version_delete_audit',
+    )
+    expect(stub.queries.join('\n')).not.toContain(
+      'UPDATE farm.account_sessions',
+    )
   })
 })
 

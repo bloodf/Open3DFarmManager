@@ -229,6 +229,40 @@ PostgreSQL, browser, journey, hardware, or final acceptance run is part of this
 backend slice. Item deletion, replay audit, and UI callers remain separate work,
 and #993 stays open.
 
+### Existing version soft-delete audit
+
+A successful explicit `DELETE /versions/{id}` inserts one receipt in
+`farm.library_version_delete_audit` in the same scoped SQL transaction as the
+conditional `deleted_at` UPDATE. The receipt records farm, returned version and
+item identities, the authenticated account from `scoped()`, and its trusted
+clock reading. Client actor and time properties are not used. Existing
+responses, roles, farm/session checks, retention and physical deletion behavior
+are unchanged. Automatic retention marking does not create this explicit-delete
+receipt. No replay, printer or source authorization is added here.
+
+Denied, unauthorized, missing and already-deleted requests create no successful
+deletion receipt. An audit INSERT failure rejects the transaction callback and
+retains the existing `storage-unavailable` response. Authority loss or clock
+regression after the mutation and audit also rejects that callback before
+translation to `unauthorized`. There is no automatic retry.
+
+Additive migration `0130_library_version_delete_audit` follows existing
+append-only audit patterns and stable farm/item/version foreign keys. The
+application library role receives INSERT only, with no SELECT, UPDATE, DELETE
+or TRUNCATE privilege. Integration credentials gain no privilege. Receipts
+contain no bearer/session secrets or file bytes. The down migration locks the
+table and refuses to discard populated evidence; a code rollback can leave the
+additive table in place.
+
+The production-store SQL mocks in `tests/unit/library-routes.test.ts` cover
+trusted receipt values, refused/repeated deletion, audit failure and rejection
+after mutation/audit on authority loss. They prove callback and SQL statement
+behavior, not live PostgreSQL locking or durable rollback. Real database
+assertions in `scripts/test-postgres-library.ts` remain held for the deferred
+integration gate, including actual audit failure and authority-loss rollback
+and role privileges. No PostgreSQL or migration execution is claimed. #993
+remains open.
+
 ### Tag suggestions API
 
 The backend core of [#993](https://github.com/bloodf/Open3DFarmManager/issues/993)

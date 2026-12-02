@@ -127,6 +127,52 @@ export async function readIntegrationLibraryItem(
   }
 }
 
+/** True when an If-None-Match value names this ETag (weak comparison) or `*`. */
+function matchesEtag(header: string | null, etag: string) {
+  if (header === null) return false
+  return header
+    .split(',')
+    .map((tag) => tag.trim())
+    .some((tag) => tag === '*' || tag === etag || tag === `W/${etag}`)
+}
+
+/**
+ * GET /library/versions/{versionId}/thumbnail. The service authorizes before
+ * any image metadata, ETag or 304 is produced. The ETag is the version's
+ * immutable file hash. Every use revalidates, so a revoked grant stops a
+ * cached copy from being reused.
+ */
+export async function readIntegrationLibraryThumbnail(
+  request: Request,
+  principal: IntegrationPrincipal,
+  versionId: string,
+  headers?: HeadersInit,
+) {
+  if (new URL(request.url).search)
+    return integrationProblem('invalid-request', headers)
+  try {
+    const { service } = await runtimeService()
+    const result = await service.thumbnail(principal, versionId.toLowerCase())
+    if (!result.ok) return problem(result.problem, headers)
+    const etag = `"${result.value.sha256}"`
+    const responseHeaders = new Headers(headers)
+    responseHeaders.set('cache-control', 'private, no-cache')
+    responseHeaders.set('etag', etag)
+    responseHeaders.set('vary', 'Authorization')
+    responseHeaders.set('x-content-type-options', 'nosniff')
+    if (matchesEtag(request.headers.get('if-none-match'), etag))
+      return new Response(null, { status: 304, headers: responseHeaders })
+    responseHeaders.set('content-type', result.value.mimeType)
+    responseHeaders.set('content-length', String(result.value.bytes.length))
+    return new Response(result.value.bytes, {
+      status: 200,
+      headers: responseHeaders,
+    })
+  } catch {
+    return integrationProblem('service-unavailable', headers)
+  }
+}
+
 export async function readIntegrationLibrarySettings(
   request: Request,
   principal: IntegrationPrincipal,

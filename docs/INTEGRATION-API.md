@@ -448,6 +448,41 @@ Connector prints the stored file and refuses a printer the file does not fit.
 Operator approval of a held replay sends the same `start_library_print` command,
 and rejects the job if its library version was removed meanwhile.
 
+### Library version thumbnails
+
+`GET /library/versions/{versionId}/thumbnail` is an additive v1 route. It
+needs `library:read` on a farm-wide grant for the version's farm, like
+`GET /library/{itemId}`; `library:write` alone answers 403 and a printer-only
+grant answers 404. It returns the PNG or JPEG thumbnail stored with the
+version, as the original bytes with its exact `Content-Type`
+(`image/png` or `image/jpeg`, at most 256 KiB). Other image types are never
+served.
+
+| Status | When                                                                                   |
+| ------ | -------------------------------------------------------------------------------------- |
+| 200    | Thumbnail bytes.                                                                       |
+| 304    | `If-None-Match` matches the `ETag` (exact tag, a list containing it, or `*`). No body. |
+| 400    | `invalid-request`: the version ID is not a UUID, or a query string is present.         |
+| 401    | `invalid-token`.                                                                       |
+| 403    | `insufficient-scope`: the token lacks `library:read`.                                  |
+| 404    | `not-found`: unknown, other-farm, deleted, or no valid stored thumbnail.               |
+| 503    | `service-unavailable`: library storage is unavailable.                                 |
+
+The token and grant are checked before any image metadata, `ETag` or `304`,
+including for `If-None-Match: *`. The `ETag` is the quoted SHA-256 of the
+version's immutable file (its `sha256`), not a hash of the image. Responses
+carry `Cache-Control: private, no-cache`, `Vary: Authorization` and
+`X-Content-Type-Options: nosniff`, so every reuse revalidates and a revoked
+grant stops a cached copy.
+
+The thumbnail comes from stored version metadata in both storage modes; no
+file, Connector or printer is contacted. A non-deleted version keeps its
+thumbnail after retention purges its file, while a replay of that version is
+still refused. `POST /library` stores the thumbnail embedded in a new G-code
+or 3MF upload. Versions stored earlier are not rewritten and answer 404. The
+JSON shapes of `GET /library`, `GET /library/{itemId}` and `POST /library`
+are unchanged and never include thumbnail data.
+
 ### Resin artifacts
 
 `GET /library?farmId=…` publishes `resinArtifactFormats`. Each entry

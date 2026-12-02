@@ -113,7 +113,10 @@ import {
   type Outcome,
   type Scenario,
 } from '../helpers/api-v1-contract/scenarios.ts'
-import { validateValue } from '../helpers/api-v1-contract/schema.ts'
+import {
+  validateContent,
+  validateValue,
+} from '../helpers/api-v1-contract/schema.ts'
 import {
   operations,
   resolveRef,
@@ -849,15 +852,15 @@ function violationsOf(op: OperationSpec, scenario: Scenario, outcome: Outcome) {
     const actual = mediaType(result.headers.get('content-type'))
     if (!actual || !types.includes(actual))
       out.push(`content-type ${actual} not in ${types.join(', ')}`)
-    else if (result.json === undefined) out.push('body is not JSON')
     else {
       const schema = response.content[actual] as Schema
-      out.push(...validateValue(schema, result.json))
+      out.push(...validateContent(schema, result))
       if (
-        (op.key.endsWith('/actions') && !op.key.includes('/environment/')) ||
+        result.json !== undefined &&
+        ((op.key.endsWith('/actions') && !op.key.includes('/environment/')) ||
         op.key === 'GET /actions/{actionId}'
           ? Number(response.status) < 300
-          : false
+          : false)
       )
         out.push(...actionArgsViolations(result.json))
     }

@@ -33,6 +33,7 @@ const MAX_PAGE = 100
 
 export type LibraryStore = Pick<
   PostgresLibrary,
+  | 'requestReplay'
   | 'getItemMetadata'
   | 'updateItemMetadata'
   | 'getSettings'
@@ -90,6 +91,7 @@ export type LibraryOperation =
   | 'tags'
   | 'upload'
   | 'get'
+  | 'replay-request'
   | 'replay-source'
   | 'thumbnail'
   | 'delete'
@@ -105,6 +107,7 @@ const METHOD: Record<LibraryOperation, string> = {
   upload: 'POST',
   get: 'GET',
   'replay-source': 'GET',
+  'replay-request': 'POST',
   thumbnail: 'GET',
   delete: 'DELETE',
   versions: 'GET',
@@ -112,6 +115,7 @@ const METHOD: Record<LibraryOperation, string> = {
   'settings-update': 'PUT',
 }
 const MUTATIONS: LibraryOperation[] = [
+  'replay-request',
   'upload',
   'delete',
   'settings-update',
@@ -177,6 +181,13 @@ function failure(
       })
   }
 }
+
+const replayRequestBody = z.strictObject({
+  versionId: z.string().regex(inventoryUuid),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  printerAssignmentId: z.string().regex(inventoryUuid),
+  plate: z.number().int().min(1).max(1000),
+})
 
 const settingsBody = z.strictObject({
   storageMode: z.enum(['server', 'connector']).optional(),
@@ -586,6 +597,28 @@ export async function libraryRoutes(
   }
 
   if (operation === 'upload') return upload(event, runtime, authority)
+
+  if (operation === 'replay-request') {
+    if (
+      event.req.headers.get('content-type')?.split(';')[0]?.trim() !==
+      'application/json'
+    )
+      throw createError({ status: 415, message: 'Envie os dados em JSON.' })
+    const length = event.req.headers.get('content-length')
+    if (length !== null && (!/^\d{1,6}$/.test(length) || Number(length) > 4096))
+      throw createError({ status: 413, message: 'Solicitação muito grande.' })
+    const body = replayRequestBody.safeParse(
+      await readPrinterAssignmentBody(event.req),
+    )
+    if (!body.success) throw invalid()
+    const result = await runtime.store.requestReplay({
+      ...authority,
+      ...body.data,
+    })
+    if (!result.ok) return failure(result.reason, true)
+    const { ok: _ok, ...receipt } = result
+    return receipt
+  }
 
   if (operation === 'item-metadata') {
     const result = await runtime.store.getItemMetadata({

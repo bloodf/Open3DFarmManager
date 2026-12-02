@@ -186,12 +186,7 @@ function selectionFixture(t) {
   git(root, 'checkout', '--quiet', '-b', 'change', fork)
   write(root, 'tests/node/modified.test.ts', '// modified again\n')
   rmSync(join(root, 'tests/node/removed.test.ts'))
-  git(
-    root,
-    'mv',
-    'tests/node/renamed.test.ts',
-    'tests/node/renamed-to.test.ts',
-  )
+  git(root, 'mv', 'tests/node/renamed.test.ts', 'tests/node/renamed-to.test.ts')
   write(root, 'tests/helpers/shared.ts', 'export const related = 1\n')
   write(root, 'README.md', 'docs only\n')
   write(root, 'scripts/test-local-ci-regression.mjs', '// regression\n')
@@ -245,6 +240,14 @@ exec "$REGRESSION_REAL_NODE" "$@"
     { mode: 0o755 },
   )
   writeFileSync(
+    join(bin, 'npm'),
+    `#!/usr/bin/env bash
+printf 'npm %s\\n' "$*" >> "$STUB_CALLS"
+exit 0
+`,
+    { mode: 0o755 },
+  )
+  writeFileSync(
     join(bin, 'npx'),
     `#!/usr/bin/env bash
 printf 'npx %s\\n' "$*" >> "$STUB_CALLS"
@@ -262,31 +265,35 @@ exit "\${STUB_VITEST_STATUS:-0}"
   )
   return bin
 }
-function changed(root, args, env = {}) {
+function stubbed(root, command, args, env) {
   const calls = join(root, '.stub-calls')
   writeFileSync(calls, '')
-  const result = spawnSync(
-    'bash',
-    ['scripts/test-local-ci.sh', '--changed-tests', ...args],
-    {
-      cwd: root,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        PATH: `${stubRunners(root)}:${process.env.PATH}`,
-        REGRESSION_REAL_NODE: process.execPath,
-        STUB_CALLS: calls,
-        TMPDIR: root,
-        GITHUB_STEP_SUMMARY: '',
-        ...env,
-      },
+  const result = spawnSync(command, args, {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: `${stubRunners(root)}:${process.env.PATH}`,
+      REGRESSION_REAL_NODE: process.execPath,
+      STUB_CALLS: calls,
+      TMPDIR: root,
+      GITHUB_STEP_SUMMARY: '',
+      ...env,
     },
-  )
+  })
   const recorded = readFileSync(calls, 'utf8')
     .split('\n')
     .filter(Boolean)
     .map((line) => line.replace(/--json=\S+/, '--json=LIST'))
   return { ...result, calls: recorded }
+}
+function changed(root, args, env = {}) {
+  return stubbed(
+    root,
+    'bash',
+    ['scripts/test-local-ci.sh', '--changed-tests', ...args],
+    env,
+  )
 }
 function selection(stdout) {
   const entries = stdout
@@ -393,15 +400,32 @@ function jobs(workflow) {
 }
 const heldCommand =
   /check:all|npm run test|playwright|postgresql-17|test-rtc-farm-acceptance|desktop:check|docker (?:build|compose|run)|node --test|sim:|-cli\.ts|bash scripts\/test-local-ci\.sh\s*$/m
+// check:all, whole unit suites and the unconditional selftest never run from a
+// workflow, owner-declared completion included.
+const wholeUnitSuite =
+  /check:all|npm (?:run )?test(?:\s|$)|test:node|test:rtsp-supervisor|vitest run|bash scripts\/test-local-ci\.sh\s*$/m
 
 test('workflows hold acceptance behind the default-closed owner declaration', () => {
   let held = 0
   for (const workflow of ['ci.yml', 'sim.yml', 'desktop-check.yml']) {
     const path = join(source, '.github/workflows', workflow)
     const text = readFileSync(path, 'utf8')
+    // Only the owner's repository variable declares completion: no workflow
+    // env, dispatch input or pull request can set it for itself.
     assert.doesNotMatch(text, /OPENFARM_WHOLE_PROJECT_COMPLETION:/)
+    assert.doesNotMatch(text, /^\s+inputs:/m)
+    for (const line of text.split('\n')) {
+      if (line.includes('OPENFARM_WHOLE_PROJECT_COMPLETION')) {
+        assert.equal(line.trim().replace(/^(?:- )?if: /, ''), guard)
+      }
+    }
     for (const [name, job] of Object.entries(jobs(workflow))) {
       for (const step of job.steps) {
+        assert.doesNotMatch(
+          step.text,
+          wholeUnitSuite,
+          `${workflow} ${name} runs a whole unit suite:\n${step.text}`,
+        )
         if (!heldCommand.test(step.text)) continue
         held += 1
         assert.ok(
@@ -412,6 +436,9 @@ test('workflows hold acceptance behind the default-closed owner declaration', ()
     }
   }
   assert.ok(held >= 20, `expected the held acceptance steps, saw ${held}`)
+  const desktop = jobs('desktop-check.yml')['desktop-check'].steps
+  const skip = 'desktop:check -- --skip vitest,test-node,rtsp-supervisor '
+  assert.ok(desktop.some((step) => step.text.includes(skip)))
 })
 
 test('code jobs keep lint, typecheck, build, CLI and exact tests on both pins', () => {
@@ -424,29 +451,134 @@ test('code jobs keep lint, typecheck, build, CLI and exact tests on both pins', 
     assert.equal(condition, undefined)
     assert.match(steps[0].text, /fetch-depth: 0/)
     assert.match(steps[1].text, new RegExp(`node-version: '${pin}'`))
+    // The exact unit gate has no condition: completion never turns it off.
+    const exact = steps.find((step) => step.text.includes('--changed-tests'))
     assert.deepEqual(
       steps
         .filter((step) => step.run && step.if === undefined)
-        .map((step) => step.run),
+        .map((step) => (step === exact ? 'exact gate' : step.run)),
       [
         'npm ci --ignore-scripts',
         'npm run lint',
         'npm run typecheck',
+        'exact gate',
         'npm run build',
         'node packages/connector/dist/cli.js --version',
       ],
     )
-    const exact = steps.find((step) => step.run?.includes('--changed-tests'))
-    assert.equal(exact?.if, `\${{ !(${guard}) }}`)
-    assert.equal(
-      exact.run,
-      'bash scripts/test-local-ci.sh --changed-tests "$CHANGED_BASE" "$CHANGED_HEAD"',
+    assert.match(
+      exact.text,
+      /bash scripts\/test-local-ci\.sh --changed-tests "\$CHANGED_BASE" "\$CHANGED_HEAD"\n/,
     )
     assert.match(
       exact.text,
       /CHANGED_BASE: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.before \}\}/,
     )
-    const checkAll = steps.find((step) => step.run === 'npm run check:all')
-    assert.equal(checkAll?.if, guard)
+    assert.equal(gateScript(name), gateScript('code'))
+    // After completion, only named non-unit acceptance commands run.
+    assert.deepEqual(
+      steps.filter((step) => step.if === guard).map((step) => step.run),
+      [
+        '|',
+        'npm run test:postgres:security',
+        'npm run test:go',
+        'node --test --test-concurrency=1 tools/rtsp-ingest/supervisor/process.test.ts',
+        'npm run test:rtsp-framing',
+      ],
+    )
+    assert.deepEqual(
+      steps.filter((step) => step.if !== undefined && step.if !== guard),
+      [],
+    )
+  }
+})
+
+// Runs the exact-gate step from ci.yml the way GitHub runs a bash step.
+function gateScript(job) {
+  const { steps } = jobs('ci.yml')[job]
+  const step = steps.find((each) => each.text.includes('--changed-tests'))
+  const block = /run: \|\n((?: {10}.*\n)+)/.exec(step.text)[1]
+  return block.replaceAll(/^ {10}/gm, '')
+}
+function gate(root, env) {
+  return stubbed(
+    root,
+    'bash',
+    ['--noprofile', '--norc', '-eo', 'pipefail', '-c', gateScript('code')],
+    env,
+  )
+}
+const completion = {
+  GITHUB_EVENT_NAME: 'workflow_dispatch',
+  GITHUB_REF: 'refs/heads/main',
+  OPENFARM_WHOLE_PROJECT_COMPLETION: 'owner-declared-100',
+  CHANGED_BASE: '',
+}
+const exactCalls = [
+  'npx --no-install vitest list --filesOnly --json=LIST tests/unit/added.test.ts',
+  'npx --no-install vitest run tests/unit/added.test.ts',
+  nodeCall,
+]
+
+test('ordinary and owner-declared completion runs keep the same exact selection', (t) => {
+  const { root, base, head } = selectionFixture(t)
+  for (const [context, env] of [
+    ['pull request', { GITHUB_EVENT_NAME: 'pull_request', CHANGED_BASE: base }],
+    ['push', { GITHUB_EVENT_NAME: 'push', CHANGED_BASE: base }],
+    [
+      'pull request declaring completion for itself',
+      {
+        GITHUB_EVENT_NAME: 'pull_request',
+        CHANGED_BASE: base,
+        OPENFARM_WHOLE_PROJECT_COMPLETION: 'owner-declared-100',
+      },
+    ],
+    ['owner-declared completion', completion],
+  ]) {
+    const result = gate(root, { ...env, CHANGED_HEAD: head })
+    assert.equal(result.status, 0, `${context}: ${result.stdout}`)
+    assert.deepEqual(result.calls, exactCalls, context)
+    assert.deepEqual(selection(result.stdout), expectedSelection, context)
+    assert.match(result.stdout, /deferred, not waived/)
+  }
+})
+
+test('the workflow gate fails closed without a usable base', (t) => {
+  const { root, head } = selectionFixture(t)
+  git(root, 'checkout', '--quiet', '--orphan', 'unrelated')
+  const orphan = commit(root, 'root commit')
+  for (const env of [
+    { GITHUB_EVENT_NAME: 'pull_request', CHANGED_BASE: '', CHANGED_HEAD: head },
+    {
+      GITHUB_EVENT_NAME: 'push',
+      CHANGED_BASE: '0'.repeat(40),
+      CHANGED_HEAD: head,
+    },
+    { ...completion, CHANGED_HEAD: orphan },
+    { ...completion, CHANGED_HEAD: 'e'.repeat(40) },
+  ]) {
+    const result = gate(root, env)
+    assert.equal(result.status, 2, `${JSON.stringify(env)}: ${result.stderr}`)
+    assert.match(result.stderr, /FAIL CLOSED/)
+    assert.deepEqual(result.calls, [])
+  }
+})
+
+test('no changed test file is an explicit skip that runs nothing', (t) => {
+  const { root, head } = selectionFixture(t)
+  write(root, 'README.md', 'docs again\n')
+  const docs = commit(root, 'docs only')
+  for (const result of [
+    changed(root, [head, docs]),
+    changed(root, [docs, docs]),
+    gate(root, { ...completion, CHANGED_HEAD: docs }),
+  ]) {
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    assert.match(
+      result.stdout,
+      /^SKIPPED: no test file was added or modified; no unit test ran\.$/m,
+    )
+    assert.doesNotMatch(result.stdout, /^(node|vitest|selftest) /m)
+    assert.deepEqual(result.calls, [])
   }
 })

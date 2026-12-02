@@ -12,6 +12,14 @@ import type { IntegrationPrincipal } from '../utils/integration-auth.ts'
 import { uuidPattern } from '../utils/integration-auth.ts'
 import { ingest, type RangeSource } from '../utils/library/ingest.ts'
 import {
+  normalizeItemMetadataPatch,
+  type ItemMetadataPatch,
+  type ItemMetadataReceipt,
+  type ItemMetadataUpdate,
+  type LibraryItemMetadata,
+  type NormalizedItemMetadataPatch,
+} from '../utils/library/item-metadata.ts'
+import {
   checkQuota,
   defaultQuotaBytes,
   type StorageMode,
@@ -80,7 +88,7 @@ export interface LibraryAudit {
   action: 'library.changed'
   resourceType: 'library'
   resourceId: string
-  outcome: 'created' | 'accepted' | 'held'
+  outcome: 'created' | 'accepted' | 'held' | 'succeeded'
   details: Record<string, string | number | boolean | null>
 }
 export interface LibraryVersionEvent {
@@ -99,6 +107,7 @@ export type LibraryProblem =
   | 'unsupported-media-type'
   | 'service-unavailable'
   | 'insufficient-scope'
+  | 'metadata-revision-stale'
 
 export type LibraryResult<T> =
   | { ok: true; value: T }
@@ -143,6 +152,43 @@ export interface LibraryThumbnailView {
   bytes: Uint8Array<ArrayBuffer>
 }
 
+/** Public view of an item's mutable metadata. */
+export interface LibraryItemMetadataView {
+  id: string
+  farmId: string
+  title: string
+  tags: string[]
+  notes: string
+  metadataRevision: number
+}
+
+/** The farm and item a metadata read or change addresses, already authorized. */
+export interface ItemMetadataLocation {
+  farmId: string
+  itemId: string
+}
+
+/**
+ * Item metadata for integration apps. Archived items are concealed. Nothing
+ * here reads file bytes, changes versions or contacts a Connector.
+ */
+export interface IntegrationItemMetadataStore {
+  /** Farm of an unarchived item, or null when there is none. */
+  farmOf(itemId: string): Promise<string | null>
+  read(location: ItemMetadataLocation): Promise<LibraryItemMetadata | null>
+  /**
+   * Compare-and-set change. `audit` names the app audit entry; the store keeps
+   * the change only when that entry is stored in the same transaction.
+   */
+  update(
+    input: ItemMetadataLocation & {
+      patch: NormalizedItemMetadataPatch
+      audit: (receipt: ItemMetadataReceipt) => LibraryAudit
+      now: number
+    },
+  ): Promise<ItemMetadataUpdate>
+}
+
 export interface IntegrationLibraryStore {
   getMode(farmId: string): Promise<StorageMode>
   setMode(farmId: string, mode: StorageMode, now: number): Promise<void>
@@ -182,6 +228,11 @@ export interface IntegrationLibraryStore {
    * `service-unavailable` when absent.
    */
   thumbnail?(versionId: string): Promise<LibraryThumbnailRecord | null>
+  /**
+   * Mutable item metadata. Optional for stores that predate it; the service
+   * answers `service-unavailable` when absent.
+   */
+  readonly itemMetadata?: IntegrationItemMetadataStore
 }
 
 export interface LibraryPage {
@@ -301,6 +352,59 @@ export function decodeLibraryThumbnail(thumbnail: {
   return { mimeType, bytes: new Uint8Array(bytes) }
 }
 
+function metadataViewOf(
+  farmId: string,
+  item: LibraryItemMetadata,
+): LibraryItemMetadataView {
+  return {
+    id: item.id,
+    farmId,
+    title: item.title,
+    tags: item.tags,
+    notes: item.notes,
+    metadataRevision: item.metadataRevision,
+  }
+}
+
+/** App audit entry of an applied metadata change: field names, never contents. */
+function metadataAuditOf(
+  appId: string,
+  receipt: ItemMetadataReceipt,
+): LibraryAudit {
+  return {
+    farmId: receipt.farmId,
+    appId,
+    action: 'library.changed',
+    resourceType: 'library',
+    resourceId: receipt.itemId,
+    outcome: 'succeeded',
+    details: {
+      status: 'item.metadata',
+      priorRevision: receipt.priorRevision,
+      newRevision: receipt.newRevision,
+      fields: receipt.fields.join(','),
+    },
+  }
+}
+
+function metadataProblemOf(
+  reason: Extract<ItemMetadataUpdate, { ok: false }>['reason'],
+): LibraryProblem {
+  switch (reason) {
+    case 'not-found':
+      return 'not-found'
+    case 'stale-revision':
+      return 'metadata-revision-stale'
+    // The revision cannot grow past the safe-integer limit; nothing changed.
+    case 'revision-exhausted':
+      return 'service-unavailable'
+    default: {
+      const exhaustive: never = reason
+      return exhaustive
+    }
+  }
+}
+
 function itemOf(row: LibraryItemView): LibraryItemView {
   return {
     id: row.id,
@@ -406,6 +510,78 @@ export class IntegrationLibraryService {
         ok: true,
         value: { versionId, sha256: record.sha256, ...decoded },
       }
+    } catch {
+      return fail('service-unavailable')
+    }
+  }
+
+  /**
+   * An item's current mutable metadata under a farm-wide `library:read` grant.
+   * The grant is checked before the metadata is read.
+   */
+  async itemMetadata(
+    principal: IntegrationPrincipal,
+    itemId: string,
+  ): Promise<LibraryResult<LibraryItemMetadataView>> {
+    if (!principal.scopes.includes('library:read'))
+      return fail('insufficient-scope')
+    if (!uuidPattern.test(itemId)) return fail('invalid-request')
+    const store = this.store.itemMetadata
+    if (!store) return fail('service-unavailable')
+    try {
+      const farmId = await store.farmOf(itemId)
+      if (!farmId || !farmWide(principal, 'library:read', farmId))
+        return fail('not-found')
+      const item = await store.read({ farmId, itemId })
+      if (!item) return fail('not-found')
+      return { ok: true, value: metadataViewOf(farmId, item) }
+    } catch {
+      return fail('service-unavailable')
+    }
+  }
+
+  /**
+   * Compare-and-set change of title, tags or notes under a farm-wide
+   * `library:write` grant. The change and its app audit entry commit together;
+   * versions, hashes, sizes and file bytes are never touched. Not retried: after
+   * a lost response the caller reads the item again.
+   */
+  async updateItemMetadata(
+    principal: IntegrationPrincipal,
+    itemId: string,
+    change: ItemMetadataPatch,
+  ): Promise<LibraryResult<LibraryItemMetadataView>> {
+    if (!principal.scopes.includes('library:write'))
+      return fail('insufficient-scope')
+    if (!uuidPattern.test(itemId)) return fail('invalid-request')
+    const patch = normalizeItemMetadataPatch(change)
+    if (!patch) return fail('invalid-request')
+    const store = this.store.itemMetadata
+    if (!store) return fail('service-unavailable')
+    try {
+      const farmId = await store.farmOf(itemId)
+      if (!farmId || !farmWide(principal, 'library:write', farmId))
+        return fail('not-found')
+      const audit = (receipt: ItemMetadataReceipt) =>
+        metadataAuditOf(principal.appId, receipt)
+      const result = await store.update({
+        farmId,
+        itemId,
+        patch,
+        audit,
+        now: this.now(),
+      })
+      if (!result.ok) return fail(metadataProblemOf(result.reason))
+      this.audits.push(
+        audit({
+          farmId,
+          itemId,
+          priorRevision: patch.expectedMetadataRevision,
+          newRevision: result.item.metadataRevision,
+          fields: patch.fields,
+        }),
+      )
+      return { ok: true, value: metadataViewOf(farmId, result.item) }
     } catch {
       return fail('service-unavailable')
     }
@@ -787,6 +963,81 @@ export class MemoryLibraryStore implements IntegrationLibraryStore {
         ? { mimeType: thumbnail.mimeType, data: thumbnail.data }
         : null,
     }
+  }
+
+  /** Item metadata beside the version rows; a title change is applied to them. */
+  readonly metadata = new Map<
+    string,
+    { tags: string[]; notes: string; metadataRevision: number }
+  >()
+  /** Audit entries kept with an applied metadata change. */
+  readonly metadataAudits: LibraryAudit[] = []
+  /** Refuses the metadata audit, which must leave the item unchanged. */
+  failMetadataAudit = false
+
+  private metadataOf(
+    farmId: string,
+    itemId: string,
+  ): LibraryItemMetadata | null {
+    const row = this.rows.find(
+      (entry) => entry.itemId === itemId && entry.farmId === farmId,
+    )
+    if (!row) return null
+    const kept = this.metadata.get(itemId) ?? {
+      tags: [],
+      notes: '',
+      metadataRevision: 0,
+    }
+    return {
+      id: itemId,
+      title: row.title,
+      tags: kept.tags,
+      archived: false,
+      createdAt: row.createdAt,
+      notes: kept.notes,
+      metadataRevision: kept.metadataRevision,
+    }
+  }
+
+  readonly itemMetadata: IntegrationItemMetadataStore = {
+    farmOf: async (itemId) =>
+      this.rows.find((entry) => entry.itemId === itemId)?.farmId ?? null,
+    read: async ({ farmId, itemId }) => this.metadataOf(farmId, itemId),
+    update: async ({ farmId, itemId, patch, audit }) => {
+      const current = this.metadataOf(farmId, itemId)
+      if (!current) return { ok: false, reason: 'not-found' }
+      if (current.metadataRevision !== patch.expectedMetadataRevision)
+        return { ok: false, reason: 'stale-revision' }
+      if (current.metadataRevision >= Number.MAX_SAFE_INTEGER)
+        return { ok: false, reason: 'revision-exhausted' }
+      const item: LibraryItemMetadata = {
+        ...current,
+        title: patch.title ?? current.title,
+        tags: patch.tags ?? current.tags,
+        notes: patch.notes ?? current.notes,
+        metadataRevision: current.metadataRevision + 1,
+      }
+      // The audit is stored first: a refused audit leaves the item unchanged.
+      const entry = audit({
+        farmId,
+        itemId,
+        priorRevision: current.metadataRevision,
+        newRevision: item.metadataRevision,
+        fields: patch.fields,
+      })
+      if (this.failMetadataAudit) throw new Error('audit storage unavailable')
+      this.metadataAudits.push(entry)
+      this.metadata.set(itemId, {
+        tags: item.tags,
+        notes: item.notes,
+        metadataRevision: item.metadataRevision,
+      })
+      this.rows.forEach((row, index) => {
+        if (row.itemId === itemId)
+          this.rows[index] = { ...row, title: item.title }
+      })
+      return { ok: true, item }
+    },
   }
 
   /** Test seed. `bytes` are kept only in server mode. */

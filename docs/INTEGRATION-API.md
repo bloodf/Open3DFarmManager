@@ -483,6 +483,54 @@ or 3MF upload. Versions stored earlier are not rewritten and answer 404. The
 JSON shapes of `GET /library`, `GET /library/{itemId}` and `POST /library`
 are unchanged and never include thumbnail data.
 
+### Library item metadata
+
+`GET /library/{itemId}/metadata` (`library:read`) and
+`PATCH /library/{itemId}/metadata` (`library:write`) are additive v1 routes
+for the item's mutable title, tags and notes, the same fields the farm
+library's item editor changes. Both need a farm-wide grant for the item's
+farm. Responses are `Cache-Control: no-store` and carry exactly:
+
+```json
+{
+  "id": "…",
+  "farmId": "…",
+  "title": "Bracket",
+  "tags": ["PLA"],
+  "notes": "Brim on",
+  "metadataRevision": 3
+}
+```
+
+A change sends `expectedMetadataRevision` from the last read and at least one
+of `title`, `tags` and `notes`; omitted fields are kept. The rules match the
+item editor: the title is trimmed to 1-200 characters, tags are trimmed with
+empty and exact duplicate tags removed (at most 32, each at most 64
+characters), notes are at most 2000 characters, and control or surrogate
+characters are refused in the title and tags. The body is JSON of at most
+32 KiB.
+
+| Status | When                                                                                                       |
+| ------ | ---------------------------------------------------------------------------------------------------------- |
+| 200    | Current metadata (`GET`), or the metadata after the change (`PATCH`).                                      |
+| 400    | `invalid-request`: item ID not a UUID, query string, unknown field, no field to change, or a limit broken. |
+| 401    | `invalid-token`.                                                                                           |
+| 403    | `insufficient-scope`: the token lacks the route's scope.                                                   |
+| 404    | `not-found`: unknown, archived or other-farm item, or a printer-only grant. Existence is not revealed.     |
+| 409    | `metadata-revision-stale` (`PATCH`): the revision changed. Nothing was changed; read the item again.       |
+| 413    | `payload-too-large` (`PATCH`): body over 32 KiB.                                                           |
+| 415    | `unsupported-media-type` (`PATCH`): not `application/json`.                                                |
+| 503    | `service-unavailable`: library storage, or the change's audit entry, could not be stored.                  |
+
+Each change increments `metadataRevision` by one and stores an app audit entry
+(`library.changed` on the item, with the prior and new revision and the
+changed field names, never the notes) in the same transaction; without the
+audit entry nothing changes. The compare-and-set revision replaces an
+`Idempotency-Key`. A change is never retried automatically: after a lost
+response, read the item again and decide whether to send a new change.
+Versions, hashes, sizes and extracted file metadata never change, and no file
+or Connector is read, in either storage mode.
+
 ### Resin artifacts
 
 `GET /library?farmId=…` publishes `resinArtifactFormats`. Each entry

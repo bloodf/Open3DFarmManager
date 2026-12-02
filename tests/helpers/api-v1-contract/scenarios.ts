@@ -1736,6 +1736,174 @@ export const fixtures: Record<string, Fixture> = {
     missing: () => ({ method: 'GET', path: `/library/${ids.unknown}` }),
     fault: 'library-runtime',
   },
+  'GET /library/{itemId}/metadata': {
+    scopes: ['library:read'],
+    success: '200',
+    valid: () => ({ method: 'GET', path: metadataPath(ids.itemB) }),
+    more: [
+      {
+        name: 'server-held item',
+        run: (world) =>
+          asApp(world, farm(['library:read']), () => ({
+            method: 'GET',
+            path: metadataPath(SERVER_ITEM),
+          })),
+      },
+    ],
+    bad: () => ({ method: 'GET', path: metadataPath('not-a-uuid') }),
+    missing: () => ({ method: 'GET', path: metadataPath(ids.unknown) }),
+    fault: 'library-runtime',
+    extra: {
+      '400': [
+        {
+          name: 'unexpected query parameter',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${metadataPath(ids.itemB)}?fields=title`,
+            })),
+        },
+      ],
+      '404': [
+        {
+          name: 'item of another farm',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: metadataPath(seedForeignItem(world)),
+            })),
+        },
+        {
+          name: 'printer-only grant',
+          run: (world) =>
+            asApp(world, [{ scopes: ['library:read'], printerId: P }], () => ({
+              method: 'GET',
+              path: metadataPath(ids.itemB),
+            })),
+        },
+      ],
+    },
+  },
+  'PATCH /library/{itemId}/metadata': {
+    scopes: ['library:write'],
+    success: '200',
+    valid: () => metadataPatch(ids.itemB, { title: 'Renamed' }),
+    more: [
+      {
+        name: 'tags and notes of a server-held item',
+        run: (world) =>
+          asApp(world, farm(['library:write']), () =>
+            metadataPatch(SERVER_ITEM, {
+              tags: [' PLA ', 'PLA', ''],
+              notes: 'Brim on',
+            }),
+          ),
+      },
+    ],
+    bad: () => metadataPatch('not-a-uuid', { title: 'Renamed' }),
+    missing: () => metadataPatch(ids.unknown, { title: 'Renamed' }),
+    fault: 'library-runtime',
+    extra: {
+      '400': [
+        {
+          name: 'no field to change',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () =>
+              metadataPatch(ids.itemB, {}),
+            ),
+        },
+        {
+          name: 'unknown field',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () =>
+              metadataPatch(ids.itemB, { title: 'Renamed', sha256: 'ab' }),
+            ),
+        },
+        {
+          name: 'title longer than 200 characters',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () =>
+              metadataPatch(ids.itemB, { title: 'x'.repeat(201) }),
+            ),
+        },
+        {
+          name: 'more than 32 tags',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () =>
+              metadataPatch(ids.itemB, {
+                tags: Array.from({ length: 33 }, (_, index) => `t${index}`),
+              }),
+            ),
+        },
+        {
+          name: 'revision beyond the safe-integer range',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () => ({
+              ...metadataPatch(ids.itemB, { title: 'Renamed' }),
+              body: { expectedMetadataRevision: 2 ** 53, title: 'Renamed' },
+            })),
+        },
+        {
+          name: 'unexpected query parameter',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () => {
+              const request = metadataPatch(ids.itemB, { title: 'Renamed' })
+              return { ...request, path: `${request.path}?force=1` }
+            }),
+        },
+      ],
+      '404': [
+        {
+          name: 'item of another farm',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () =>
+              metadataPatch(seedForeignItem(world), { title: 'Renamed' }),
+            ),
+        },
+        {
+          name: 'printer-only grant',
+          run: (world) =>
+            asApp(world, [{ scopes: ['library:write'], printerId: P }], () =>
+              metadataPatch(ids.itemB, { title: 'Renamed' }),
+            ),
+        },
+      ],
+      '409': [
+        {
+          name: 'stale metadata revision',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () => ({
+              ...metadataPatch(ids.itemB, { title: 'Renamed' }),
+              body: { expectedMetadataRevision: 1, title: 'Renamed' },
+            })),
+        },
+      ],
+      '413': [
+        {
+          name: 'body over 32 KiB',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () => ({
+              method: 'PATCH',
+              path: metadataPath(ids.itemB),
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ notes: 'a'.repeat(33 * 1024) }),
+            })),
+        },
+      ],
+      '415': [
+        {
+          name: 'not JSON',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () => ({
+              method: 'PATCH',
+              path: metadataPath(ids.itemB),
+              headers: { 'content-type': 'text/plain' },
+              body: '{}',
+            })),
+        },
+      ],
+    },
+  },
   'GET /library/versions/{versionId}/thumbnail': {
     scopes: ['library:read'],
     success: '200',
@@ -1843,6 +2011,39 @@ function libraryUpload(farmId: string, name = 'part.gcode') {
     name,
     contentBase64: Buffer.from(`${GCODE}; ${name}\n`).toString('base64'),
   }
+}
+
+/** The world's server-held item. */
+const SERVER_ITEM = 'aaaaaaaa-2222-4222-8222-aaaaaaaaaaa3'
+const FOREIGN_ITEM = 'aaaaaaaa-2222-4222-8222-aaaaaaaaaae1'
+const metadataPath = (itemId: string) => `/library/${itemId}/metadata`
+const metadataPatch = (
+  itemId: string,
+  change: Record<string, unknown>,
+): CallInput => ({
+  method: 'PATCH',
+  path: metadataPath(itemId),
+  body: { expectedMetadataRevision: 0, ...change },
+})
+
+/** Seeds an item in farm B, outside every farm A grant, and returns its id. */
+function seedForeignItem(world: World): string {
+  world.libraryStore.seed({
+    id: 'aaaaaaaa-3333-4333-8333-aaaaaaaaaae1',
+    itemId: FOREIGN_ITEM,
+    farmId: ids.farmB,
+    title: 'foreign',
+    originalName: 'foreign.gcode',
+    kind: 'gcode',
+    sha256: 'ef'.repeat(32),
+    sizeBytes: 64,
+    plateCount: 1,
+    storageLocation: 'connector',
+    agentId: ids.agentB,
+    createdAt: 1,
+    versionNumber: 1,
+  })
+  return FOREIGN_ITEM
 }
 
 const THUMBNAIL_VERSION = 'aaaaaaaa-3333-4333-8333-aaaaaaaaaad1'
@@ -2180,6 +2381,12 @@ function token(): Scenario[] {
       },
     },
   ]
+}
+
+/** Scenarios of one fixture operation only, without building the others. */
+export function scenariosFor(op: string): Scenario[] {
+  const fixture = fixtures[op]
+  return fixture ? authed(op, fixture) : []
 }
 
 export function allScenarios(): Scenario[] {

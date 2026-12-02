@@ -13,6 +13,10 @@ import { authRuntime, type AuthRuntime } from '../auth/runtime.ts'
 import { inventoryUuid } from '../../storage/postgres-connector-inventory.ts'
 import { BlobStoreError, type BlobStore } from './blob-store.ts'
 import { blobSource, defined, ingest, type RangeSource } from './ingest.ts'
+import {
+  ITEM_METADATA_JSON_LIMITS,
+  itemMetadataPatchSchema,
+} from './item-metadata.ts'
 import { libraryRuntime } from './runtime.ts'
 import {
   DEFAULT_TAG_SUGGESTION_LIMIT,
@@ -203,32 +207,6 @@ const text = (max: number) =>
     .min(1)
     .max(max)
     .refine((value) => !/[\p{Cc}\p{Cs}]/u.test(value))
-const itemMetadataBody = z
-  .strictObject({
-    expectedMetadataRevision: z
-      .number()
-      .int()
-      .min(0)
-      .max(Number.MAX_SAFE_INTEGER),
-    title: text(200).optional(),
-    tags: z
-      .array(z.string().trim())
-      .transform((tags) => [...new Set(tags.filter(Boolean))])
-      .refine(
-        (tags) =>
-          tags.length <= 32 &&
-          tags.every((tag) => tag.length <= 64 && !/[\p{Cc}\p{Cs}]/u.test(tag)),
-      )
-      .optional(),
-    notes: z.string().max(2000).optional(),
-  })
-  .refine(
-    (body) =>
-      body.title !== undefined ||
-      body.tags !== undefined ||
-      body.notes !== undefined,
-  )
-
 /** Same bounded JSON boundary as assignment bodies, with the item notes limit. */
 async function readItemMetadataBody(request: Request): Promise<unknown> {
   if (
@@ -236,7 +214,7 @@ async function readItemMetadataBody(request: Request): Promise<unknown> {
     'application/json'
   )
     throw createError({ status: 415, message: 'Envie os dados em JSON.' })
-  const maxBytes = 32768
+  const { maxBytes } = ITEM_METADATA_JSON_LIMITS
   const length = request.headers.get('content-length')
   if (
     length !== null &&
@@ -267,7 +245,7 @@ async function readItemMetadataBody(request: Request): Promise<unknown> {
     }
     return parseBoundedJson(
       new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)),
-      { maxBytes, maxValues: 40, maxDepth: 3, maxStringChars: 2000 },
+      ITEM_METADATA_JSON_LIMITS,
     )
   } catch (error) {
     if (error instanceof Error && 'status' in error) throw error
@@ -630,7 +608,7 @@ export async function libraryRoutes(
   }
 
   if (operation === 'item-metadata-update') {
-    const body = itemMetadataBody.safeParse(
+    const body = itemMetadataPatchSchema.safeParse(
       await readItemMetadataBody(event.req),
     )
     if (!body.success) throw invalid()

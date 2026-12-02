@@ -854,15 +854,17 @@ export class PostgresLibrary {
       return Promise.resolve({ ok: false, reason: 'invalid-input' } as const)
     return this.scoped<{ ok: true; deletedAt: number }>(
       input,
-      async (tx, member, _accountId, now) => {
+      async (tx, member, accountId, now) => {
         if (!managers.includes(member.role))
           return { ok: false as const, reason: 'denied' as const }
         const rows = await tx<
-          { deletedAt: number }[]
-        >`UPDATE farm.library_versions SET deleted_at=${now} WHERE id=${input.versionId}::uuid AND farm_id=${input.farmId}::uuid AND deleted_at IS NULL RETURNING deleted_at::float8 AS "deletedAt"`
+          { id: string; itemId: string; deletedAt: number }[]
+        >`UPDATE farm.library_versions SET deleted_at=${now} WHERE id=${input.versionId}::uuid AND farm_id=${input.farmId}::uuid AND deleted_at IS NULL RETURNING id, item_id AS "itemId", deleted_at::float8 AS "deletedAt"`
         if (!rows[0])
           return { ok: false as const, reason: 'not-found' as const }
-        return { ok: true as const, deletedAt: rows[0].deletedAt }
+        const version = rows[0]
+        await tx`INSERT INTO farm.library_version_delete_audit (farm_id, version_id, item_id, actor_account_id, deleted_at) VALUES (${input.farmId}::uuid, ${version.id}::uuid, ${version.itemId}::uuid, ${accountId}, ${now})`
+        return { ok: true as const, deletedAt: version.deletedAt }
       },
     )
   }

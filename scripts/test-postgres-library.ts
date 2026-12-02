@@ -1,4 +1,4 @@
-// Synthetic PostgreSQL only. Caller owns the database, migrations (through 0129) and teardown.
+// Synthetic PostgreSQL only. Caller owns the database, migrations (through 0130) and teardown.
 // Library store + blob store: dedupe, per-farm storage mode, crash safety, quota, roles.
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
@@ -73,6 +73,15 @@ try {
     )[0]?.n,
     1,
     'Apply migration 0129 before running this fixture',
+  )
+  assert.equal(
+    Number(
+      (
+        await admin`SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'farm' AND table_name = 'library_version_delete_audit'`
+      )[0]?.n,
+    ),
+    1,
+    'Apply migration 0130 before running this fixture',
   )
   await admin`CREATE ROLE ${admin(role)} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS IN ROLE farm_library`
   roleCreated = true
@@ -622,6 +631,9 @@ try {
     0,
     'A refused upload leaves no item behind',
   )
+  const deleteAudits = async () =>
+    admin`SELECT farm_id, version_id, item_id, actor_account_id, deleted_at::float8 AS deleted_at FROM farm.library_version_delete_audit WHERE farm_id=${farm}::uuid ORDER BY id`
+  const beforeDeleteAudits = await deleteAudits()
   assert.deepEqual(
     await library.softDeleteVersion({
       ...auth('operator'),
@@ -629,11 +641,23 @@ try {
     }),
     { ok: false, reason: 'denied' },
   )
+  assert.deepEqual(await deleteAudits(), beforeDeleteAudits)
   const deleted = await library.softDeleteVersion({
     ...auth('owner'),
     versionId: retry.version.id,
   })
   assert.ok(deleted.ok)
+  assert.deepEqual(await deleteAudits(), [
+    ...beforeDeleteAudits,
+    {
+      farm_id: farm,
+      version_id: retry.version.id,
+      item_id: retry.item.id,
+      actor_account_id: people.owner,
+      deleted_at: 500,
+    },
+  ])
+  const afterDeleteAudits = await deleteAudits()
   assert.deepEqual(
     await library.softDeleteVersion({
       ...auth('owner'),
@@ -664,7 +688,61 @@ try {
       ?.deletedAt,
     500,
   )
-  check('quota-and-soft-delete')
+  assert.deepEqual(await deleteAudits(), afterDeleteAudits)
+  // Held live-DB proof: callback rejection must undo both UPDATE and receipt.
+  const liveVersionId = created.version.id
+  for (const second of [10_000_001, 499]) {
+    let reads = 0
+    const losingAuthority = new PostgresLibrary(runtime, () =>
+      reads++ === 0 ? 500 : second,
+    )
+    assert.deepEqual(
+      await losingAuthority.softDeleteVersion({
+        ...auth('owner'),
+        versionId: liveVersionId,
+      }),
+      { ok: false, reason: 'unauthorized' },
+    )
+    assert.equal(
+      (
+        await admin`SELECT deleted_at FROM farm.library_versions WHERE id=${liveVersionId}::uuid`
+      )[0]?.deleted_at,
+      null,
+    )
+    assert.deepEqual(await deleteAudits(), afterDeleteAudits)
+  }
+  // Force the actual INSERT to fail after the UPDATE in this disposable fixture.
+  await admin`CREATE FUNCTION farm.test_library_delete_audit_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic audit failure'; END; $$`
+  try {
+    await admin`CREATE TRIGGER test_library_delete_audit_failure BEFORE INSERT ON farm.library_version_delete_audit FOR EACH ROW EXECUTE FUNCTION farm.test_library_delete_audit_failure()`
+    try {
+      assert.deepEqual(
+        await library.softDeleteVersion({
+          ...auth('owner'),
+          versionId: liveVersionId,
+        }),
+        { ok: false, reason: 'storage-unavailable' },
+      )
+      assert.equal(
+        (
+          await admin`SELECT deleted_at FROM farm.library_versions WHERE id=${liveVersionId}::uuid`
+        )[0]?.deleted_at,
+        null,
+      )
+      assert.deepEqual(await deleteAudits(), afterDeleteAudits)
+    } finally {
+      await admin`DROP TRIGGER test_library_delete_audit_failure ON farm.library_version_delete_audit`
+    }
+  } finally {
+    await admin`DROP FUNCTION farm.test_library_delete_audit_failure()`
+  }
+  await assert.rejects(runtime`SELECT * FROM farm.library_version_delete_audit`)
+  await assert.rejects(
+    runtime`UPDATE farm.library_version_delete_audit SET actor_account_id='forged'`,
+  )
+  await assert.rejects(runtime`DELETE FROM farm.library_version_delete_audit`)
+  await assert.rejects(runtime`TRUNCATE farm.library_version_delete_audit`)
+  check('quota-and-soft-delete-atomic-audit-and-authority-rollback')
 
   // --- Search: filters combine, keyset paging survives inserts
   assert.ok(

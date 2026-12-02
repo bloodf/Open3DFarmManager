@@ -33,7 +33,12 @@ import {
 import type { IntegrationPrincipal } from '../../apps/farm/server/utils/integration-auth.ts'
 import { readIntegrationLibraryThumbnail } from '../../apps/farm/server/utils/integration-library-http.ts'
 import { call } from '../helpers/api-v1-contract/router.ts'
-import { tokenFor } from '../helpers/api-v1-contract/scenarios.ts'
+import { allScenarios, tokenFor } from '../helpers/api-v1-contract/scenarios.ts'
+import {
+  validateContent,
+  validateValue,
+} from '../helpers/api-v1-contract/schema.ts'
+import { operations } from '../helpers/api-v1-contract/spec.ts'
 import { freshWorld, ids } from '../helpers/api-v1-contract/world.ts'
 
 const gcode = Buffer.from(
@@ -796,5 +801,68 @@ describe('library version thumbnail', () => {
         thumbVersion,
       ),
     ).toEqual({ ok: false, problem: 'insufficient-scope' })
+  })
+})
+
+describe('library version thumbnail contract', () => {
+  const key = 'GET /library/versions/{versionId}/thumbnail'
+  const op = operations().find((entry) => entry.key === key)!
+  const scenarios = allScenarios().filter((entry) => entry.op === key)
+
+  it('has a scenario for exactly the documented statuses', () => {
+    expect([...new Set(scenarios.map((entry) => entry.status))].sort()).toEqual(
+      op.responses.map((response) => response.status),
+    )
+  })
+
+  it.each(scenarios)('$status: $name', async (scenario) => {
+    const world = freshWorld()
+    const { result } = await scenario.run(world)
+    expect(result.status, result.text).toBe(Number(scenario.status))
+    const response = op.responses.find(
+      (entry) => entry.status === scenario.status,
+    )!
+    const types = Object.keys(response.content)
+    if (types.length === 0) expect(result.text).toBe('')
+    else {
+      const type = result.headers.get('content-type')?.split(';')[0] ?? ''
+      expect(types).toContain(type)
+      expect(validateContent(response.content[type]!, result)).toEqual([])
+    }
+    for (const { name, schema } of response.headers) {
+      const value = result.headers.get(name)
+      expect(value, name).not.toBeNull()
+      const typed =
+        schema.type === 'integer' && /^\d+$/.test(value!)
+          ? Number(value)
+          : value
+      expect(validateValue(schema, typed), name).toEqual([])
+    }
+    for (const app of world.apps.values())
+      expect(result.text).not.toContain(app.secret)
+  })
+
+  const binary = { type: 'string', format: 'binary', maxLength: 8 }
+  const body = (text: string, json?: unknown) => ({ text, json })
+
+  it('accepts non-JSON text that satisfies a binary schema', () => {
+    expect(validateContent(binary, body('\ufffdPNG'))).toEqual([])
+  })
+
+  it('rejects bodies the schema does not allow', () => {
+    for (const schema of [
+      { type: 'string' },
+      { type: 'object' },
+      { format: 'binary' },
+    ])
+      expect(validateContent(schema, body('\ufffdPNG'))).toEqual([
+        'body is not JSON',
+      ])
+    expect(validateContent(binary, body(''))).toEqual(['body is not JSON'])
+    expect(validateContent(binary, body('x'.repeat(9)))).not.toEqual([])
+    expect(validateContent(binary, body('{}', {}))).not.toEqual([])
+    const object = { type: 'object', properties: { id: { type: 'string' } } }
+    expect(validateContent(object, body('{"id":"a"}', { id: 'a' }))).toEqual([])
+    expect(validateContent(object, body('{"id":1}', { id: 1 }))).not.toEqual([])
   })
 })

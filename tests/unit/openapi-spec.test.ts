@@ -130,6 +130,7 @@ describe('integration API v1 OpenAPI spec', () => {
         '/library',
         '/library/settings',
         '/library/{itemId}',
+        '/library/versions/{versionId}/thumbnail',
         '/jobs',
         '/jobs/{jobId}',
         '/jobs/{jobId}/actions',

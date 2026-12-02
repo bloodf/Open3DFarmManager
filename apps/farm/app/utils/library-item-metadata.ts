@@ -368,7 +368,8 @@ export function editDraft(
   value: string,
 ): EditorState {
   if (state.phase === 'loading' || state.phase === 'saving') return state
-  const { [field]: _cleared, ...errors } = state.errors
+  const errorField: keyof DraftErrors = field === 'tagsText' ? 'tags' : field
+  const { [errorField]: _cleared, ...errors } = state.errors
   return {
     ...state,
     draft: { ...state.draft, [field]: value },

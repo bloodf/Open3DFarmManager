@@ -358,6 +358,37 @@ export class PostgresConnectorCredentialAcceptance {
                 this.config.ttlSeconds &&
               this.config.publicKeys.has(candidate.kid)
             ) {
+              // The root path refuses a superseded or lapsed telemetry proof
+              // before it takes a database crypto-admission slot (below). A
+              // successor candidate must do the same: it is not yet
+              // authenticated here, so this only refuses and never writes.
+              // Generations only grow and a lapsed pending challenge cannot
+              // complete, so an unlocked read cannot refuse a proof that the
+              // locked path would accept. Its durable expiry is recorded by
+              // the next authenticated request on this slot.
+              if (
+                completion &&
+                operation.kind === 'telemetry' &&
+                proof?.success &&
+                proof.data.challenge.jti === candidate.jti
+              ) {
+                const current = (
+                  await tx<
+                    Pick<Slot, 'generation' | 'status' | 'expires_at'>[]
+                  >`SELECT generation::float8,status,expires_at::float8 FROM farm.connector_successor_proofs WHERE jti=${candidate.jti}::uuid AND root_jti=${root.jti}::uuid`
+                )[0]
+                if (current) {
+                  const { generation } = proof.data.challenge
+                  if (generation < current.generation) return deny
+                  if (
+                    generation === current.generation &&
+                    current.status === 'pending' &&
+                    current.expires_at !== null &&
+                    readNow() >= current.expires_at
+                  )
+                    return deny
+                }
+              }
               const admission =
                 await tx`SELECT n FROM generate_series(0,31) n WHERE pg_try_advisory_xact_lock(1870014,n) LIMIT 1`
               if (!admission.length) return busy(1000)

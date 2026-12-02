@@ -790,6 +790,165 @@ try {
   )
   check('search-filters-and-stable-paging')
 
+  // --- Tag suggestions: farm scope, visible items, literal prefix, bounded order
+  const suggestionSpecs: [string, string[]][] = [
+    ['suggest-a', ['PLA', 'pla', 'PLASTIC']],
+    ['suggest-b', ['PLA']],
+    ['suggest-c', ['%wild', '_under', 'a%b']],
+    ['suggest-gone', ['sumido']],
+    [
+      'suggest-bulk',
+      Array.from(
+        { length: 25 },
+        (_, i) => `bulk-${String(i).padStart(2, '0')}`,
+      ),
+    ],
+  ]
+  const suggestionItems = new Map<string, { versionId: string }>()
+  for (const [title, tags] of suggestionSpecs) {
+    const added = await library.addVersion({
+      ...auth('operator'),
+      version: version(sha(title), 7, {
+        title,
+        tags,
+        originalName: title + '.gcode',
+      }),
+    })
+    assert.ok(added.ok)
+    suggestionItems.set(title, { versionId: added.version.id })
+  }
+  // A visible item in another farm. The same query shape finds it there, so
+  // the farm scope is what keeps it out of this farm's answer.
+  const otherItemId = randomUUID()
+  const otherHash = sha('other-farm-item')
+  await admin`INSERT INTO farm.library_items (id, farm_id, title, tags, created_by, created_at)
+    VALUES (${otherItemId}::uuid, ${otherFarm}::uuid, 'Other farm item', ARRAY['segredo'], ${people.owner}, 1)`
+  await admin`INSERT INTO farm.library_blobs (farm_id, sha256, size_bytes, storage_location, agent_id, created_at)
+    VALUES (${otherFarm}::uuid, ${otherHash}, 3, 'server', NULL, 1)`
+  await admin`INSERT INTO farm.library_versions (id, farm_id, item_id, version_number, sha256, size_bytes, storage_location, agent_id, original_name, kind, plate_count, metadata, notes, uploaded_by, created_at)
+    VALUES (${randomUUID()}::uuid, ${otherFarm}::uuid, ${otherItemId}::uuid, 1, ${otherHash}, 3, 'server', NULL, 'outro.gcode', 'gcode', 1, '{}'::jsonb, '', ${people.owner}, 1)`
+  const otherFarmTags = await admin`
+    SELECT tag FROM (
+      SELECT DISTINCT g AS tag
+      FROM farm.library_items i
+      JOIN LATERAL (SELECT 1 FROM farm.library_versions v
+        JOIN farm.library_blobs b ON b.farm_id=v.farm_id AND b.sha256=v.sha256 AND b.storage_location=v.storage_location AND b.location_agent_id=v.location_agent_id
+        WHERE v.farm_id=i.farm_id AND v.item_id=i.id AND v.deleted_at IS NULL
+        ORDER BY v.version_number DESC LIMIT 1) lv ON true
+      CROSS JOIN LATERAL unnest(i.tags) g
+      WHERE i.farm_id=${otherFarm}::uuid AND position(lower(${'segredo'}) in lower(g)) = 1
+    ) s
+    ORDER BY lower(s.tag) COLLATE "C", s.tag COLLATE "C"
+    LIMIT ${50}`
+  assert.deepEqual(
+    otherFarmTags.map((row) => row.tag),
+    ['segredo'],
+    'the other farm item is visible in its own farm',
+  )
+  const filesBeforeSuggestions = await files()
+  const auditCount = async () =>
+    Number(
+      (
+        await admin`SELECT count(*)::int AS n FROM farm.library_item_metadata_audit WHERE farm_id = ${farm}::uuid`
+      )[0]?.n,
+    )
+  const auditsBeforeSuggestions = await auditCount()
+  const suggestions = await library.getTagSuggestions(auth('viewer'))
+  assert.ok(suggestions.ok)
+  assert.equal(suggestions.tags.length, 20, 'the default count is bounded')
+  assert.equal(suggestions.tags[0], '%wild')
+  assert.ok(
+    !suggestions.tags.includes('segredo'),
+    "another farm's tag never leaks",
+  )
+  // The prefix is literal text from the beginning, and the stored casing stays.
+  for (const [prefix, expected] of [
+    ['pl', ['PLA', 'pla', 'PLASTIC']],
+    ['PLA', ['PLA', 'pla', 'PLASTIC']],
+    ['%', ['%wild']],
+    ['_', ['_under']],
+    ['a%', ['a%b']],
+    ['z', []],
+  ] as const) {
+    const prefixed = await library.getTagSuggestions({
+      ...auth('viewer'),
+      prefix,
+    })
+    assert.ok(prefixed.ok)
+    assert.deepEqual(prefixed.tags, expected, `prefix ${prefix}`)
+  }
+  const repeated = await library.getTagSuggestions({
+    ...auth('viewer'),
+    prefix: 'PLA',
+  })
+  assert.ok(repeated.ok)
+  assert.equal(
+    repeated.tags.filter((tag) => tag === 'PLA').length,
+    1,
+    'the repeated tag is offered once',
+  )
+  // The bound is applied in SQL.
+  const single = await library.getTagSuggestions({
+    ...auth('viewer'),
+    limit: 1,
+  })
+  assert.ok(single.ok)
+  assert.equal(single.tags.length, 1)
+  const wider = await library.getTagSuggestions({
+    ...auth('viewer'),
+    limit: 50,
+  })
+  assert.ok(wider.ok)
+  assert.ok(wider.tags.length > 20)
+  assert.ok(wider.tags.includes('sumido'))
+  for (const limit of [0, 51, 1.5])
+    assert.deepEqual(
+      await library.getTagSuggestions({ ...auth('viewer'), limit }),
+      { ok: false, reason: 'invalid-input' },
+    )
+  assert.deepEqual(
+    await library.getTagSuggestions({
+      ...auth('viewer'),
+      prefix: 'x'.repeat(65),
+    }),
+    { ok: false, reason: 'invalid-input' },
+  )
+  // An item whose versions are all deleted suggests nothing.
+  const gone = suggestionItems.get('suggest-gone')!
+  const deletedGone = await library.softDeleteVersion({
+    ...auth('owner'),
+    versionId: gone.versionId,
+  })
+  assert.ok(deletedGone.ok)
+  const afterDelete = await library.getTagSuggestions({
+    ...auth('viewer'),
+    limit: 50,
+  })
+  assert.ok(afterDelete.ok)
+  assert.ok(
+    !afterDelete.tags.includes('sumido'),
+    'a deleted-only item suggests nothing',
+  )
+  assert.deepEqual(await library.getTagSuggestions(auth('stranger')), {
+    ok: false,
+    reason: 'forbidden',
+  })
+  assert.deepEqual(await library.getTagSuggestions(auth('owner', otherFarm)), {
+    ok: false,
+    reason: 'forbidden',
+  })
+  assert.deepEqual(
+    await files(),
+    filesBeforeSuggestions,
+    'the read stores no file bytes',
+  )
+  assert.equal(
+    await auditCount(),
+    auditsBeforeSuggestions,
+    'the read writes no receipt',
+  )
+  check('tag-suggestions-farm-scope-prefix-and-bounds')
+
   // --- Least privilege and immutability in the database
   await assert.rejects(runtime`DELETE FROM farm.library_versions`)
   await assert.rejects(

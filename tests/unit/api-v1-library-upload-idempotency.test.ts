@@ -7,9 +7,24 @@
  * involved and no command is sent.
  */
 import { createHash, randomUUID } from 'node:crypto'
+import postgres from 'postgres'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const state = vi.hoisted(() => ({ service: undefined as unknown }))
+const state = vi.hoisted(() => {
+  const kept: Buffer[] = []
+  return {
+    service: undefined as unknown,
+    kept,
+    serverPut: vi.fn((body: AsyncIterable<Uint8Array>) => keep(body)),
+    connectorPut: vi.fn(
+      (input: {
+        body: AsyncIterable<Uint8Array>
+        farmId: string
+        agentId: string
+      }) => keep(input.body),
+    ),
+  }
+})
 
 vi.mock('nuxt/server', () => ({
   useRuntimeConfig: () => ({ library: { enabled: true } }),
@@ -17,14 +32,22 @@ vi.mock('nuxt/server', () => ({
 vi.mock('../../apps/farm/server/utils/integration-jobs-runtime.ts', () => ({
   integrationLibraryRuntime: async () => ({ service: state.service }),
 }))
+vi.mock('../../apps/farm/server/utils/library/runtime.ts', () => ({
+  libraryRuntime: async () => ({
+    blobs: { put: state.serverPut },
+    relay: { put: state.connectorPut },
+  }),
+}))
 
 import {
   IntegrationLibraryService,
   LibraryBusy,
   MemoryLibraryStore,
   type IntegrationLibraryStore,
+  type IntegrationLibraryUploads,
   type NewLibraryVersion,
 } from '../../apps/farm/server/services/integration-library.ts'
+import { PostgresIntegrationLibrary } from '../../apps/farm/server/storage/integration-library-postgres.ts'
 import type { IntegrationPrincipal } from '../../apps/farm/server/utils/integration-auth.ts'
 import { uploadIntegrationLibrary } from '../../apps/farm/server/utils/integration-library-http.ts'
 
@@ -34,6 +57,14 @@ const sha = (data: Uint8Array) =>
   createHash('sha256').update(data).digest('hex')
 const gcode = (label: string) =>
   Buffer.from(`; ${label}\nG28\n${'G1 X10 Y10\n'.repeat(20)}`)
+
+async function keep(body: AsyncIterable<Uint8Array>) {
+  const parts: Buffer[] = []
+  for await (const part of body) parts.push(Buffer.from(part))
+  const bytes = Buffer.concat(parts)
+  state.kept.push(bytes)
+  return { sha256: sha(bytes), size: bytes.length, created: true }
+}
 
 const FARM = '11111111-1111-4111-8111-111111111111'
 const OTHER_FARM = '22222222-2222-4222-8222-222222222222'
@@ -122,6 +153,72 @@ async function uploaded(result: ReturnType<typeof upload>) {
 
 const versionCount = async (store: MemoryLibraryStore, farmId = FARM) =>
   (await store.list(farmId, null, 1_000)).length
+
+describe('rowless adapter compatibility', () => {
+  it.each(['server', 'connector'] as const)(
+    'uses Memory upload rows and the real Postgres retain callback in %s mode',
+    async (mode) => {
+      // postgres() is lazy; any accidental query must fail this upload.
+      const sql = postgres('postgres://fixture:fixture@127.0.0.1:1/fixture', {
+        connect_timeout: 1,
+      })
+      const rows = storeWith(mode)
+      class RowlessLibrary extends PostgresIntegrationLibrary {
+        override readonly uploads: IntegrationLibraryUploads = rows.uploads
+        override getMode(farmId: string) {
+          return rows.getMode(farmId)
+        }
+        override agentFor(farmId: string) {
+          return rows.agentFor(farmId)
+        }
+        override async fits() {
+          return true
+        }
+        override async insertAudit() {}
+      }
+      try {
+        state.kept = []
+        state.serverPut.mockClear()
+        state.connectorPut.mockClear()
+        const store = new RowlessLibrary(sql)
+        const find = vi.spyOn(rows.uploads, 'find')
+        const findOrCreate = vi.spyOn(rows.uploads, 'findOrCreate')
+        const retain = vi.spyOn(store, 'retain')
+        const bytes = gcode(`rowless ${mode}`)
+        const service = new IntegrationLibraryService(store)
+        const first = await uploaded(upload(service, bytes))
+        const again = await uploaded(upload(service, bytes))
+
+        expect(first.deduplicated).toBe(false)
+        expect(again).toEqual({ ...first, deduplicated: true })
+        expect(await versionCount(rows)).toBe(1)
+        expect(find).toHaveBeenCalledTimes(2)
+        expect(findOrCreate).toHaveBeenCalledTimes(2)
+        const target = {
+          farmId: FARM,
+          agentId: mode === 'server' ? null : AGENT,
+        }
+        // Memory has no blob bytes: server findOrCreate also invokes rewrite.
+        const writes = mode === 'server' ? 4 : 2
+        expect(retain.mock.calls).toEqual(
+          Array.from({ length: writes }, () => [sha(bytes), bytes, mode, target]),
+        )
+        expect(state.kept).toEqual(Array.from({ length: writes }, () => bytes))
+        expect(state.serverPut).toHaveBeenCalledTimes(
+          mode === 'server' ? writes : 0,
+        )
+        expect(state.connectorPut).toHaveBeenCalledTimes(
+          mode === 'connector' ? writes : 0,
+        )
+        if (mode === 'connector')
+          for (const [input] of state.connectorPut.mock.calls)
+            expect(input).toMatchObject(target)
+      } finally {
+        await sql.end()
+      }
+    },
+  )
+})
 
 describe('content identity', () => {
   it('resolves to a matching version older than 100 newer items and adds nothing', async () => {

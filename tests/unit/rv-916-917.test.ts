@@ -42,6 +42,7 @@ import {
 import {
   IntegrationLibraryService,
   MemoryLibraryStore,
+  type IntegrationLibraryUploads,
   type NewLibraryVersion,
 } from '../../apps/farm/server/services/integration-library.ts'
 import { PostgresIntegrationApprovals } from '../../apps/farm/server/storage/integration-approval-postgres.ts'
@@ -161,6 +162,7 @@ describe('without PostgreSQL', () => {
   // without one, stores nothing and fails here.
   class RowlessLibrary extends PostgresIntegrationLibrary {
     private readonly memory = new MemoryLibraryStore()
+    override readonly uploads: IntegrationLibraryUploads = this.memory.uploads
     readonly agent = randomUUID()
     constructor() {
       super(undefined as never)

@@ -1,34 +1,65 @@
+import { moonrakerOrigins } from '../config/moonraker.ts'
+import type { ApiJobLifecycle } from './api-job-lifecycle.ts'
+import type { MoonrakerLinkHealth } from '../moonraker/subscription.ts'
 import { readMoonrakerFirmware } from '../moonraker/firmware.ts'
+import { readMoonrakerMachineProfile } from '../machine-profile/moonraker.ts'
+import { fetchMoonrakerConfigfile } from '../machine-profile/moonraker-fetch.ts'
+import { createMachineProfileGate } from '../machine-profile/on-change.ts'
+import type { MachineProfile } from '../../../farm-protocol/src/machine-profile.ts'
 import { getSpoolmanMaterials } from './spoolman-materials.ts'
+import { parseMoonrakerActiveSpoolId } from '../moonraker/active-spool.ts'
+import { inventoryAt, summarizeSpoolman } from './spool-inventory.ts'
 import {
   validateMoonrakerInput,
   moonrakerAuthHeaders,
   moonrakerSession,
 } from '../config/moonraker.ts'
+import type { AnycubicCollectorConfig } from '../config/anycubic.ts'
 import type { CrealityCollectorConfig } from '../config/creality.ts'
 import { createAnycubicCollection } from './anycubic-collection.ts'
+import { createFormlabsCollection } from './formlabs-collection.ts'
+import { readPrivateJsonFile } from '../config/local.ts'
+import type { FormlabsCollectorConfig } from '../formlabs/config.ts'
+import { createSdcpCollection } from './sdcp-collection.ts'
+import { createKobraXCollection } from './kobra-x-collection.ts'
+import type { KobraXBinding } from '../config/kobra-x.ts'
 import { createBambuRuntimeSubscription } from '../bambu/runtime.ts'
 import type { createBambuTransport } from '../bambu/transport.ts'
-import type { RawPrinterObservation } from './farm-snapshot-provider.ts'
+import type {
+  RawPrinterObservation,
+  RawPrinterUnavailable,
+} from './farm-snapshot-provider.ts'
 import { createKobraLinkRuntimeSubscription } from '../kobralink/runtime.ts'
+import { createFlashforgeCollection } from '../flashforge/collection.ts'
+import { createPhrozenCollection } from '../phrozen/collection.ts'
+import { createHalotCollection } from '../halot/collection.ts'
+import {
+  createPhotonResinCollection,
+  type PhotonResinSessions,
+} from '../anycubic-resin/collection.ts'
+import { createQidiCollection } from './qidi-collection.ts'
+import { createPrusaLinkCollection } from './prusa-link-collection.ts'
 import {
   parseCollectorConfig,
-  readCollectorConfig,
-  type AnycubicCollectorConfig,
-} from '../config/anycubic.ts'
+  type PrusaCollectorConfig,
+} from '../prusa/config.ts'
+import { readKobraClientCertMaterial } from '../config/kobra-x-cert.ts'
 import { createCrealityCollection } from './creality-collection.ts'
 import type { MoonrakerEvent } from '../moonraker/subscription.ts'
+import { createMoonrakerHistoryImport } from '../moonraker/history-import.ts'
 import type { KobraLinkFetch } from '../kobralink/client.ts'
 import {
   createSpoolmanProvider,
   type SpoolmanSnapshot,
 } from './spoolman-provider.ts'
-import type { RawMoonrakerUnavailable } from '../moonraker/subscription.ts'
 import { join } from 'node:path'
 import type { PrinterState } from '@open3dfarmmanager/farm-protocol'
+import type { ExtendedControlAction } from '../../../farm-protocol/src/control-actions.ts'
 import { TelemetryQueue, type QueueLoss } from '../cloud/queue.ts'
 import { type LocalCollectorConfig } from '../config/local.ts'
 import { assertUnscopedCollection } from './queue-scope.ts'
+import type { LibraryJobLinks } from './library-job-links.ts'
+import { COLLECTION_HELD_ACTIONS } from '../control/queue-collection-hold.ts'
 
 export type Diagnostic =
   | { kind: 'queued'; depth: number }
@@ -44,7 +75,12 @@ export type Diagnostic =
   | {
       kind: 'unavailable'
       reason:
-        'connecting' | 'offline' | 'stale' | 'not-ready' | 'invalid-response'
+        | 'connecting'
+        | 'offline'
+        | 'stale'
+        | 'not-ready'
+        | 'invalid-response'
+        | 'unsupported-protocol'
     }
   | {
       kind: 'summary'
@@ -55,6 +91,11 @@ export type Diagnostic =
       unavailable: number
     }
 
+export type MoonrakerCollectionRefresh = {
+  releasedAtMonoMs?: number
+  request?: () => void
+}
+
 /** Local telemetry persistence only. No identity writes, sending or command path. */
 export async function collectLocalTelemetry(input: {
   configPath: string
@@ -62,7 +103,9 @@ export async function collectLocalTelemetry(input: {
   signal: AbortSignal
   onDiagnostic: (diagnostic: Diagnostic) => void
 }): Promise<void> {
-  const config = readCollectorConfig(input.configPath)
+  const config = parseCollectorConfig(
+    readPrivateJsonFile(input.configPath, { maxBytes: 65536 }),
+  )
   if (input.signal.aborted) return
   const directory = join(input.dataDirectory, 'telemetry')
   assertUnscopedCollection(directory)
@@ -86,7 +129,17 @@ export async function collectLocalTelemetry(input: {
 
 /** Caller owns the already-open queue and its scope/close lifecycle. */
 export async function collectIntoQueue(input: {
+  apiJobs?: ApiJobLifecycle
+  controlsFor?: (
+    printerKey: string,
+  ) => readonly ExtendedControlAction[] | undefined
+  onControlsRefresh?: (refresh: () => void) => void
+  moonrakerCollectionRefresh?: ReadonlyMap<string, MoonrakerCollectionRefresh>
+  onLoss?: (value: Extract<Diagnostic, { kind: 'loss' }>) => void
+  linkHealthFor?: (printerKey: string) => MoonrakerLinkHealth | undefined
   discoverMoonrakerObjects?: boolean
+  /** Import Moonraker's finished-job history on connect and after reconnects. */
+  importMoonrakerHistory?: boolean
   bambuTransport?: (
     options: Parameters<typeof createBambuTransport>[0],
   ) => Pick<ReturnType<typeof createBambuTransport>, 'done' | 'close'>
@@ -94,16 +147,49 @@ export async function collectIntoQueue(input: {
     typeof createAnycubicCollection
   >[0]['transport']
   kobraFetch?: KobraLinkFetch
+  /**
+   * Confirmed native Kobra X bindings from the private onboarding store. Read
+   * only; the caller excludes assignments still awaiting inventory
+   * confirmation. Tests may pass loopback endpoints.
+   */
+  kobraX?: {
+    bindings: readonly KobraXBinding[]
+    endpoints?: Parameters<typeof createKobraXCollection>[0]['endpoints']
+    connect?: Parameters<typeof createKobraXCollection>[0]['connect']
+    /** Accessory evidence per printer; `undefined` once it is unreachable. */
+    onControlEvidence?: (
+      printerKey: string,
+      evidence:
+        | import('../kobra-x/control-support.ts').KobraXControlEvidence
+        | undefined,
+    ) => void
+  }
   config:
-    LocalCollectorConfig | CrealityCollectorConfig | AnycubicCollectorConfig
+    | LocalCollectorConfig
+    | CrealityCollectorConfig
+    | AnycubicCollectorConfig
+    | FormlabsCollectorConfig
+    | PrusaCollectorConfig
+    | import('../config/sdcp.ts').SdcpCollectorConfig
+  /** Shares each open Photon resin session with signed control and camera. */
+  photonResin?: {
+    sessions: PhotonResinSessions
+    onCapabilitiesChange?: () => void
+  }
   onInventory?: (snapshot: SpoolmanSnapshot) => void
+  onPrinterState?: (printer: PrinterState) => void
   onRawObservation?: (observation: RawPrinterObservation) => void
-  onRawUnavailable?: (event: RawMoonrakerUnavailable) => void
+  onRawUnavailable?: (event: RawPrinterUnavailable) => void
+  /** Links a finished job to the library version that was started on this printer (#385). */
+  libraryLinks?: Pick<LibraryJobLinks, 'attach'>
   queue: TelemetryQueue
   signal: AbortSignal
   onDiagnostic: (diagnostic: Diagnostic) => void
 }): Promise<void> {
-  const config = parseCollectorConfig(input.config)
+  const config = parseCollectorConfig(
+    input.config,
+    !!input.kobraX?.bindings.length,
+  )
   const { queue } = input
   const { createMoonrakerSubscription } =
     await import('../moonraker/subscription.ts')
@@ -123,6 +209,10 @@ export async function collectIntoQueue(input: {
   // Transitions are detected in memory; the first observation after a restart emits none.
   // Changes during unreachability fold into one transition from the last-known state at reconnect.
   const lastState = new Map<string, PrinterState['state']>()
+  const latestStates = new Map<string, PrinterState>()
+  const lastControls = new Map<string, string>()
+  // The machine block is queued only when it changes.
+  const machineGate = createMachineProfileGate()
   function diagnostic(value: Diagnostic) {
     if (diagnosticBudget-- > 0) input.onDiagnostic(value)
   }
@@ -130,8 +220,10 @@ export async function collectIntoQueue(input: {
     totals.expired += value.expired
     totals.capacity += value.capacity
     totals.partialTail ||= value.partialTail
-    if (value.expired || value.capacity || value.partialTail)
+    if (value.expired || value.capacity || value.partialTail) {
+      input.onLoss?.({ kind: 'loss', phase, ...value })
       diagnostic({ kind: 'loss', phase, ...value })
+    }
   }
   function fail(error: unknown) {
     failure ??= { error }
@@ -145,8 +237,44 @@ export async function collectIntoQueue(input: {
       if (event.kind === 'unavailable') {
         totals.unavailable++
         diagnostic({ kind: 'unavailable', reason: event.reason })
+        const previous = latestStates.get(event.printerKey)
+        // Live observations can advance even when their wall time cannot
+        // replace the latest snapshot. Use the live state for the transition.
+        if (previous && lastState.get(event.printerKey) !== 'offline') {
+          const {
+            controls: _controls,
+            materials: _materials,
+            ...rest
+          } = previous
+          onEvent({
+            kind: 'snapshot',
+            printer: {
+              ...rest,
+              state: 'offline',
+              observedAt: Math.max(Date.now(), previous.observedAt + 1),
+            },
+          })
+        }
       } else {
+        const { printerKey, observedAt } = event.printer
+        const refresh = input.moonrakerCollectionRefresh?.get(printerKey)
+        const pendingRelease = refresh?.releasedAtMonoMs
+        const latest = latestStates.get(printerKey)
+        // The Farm's latest row requires a strictly newer wall timestamp.
+        // Keep observing status and transitions while waiting for a new row.
+        const outOfOrder =
+          pendingRelease !== undefined &&
+          latest &&
+          observedAt <= latest.observedAt
+        const confirmsRelease =
+          pendingRelease !== undefined &&
+          !outOfOrder &&
+          'collectionReleaseAtMonoMs' in event &&
+          event.collectionReleaseAtMonoMs === pendingRelease
+        input.onPrinterState?.(event.printer)
         const now = Date.now()
+        // Degraded storage drops records; they count as lost, never as queued.
+        const lostBefore = queue.storageLost
         const previous = lastState.get(event.printer.printerKey)
         lastState.set(event.printer.printerKey, event.printer.state)
         if (previous !== undefined && previous !== event.printer.state) {
@@ -156,24 +284,91 @@ export async function collectIntoQueue(input: {
               from: previous,
               to: event.printer.state,
               observedAt: event.printer.observedAt,
+              ...(event.printer.statusReason
+                ? { reason: event.printer.statusReason }
+                : {}),
             },
             now,
           )
           totals.queued++
           loss(transition.loss, 'retention')
         }
-        const receipt = queue.enqueue(event.printer, now)
+        const printer =
+          input.libraryLinks?.attach(event.printer) ?? event.printer
+        // At startup or after an offline snapshot there are no prior controls
+        // to carry forward. Read current capabilities and withhold starts.
+        const advertised = () => input.controlsFor?.(printerKey)
+        const controls =
+          printer.state === 'offline'
+            ? undefined
+            : pendingRelease !== undefined && !confirmsRelease
+              ? (!latest || latest.state === 'offline'
+                  ? advertised()
+                  : latest?.controls
+                )?.filter((action) => !COLLECTION_HELD_ACTIONS.has(action))
+              : advertised()
+        const { controls: _controls, ...withoutControls } = printer
+        const current = {
+          ...withoutControls,
+          ...(controls === undefined ? {} : { controls: [...controls] }),
+        }
+        const queued = machineGate.apply(current)
+        // The Farm ignores out-of-order rows, so one must not consume a profile
+        // change that the next eligible snapshot needs to publish.
+        if (outOfOrder) machineGate.forget(printerKey)
+        const lostBeforeSnapshot = queue.storageLost
+        let receipt
+        try {
+          receipt = queue.enqueue(queued, now)
+        } catch (error) {
+          machineGate.forget(printer.printerKey)
+          throw error
+        }
+        const snapshotDropped = queue.storageLost !== lostBeforeSnapshot
+        if (confirmsRelease && snapshotDropped)
+          machineGate.forget(printer.printerKey)
+        if (!outOfOrder && !(confirmsRelease && snapshotDropped)) {
+          latestStates.set(printer.printerKey, current)
+          lastControls.set(printer.printerKey, JSON.stringify(controls ?? null))
+          if (confirmsRelease && refresh?.releasedAtMonoMs === pendingRelease)
+            delete refresh.releasedAtMonoMs
+        }
         totals.queued++
         loss(receipt.loss, 'retention')
+        const dropped = queue.storageLost - lostBefore
+        totals.queued -= dropped
         // enqueue returns only after its append/compaction and fsync succeed.
-        diagnostic({ kind: 'queued', depth: queue.depth })
+        if (!dropped) diagnostic({ kind: 'queued', depth: queue.depth })
       }
     } catch (error) {
       fail(error)
     }
   }
+  input.onControlsRefresh?.(() => {
+    for (const printer of latestStates.values()) {
+      if (printer.state === 'offline') continue
+      if (
+        input.moonrakerCollectionRefresh?.get(printer.printerKey)
+          ?.releasedAtMonoMs !== undefined
+      )
+        continue
+      const controls = input.controlsFor?.(printer.printerKey)
+      if (
+        lastControls.get(printer.printerKey) !==
+        JSON.stringify(controls ?? null)
+      )
+        onEvent({
+          kind: 'snapshot',
+          printer: {
+            ...printer,
+            observedAt: Math.max(Date.now(), printer.observedAt + 1),
+          },
+        })
+    }
+  })
   const materialReads = new Set<Promise<void>>()
   let inventory: SpoolmanSnapshot | undefined
+  let lastInventoryObservedAt = -1
   try {
     if (queue.recoveredStaleLock) diagnostic({ kind: 'queue-lock-recovered' })
     if (queue.recoveryMutexLeft) diagnostic({ kind: 'queue-lock-mutex-left' })
@@ -184,6 +379,18 @@ export async function collectIntoQueue(input: {
         signal,
         onSnapshot(value) {
           inventory = value
+          const summary = summarizeSpoolman(value)
+          const projected = summary
+            ? inventoryAt(summary, 0, Date.now())
+            : undefined
+          if (projected && projected.observedAt > lastInventoryObservedAt) {
+            try {
+              queue.enqueueInventory(projected, Date.now())
+              lastInventoryObservedAt = projected.observedAt
+            } catch (error) {
+              fail(error)
+            }
+          }
           input.onInventory?.(value)
         },
       })
@@ -191,9 +398,12 @@ export async function collectIntoQueue(input: {
     }
     for (const assignment of config.printers) {
       if (signal.aborted) break
+      const collectionRefresh = input.moonrakerCollectionRefresh?.get(
+        assignment.printerKey,
+      )
       const selected = validateMoonrakerInput({
         assignment,
-        allowedOrigins: config.allowedOrigins,
+        allowedOrigins: moonrakerOrigins(config),
         limits: config.limits,
       })
       let cached: RawPrinterObservation['materialsObservation'] | undefined
@@ -202,14 +412,79 @@ export async function collectIntoQueue(input: {
       let firmwareObservation: RawPrinterObservation['firmwareObservation']
       let nextFirmwareRead = -Infinity
       let firmwarePending = false
+      let machine: MachineProfile | undefined
+      let nextMachineRead = -Infinity
+      let machinePending = false
       let latest: RawPrinterObservation | undefined
+      // Keep the driver-owned snapshot separate from the optional Spoolman
+      // enrichment so expired evidence cannot be copied into later records.
+      let moonrakerState: PrinterState | undefined
+      let publishedMaterials: string | undefined
+      function freshMaterials() {
+        if (
+          cachedInventory !== inventory ||
+          inventory?.kind !== 'observed' ||
+          (cached && cached.observedAtMonoMs + 5000 <= performance.now())
+        )
+          cached = undefined
+        return cached?.materials
+      }
+      function publishMaterialChange() {
+        if (
+          !moonrakerState ||
+          signal.aborted ||
+          collectionRefresh?.releasedAtMonoMs !== undefined
+        )
+          return
+        const materials = moonrakerState.materials ?? freshMaterials()
+        const fingerprint = JSON.stringify(materials ?? null)
+        if (fingerprint === publishedMaterials) return
+        publishedMaterials = fingerprint
+        const previous = latestStates.get(assignment.printerKey)
+        onEvent({
+          kind: 'snapshot',
+          printer: {
+            ...moonrakerState,
+            ...(materials ? { materials } : {}),
+            observedAt: Math.max(Date.now(), (previous?.observedAt ?? 0) + 1),
+          },
+        })
+      }
+      const history = input.importMoonrakerHistory
+        ? createMoonrakerHistoryImport({
+            printerKey: assignment.printerKey,
+            selected,
+            signal,
+            record(state) {
+              try {
+                const lostBefore = queue.storageLost
+                const receipt = queue.enqueue(state, Date.now())
+                totals.queued++
+                loss(receipt.loss, 'retention')
+                totals.queued -= queue.storageLost - lostBefore
+              } catch (error) {
+                fail(error)
+              }
+            },
+          })
+        : undefined
+      const linkHealth = input.linkHealthFor?.(assignment.printerKey)
       const subscription = createMoonrakerSubscription({
+        ...(linkHealth ? { linkHealth } : {}),
         ...(input.discoverMoonrakerObjects ? { discoverObjects: true } : {}),
+        jobFields: true,
         assignment,
-        allowedOrigins: config.allowedOrigins,
+        allowedOrigins: moonrakerOrigins(config),
         limits: config.limits,
         signal,
+        ...(collectionRefresh
+          ? {
+              pendingCollectionRelease: () =>
+                collectionRefresh.releasedAtMonoMs,
+            }
+          : {}),
         onRawObservation(value) {
+          input.apiJobs?.observe(value)
           latest = value
           const at = performance.now()
           if (
@@ -280,12 +555,34 @@ export async function collectIntoQueue(input: {
               })
             materialReads.add(read)
           }
+          // Like firmware, read only when the agent runtime observes this printer.
           if (
-            cachedInventory !== inventory ||
-            inventory?.kind !== 'observed' ||
-            (cached && cached.observedAtMonoMs + 5000 <= performance.now())
-          )
-            cached = undefined
+            !machinePending &&
+            at >= nextMachineRead &&
+            input.onRawObservation
+          ) {
+            machinePending = true
+            nextMachineRead = at + 600_000
+            const machineRead = readMoonrakerMachineProfile({
+              request: () =>
+                fetchMoonrakerConfigfile({
+                  origin: selected.origin,
+                  limits: selected.limits,
+                  signal,
+                }),
+            })
+              .then((profile) => {
+                if (!signal.aborted && profile) machine = profile
+              })
+              .catch(() => {})
+              .finally(() => {
+                machinePending = false
+                materialReads.delete(machineRead)
+              })
+            materialReads.add(machineRead)
+          }
+          freshMaterials()
+          publishMaterialChange()
           input.onRawObservation?.({
             ...value,
             ...(firmwareObservation ? { firmwareObservation } : {}),
@@ -331,9 +628,7 @@ export async function collectIntoQueue(input: {
               await reader.cancel()
             }
             const body = JSON.parse(Buffer.concat(chunks).toString())
-            return typeof body?.result?.spool_id === 'number'
-              ? body.result.spool_id
-              : null
+            return parseMoonrakerActiveSpoolId(body)
           }, snapshot)
             .then((materials) => {
               if (
@@ -346,6 +641,7 @@ export async function collectIntoQueue(input: {
                 return
               cached = { materials, observedAtMonoMs: started }
               cachedInventory = snapshot
+              publishMaterialChange()
               const current = latest
               input.onRawObservation?.({
                 ...current,
@@ -361,18 +657,40 @@ export async function collectIntoQueue(input: {
             })
           materialReads.add(read)
         },
-        ...(input.onRawUnavailable
-          ? {
-              onRawUnavailable(event) {
-                firmwareObservation = undefined
-                latest = undefined
-                cached = undefined
-                input.onRawUnavailable?.(event)
+        onRawUnavailable(event) {
+          firmwareObservation = undefined
+          latest = undefined
+          cached = undefined
+          cachedInventory = undefined
+          moonrakerState = undefined
+          publishedMaterials = undefined
+          input.onRawUnavailable?.(event)
+        },
+        onEvent: (event) => {
+          if (event.kind === 'snapshot') {
+            moonrakerState = machine
+              ? { ...event.printer, machine }
+              : event.printer
+            const materials = moonrakerState.materials ?? freshMaterials()
+            publishedMaterials = JSON.stringify(materials ?? null)
+            onEvent({
+              ...event,
+              printer: {
+                ...moonrakerState,
+                ...(materials ? { materials } : {}),
               },
-            }
-          : {}),
-        onEvent,
+            })
+          } else onEvent(event)
+          if (event.kind === 'unavailable')
+            input.apiJobs?.unavailable(assignment.printerKey)
+          else if (!signal.aborted) input.apiJobs?.record(event.printer)
+          if (!history) return
+          if (event.kind === 'unavailable') history.reconnecting()
+          else history.observe(event.printer.state)
+        },
       })
+      if (collectionRefresh)
+        collectionRefresh.request = subscription.requestCompleteRefresh
       // Attach rejection handling immediately, before starting another printer.
       subscriptions.push({ done: subscription.done.catch(fail) })
     }
@@ -393,7 +711,38 @@ export async function collectIntoQueue(input: {
         // credential proof slot signalling shares, permanently busy. The live
         // view still receives every raw observation.
         let queuedState: string | undefined
+        const certMissing = () =>
+          Boolean(
+            binding.clientCertFile &&
+            !readKobraClientCertMaterial(binding.clientCertFile).ok,
+          )
+        const emitMissingCert = () => {
+          const now = performance.now()
+          disconnectedMono = now
+          const printer: PrinterState = {
+            printerKey: binding.printerKey,
+            state: 'offline',
+            statusReason: 'client-certificate-missing',
+            observedAt: Date.now(),
+          }
+          input.onRawObservation?.({
+            printerKey: binding.printerKey,
+            epoch,
+            printer,
+            receivedAtMonoMs: now,
+            fieldObservedAtMonoMs: { connection: now },
+          })
+          const key = 'offline:client-certificate-missing'
+          if (queuedState !== key) {
+            queuedState = key
+            onEvent({ kind: 'snapshot', printer })
+          }
+        }
         const unavailable = () => {
+          if (certMissing()) {
+            emitMissingCert()
+            return
+          }
           queuedState = undefined
           input.onRawUnavailable?.({
             printerKey: binding.printerKey,
@@ -405,6 +754,7 @@ export async function collectIntoQueue(input: {
             reason: 'offline',
           })
         }
+        if (certMissing()) emitMissingCert()
         const sub = createKobraLinkRuntimeSubscription({
           binding,
           allowedOrigins: config.kobralink.allowedOrigins,
@@ -413,11 +763,17 @@ export async function collectIntoQueue(input: {
           onUnavailable: unavailable,
           onStatus(status) {
             const now = performance.now()
-            if (status.availability === 'disconnected') {
+            const missingCert =
+              status.connectionReason === 'client_certificate_missing' ||
+              certMissing()
+            if (status.availability === 'disconnected' || missingCert) {
               disconnectedMono = now
               const printer: PrinterState = {
                 printerKey: binding.printerKey,
                 state: 'offline',
+                ...(missingCert
+                  ? { statusReason: 'client-certificate-missing' }
+                  : {}),
                 observedAt: Date.now(),
               }
               input.onRawObservation?.({
@@ -427,8 +783,11 @@ export async function collectIntoQueue(input: {
                 receivedAtMonoMs: now,
                 fieldObservedAtMonoMs: { connection: now },
               })
-              if (queuedState !== 'offline') {
-                queuedState = 'offline'
+              const nextKey = missingCert
+                ? 'offline:client-certificate-missing'
+                : 'offline'
+              if (queuedState !== nextKey) {
+                queuedState = nextKey
                 onEvent({ kind: 'snapshot', printer })
               }
               return
@@ -585,11 +944,219 @@ export async function collectIntoQueue(input: {
         subscriptions.push({ done: sub.done.catch(fail) })
       }
     }
+    if (config.version === 8) {
+      // A Phrozen or HALOT printer with advertised controls also goes to
+      // telemetry, so the server can issue authority for them. Read-only stays
+      // live only.
+      const controllable = (
+        printerKey: string,
+        options: Pick<
+          Parameters<typeof createPhrozenCollection>[0],
+          'onUnavailable'
+        > & { onObservation(value: RawPrinterObservation): void },
+      ) => {
+        let queued = false
+        return {
+          controllable: () => !!input.controlsFor?.(printerKey)?.length,
+          onObservation(value: RawPrinterObservation) {
+            options.onObservation(value)
+            const printer = value.printer as PrinterState
+            if (
+              printer.progress === undefined ||
+              !input.controlsFor?.(printerKey)?.length
+            )
+              return
+            queued = true
+            onEvent({ kind: 'snapshot', printer })
+          },
+          onUnavailable(epoch: number) {
+            options.onUnavailable(epoch)
+            if (!queued) return
+            queued = false
+            onEvent({ kind: 'unavailable', printerKey, reason: 'stale' })
+          },
+        }
+      }
+      for (const binding of config.drivers) {
+        if (binding.family === 'anycubic-resin') {
+          // The session is polled every second; only changes are queued, with
+          // a refresh so advertised controls do not go stale on the server.
+          let queuedAs = ''
+          let queuedAt = 0
+          const sub = createPhotonResinCollection({
+            binding,
+            allowedOrigins: config.allowedOrigins,
+            signal,
+            timeoutMs: Math.min(30000, config.limits.requestTimeoutMs),
+            ...(input.photonResin ?? {}),
+            onObservation(value) {
+              input.onRawObservation?.(value)
+              const printer = value.printer as PrinterState
+              const { observedAt: _observedAt, ...content } = printer
+              const next = JSON.stringify(content)
+              if (next === queuedAs && performance.now() - queuedAt < 30_000)
+                return
+              queuedAs = next
+              queuedAt = performance.now()
+              onEvent({ kind: 'snapshot', printer })
+            },
+            onUnavailable(epoch) {
+              queuedAs = ''
+              input.onRawUnavailable?.({
+                printerKey: binding.printerKey,
+                epoch,
+              })
+              onEvent({
+                kind: 'unavailable',
+                printerKey: binding.printerKey,
+                reason: 'stale',
+              })
+            },
+          })
+          subscriptions.push({ done: sub.done.catch(fail) })
+          continue
+        }
+        // A Flashforge binding opted in to control also queues telemetry: the
+        // command issuer grants only controls the Connector advertised there.
+        const commands = binding.family === 'flashforge' && binding.control
+        const options = {
+          allowedOrigins: config.allowedOrigins,
+          signal,
+          timeoutMs: Math.min(30000, config.limits.requestTimeoutMs),
+          onObservation: (value: RawPrinterObservation) => {
+            input.onRawObservation?.(value)
+            if (commands) onEvent({ kind: 'snapshot', printer: value.printer })
+          },
+          onUnavailable: (epoch: number) => {
+            input.onRawUnavailable?.({
+              printerKey: binding.printerKey,
+              epoch,
+              ...(binding.family === 'prusa-link'
+                ? {}
+                : {
+                    readOnly: {
+                      family: binding.family,
+                      simulated: binding.simulated,
+                    },
+                  }),
+            })
+            if (commands)
+              onEvent({
+                kind: 'unavailable',
+                printerKey: binding.printerKey,
+                reason: 'stale',
+              })
+          },
+        }
+        const sub =
+          binding.family === 'prusa-link'
+            ? createPrusaLinkCollection({ ...options, binding })
+            : binding.family === 'flashforge'
+              ? createFlashforgeCollection({ ...options, binding })
+              : binding.family === 'phrozen'
+                ? createPhrozenCollection({
+                    ...options,
+                    ...controllable(binding.printerKey, options),
+                    binding,
+                  })
+                : binding.family === 'halot'
+                  ? createHalotCollection({
+                      ...options,
+                      ...controllable(binding.printerKey, options),
+                      binding,
+                    })
+                  : createQidiCollection({
+                      ...options,
+                      binding,
+                      timeoutMs: Math.min(3000, options.timeoutMs),
+                    })
+        subscriptions.push({ done: sub.done.catch(fail) })
+      }
+    }
+    if (config.version === 7) {
+      for (const binding of config.formlabs.printers) {
+        const sub = createFormlabsCollection({
+          binding,
+          signal,
+          onObservation(value) {
+            // PreForm reports host data. Keep it out of printer history.
+            input.onRawObservation?.(value)
+          },
+          onUnavailable(epoch) {
+            input.onRawUnavailable?.({ printerKey: binding.printerKey, epoch })
+            onEvent({
+              kind: 'unavailable',
+              printerKey: binding.printerKey,
+              reason: 'stale',
+            })
+          },
+        })
+        subscriptions.push({ done: sub.done.catch(fail) })
+      }
+    }
+    if (config.version === 6) {
+      for (const binding of config.sdcp.printers) {
+        const sub = createSdcpCollection({
+          binding,
+          signal,
+          onObservation(value) {
+            input.onRawObservation?.(value)
+            onEvent({ kind: 'snapshot', printer: value.printer })
+          },
+          onUnavailable(epoch, reason) {
+            if (reason.startsWith('Unsupported SDCP protocol version:'))
+              diagnostic({
+                kind: 'unavailable',
+                reason: 'unsupported-protocol',
+              })
+            input.onRawUnavailable?.({ printerKey: binding.printerKey, epoch })
+            onEvent({
+              kind: 'unavailable',
+              printerKey: binding.printerKey,
+              reason: 'stale',
+            })
+          },
+        })
+        subscriptions.push({ done: sub.done.catch(fail) })
+      }
+    }
+    for (const binding of input.kobraX?.bindings ?? []) {
+      if (signal.aborted) break
+      const sub = createKobraXCollection({
+        binding,
+        signal,
+        ...(input.kobraX?.endpoints
+          ? { endpoints: input.kobraX.endpoints }
+          : {}),
+        ...(input.kobraX?.connect ? { connect: input.kobraX.connect } : {}),
+        ...(input.kobraX?.onControlEvidence
+          ? {
+              onControlEvidence: (evidence) =>
+                input.kobraX?.onControlEvidence?.(binding.printerKey, evidence),
+            }
+          : {}),
+        onObservation(value) {
+          input.onRawObservation?.(value)
+          onEvent({ kind: 'snapshot', printer: value.printer })
+        },
+        onUnavailable(epoch) {
+          input.onRawUnavailable?.({ printerKey: binding.printerKey, epoch })
+          onEvent({
+            kind: 'unavailable',
+            printerKey: binding.printerKey,
+            reason: 'stale',
+          })
+        },
+      })
+      subscriptions.push({ done: sub.done.catch(fail) })
+    }
     await Promise.all(subscriptions.map((subscription) => subscription.done))
   } catch (error) {
     fail(error)
   } finally {
     controller.abort()
+    for (const refresh of input.moonrakerCollectionRefresh?.values() ?? [])
+      delete refresh.request
     await Promise.all(materialReads)
     await Promise.all(subscriptions.map((subscription) => subscription.done))
     try {

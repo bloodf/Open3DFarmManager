@@ -4,6 +4,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto'
 import {
   createPauseCommandClient,
   type PauseCommandIssuer,
+  type PauseResultDriverFamily,
 } from '../../apps/farm/app/utils/webrtc/pause-command-client.ts'
 import {
   controlBindingHash,
@@ -16,6 +17,7 @@ import {
 } from '../../packages/farm-protocol/src/command-v2.ts'
 import { signPauseCapability } from '../../packages/farm-protocol/src/pause-capability.ts'
 import { validateBrowserDevicePublicKey } from '../../packages/farm-protocol/src/browser-device-proof.ts'
+import type { ExtendedControlAction } from '../../packages/farm-protocol/src/control-actions.ts'
 import type {
   PauseCommandMessage,
   PausePhaseMessage,
@@ -53,6 +55,8 @@ async function clientFixture(
     challengeGate?: Promise<void>
     onChallenge?: () => void
     monotonicNow?: () => number
+    actions?: ExtendedControlAction[]
+    driverFamily?: PauseResultDriverFamily
   } = {},
 ) {
   const browser = await crypto.subtle.generateKey(
@@ -139,6 +143,7 @@ async function clientFixture(
   const nonce = digest()
   const client = createPauseCommandClient({
     privateKey: browser.privateKey,
+    ...(options.driverFamily ? { driverFamily: options.driverFamily } : {}),
     now: () => Date.now(),
     monotonicNow: options.monotonicNow ?? (() => performance.now()),
     onOutcome: (outcome) => {
@@ -182,6 +187,9 @@ async function clientFixture(
             )
           })
         }
+        // One clock reading: two reads straddling a millisecond boundary give
+        // an 8001 ms lifetime that the challenge schema rejects.
+        const issuedAt = Date.now()
         return {
           v: 1 as const,
           purpose: 'pause-admission' as const,
@@ -197,8 +205,8 @@ async function clientFixture(
           audience: binding.audience,
           control_binding_sha256: bindingHash,
           admission_nonce: admissionNonce,
-          issued_at: Date.now(),
-          expires_at: Date.now() + 8000,
+          issued_at: issuedAt,
+          expires_at: issuedAt + 8000,
         }
       },
       async capability() {
@@ -228,7 +236,7 @@ async function clientFixture(
             printer_key: 'printer-key',
             control_binding_sha256: bindingHash,
             admission_nonce: nonce,
-            actions: ['pause'],
+            actions: options.actions ?? ['pause'],
           },
           issuer.privateKey,
         )
@@ -272,14 +280,15 @@ async function clientFixture(
       })
     },
     nonceFrame() {
+      const issuedAt = Date.now()
       return {
         v: 1 as const,
         transport_id: transportId,
         seq: 1,
         t: 'control.admission-nonce' as const,
         admission_nonce: nonce,
-        issued_at: Date.now(),
-        expires_at: Date.now() + 8000,
+        issued_at: issuedAt,
+        expires_at: issuedAt + 8000,
       }
     },
     resultFrame(commandId: string, outcome: 'applied' | 'rejected') {
@@ -470,6 +479,47 @@ test('a dropped result settles as unknown at the command bound', async (t) => {
   assert.deepEqual(f.outcomes, ['outcome-unknown'])
 })
 
+test('home accepts a late result within the session without extending its signature or resending', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = await clientFixture(t, { actions: ['home'], driverFamily: 'u1' })
+  f.proofsReady()
+  f.client.phase(f.nonceFrame())
+  await waitFor(t.signal, () => f.client.state.admitted)
+  const args = { axes: ['x', 'y', 'z'] }
+  const outcome = f.client.issueControlCommand('home', args)
+  await waitFor(t.signal, () => f.commands.length === 1)
+  const command = decodeCommandV2(f.commands[0]!.wire)
+  assert.ok(command.expires_at - command.issued_at <= 5000)
+  t.mock.timers.tick(5200)
+  assert.deepEqual(f.outcomes, [])
+  assert.equal(await f.client.issueControlCommand('home', args), 'rejected')
+  f.client.data(f.resultFrame(command.cmd_id, 'applied'))
+  assert.equal(await outcome, 'applied')
+  assert.equal(f.commands.length, 1)
+})
+
+test('home on a default-wait driver ends a late result as outcome-unknown and never resends', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = await clientFixture(t, {
+    actions: ['home'],
+    driverFamily: 'moonraker',
+  })
+  f.proofsReady()
+  f.client.phase(f.nonceFrame())
+  await waitFor(t.signal, () => f.client.state.admitted)
+  const args = { axes: ['x', 'y', 'z'] }
+  const outcome = f.client.issueControlCommand('home', args)
+  await waitFor(t.signal, () => f.commands.length === 1)
+  const command = decodeCommandV2(f.commands[0]!.wire)
+  assert.ok(command.expires_at - command.issued_at <= 5000)
+  t.mock.timers.tick(5200)
+  assert.equal(await outcome, 'outcome-unknown')
+  assert.deepEqual(f.outcomes, ['outcome-unknown'])
+  f.client.data(f.resultFrame(command.cmd_id, 'applied'))
+  assert.deepEqual(f.outcomes, ['outcome-unknown'])
+  assert.equal(f.commands.length, 1)
+})
+
 test('the admission ends at its own deadline and never reaches the transport', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const f = await clientFixture(t, { holdIssuer: true })
@@ -525,14 +575,15 @@ test('a client without a transport never sends a phase', async (t) => {
     privateKey: browser.privateKey,
     issuer,
   })
+  const issuedAt = Date.now()
   client.phase({
     v: 1,
     transport_id: randomUUID(),
     seq: 1,
     t: 'control.admission-nonce',
     admission_nonce: digest(),
-    issued_at: Date.now(),
-    expires_at: Date.now() + 8000,
+    issued_at: issuedAt,
+    expires_at: issuedAt + 8000,
   })
   await waitFor(t.signal, () => !client.state.pending)
   assert.equal(client.state.admitted, false)
@@ -552,6 +603,9 @@ test('an issuer that answers outside the control scope never reaches the transpo
     ).privateKey,
     issuer: {
       async challenge({ admissionNonce }) {
+        // One clock reading: two reads straddling a millisecond boundary give
+        // an 8001 ms lifetime that the challenge schema rejects.
+        const issuedAt = Date.now()
         return {
           v: 1 as const,
           purpose: 'pause-admission' as const,
@@ -567,8 +621,8 @@ test('an issuer that answers outside the control scope never reaches the transpo
           audience: f.binding.audience,
           control_binding_sha256: digest(),
           admission_nonce: admissionNonce,
-          issued_at: Date.now(),
-          expires_at: Date.now() + 8000,
+          issued_at: issuedAt,
+          expires_at: issuedAt + 8000,
         }
       },
       async capability() {

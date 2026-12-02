@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto'
 import type { SpoolmanSnapshot } from '../../packages/connector/src/runtime/spoolman-provider.ts'
 import type { RawMoonrakerObservation } from '../../packages/connector/src/moonraker/subscription.ts'
 import { createFarmSnapshotSource } from '../../packages/connector/src/runtime/farm-snapshot-provider.ts'
+import { connectorVersionMetadata } from '../../packages/connector/src/status/version.ts'
+import { MAX_RTC_APPLICATION_BYTES } from '../../packages/connector/src/webrtc/rtc-proof-inbox.ts'
 import type {
   FarmSnapshotProvider,
   CompleteFarmSnapshot,
@@ -68,6 +70,7 @@ function fixture(keys = ['a', 'b']) {
     epoch = 1,
     times = { webhooks: now, printState: now, progress: now },
     temperatureObservation?: RawMoonrakerObservation['temperatureObservation'],
+    chamberTemperatureCelsius?: number,
   ) {
     source.observe({
       printerKey: key,
@@ -77,6 +80,9 @@ function fixture(keys = ['a', 'b']) {
         state: 'printing',
         progress: 0.2,
         observedAt: 10,
+        ...(chamberTemperatureCelsius === undefined
+          ? {}
+          : { chamberTemperatureCelsius }),
       },
       status: {
         webhooks: { state: 'ready' },
@@ -303,6 +309,19 @@ test('complete temperature evidence projects zero and negative values and core d
   }
 })
 
+test('the live frame carries the current chamber temperature', () => {
+  const f = fixture(['a'])
+  try {
+    f.observe('a', 1, undefined, undefined, 21.5)
+    f.open()
+    assert.equal(f.received[0]?.printers[0]?.chamberTemperatureCelsius, 21.5)
+    f.observe('a', 1, undefined, undefined, 22)
+    assert.equal(f.received.at(-1)?.printers[0]?.chamberTemperatureCelsius, 22)
+  } finally {
+    f.source.close()
+  }
+})
+
 test('complete invalid/absent evidence clears readings; new epoch cannot borrow a retired reading', () => {
   const f = fixture(['a'])
   try {
@@ -471,6 +490,14 @@ test('spool mirror rides on snapshots: bounded, sorted, stale-aware and omitted 
   }
 })
 
+const wireHeader = {
+  t: 'snapshot',
+  seq: 1024,
+  ...connectorVersionMetadata,
+  rtcScope: 'loopback',
+  storage: 'degraded',
+}
+
 function* crowded() {
   // Printer sets that fit alone but leave little room for spools.
   for (let count = 4; count <= 16; count++)
@@ -480,8 +507,7 @@ function* crowded() {
         (_, i) => `${String(i).padStart(2, '0')}${'k'.repeat(length - 2)}`,
       )
       const size = JSON.stringify({
-        t: 'snapshot',
-        seq: 1024,
+        ...wireHeader,
         printers: keys.map((printerKey) => ({
           printerKey,
           state: 'printing',
@@ -502,13 +528,12 @@ function emitWithSpools(keys: string[]) {
     assert.ok(last)
     const bytes = new TextEncoder().encode(
       JSON.stringify({
-        t: 'snapshot',
-        seq: 1024,
+        ...wireHeader,
         printers: last.printers,
         ...(last.inventory ? { inventory: last.inventory } : {}),
       }),
     ).byteLength
-    assert.ok(bytes <= 2048)
+    assert.ok(bytes <= MAX_RTC_APPLICATION_BYTES)
     return last.inventory
   } finally {
     f.source.close()
@@ -522,8 +547,45 @@ test('crowded frames drop spools to fit with an honest total', () => {
   assert.equal(inv.total, 30)
   assert.ok(inv.spools.length > 0 && inv.spools.length < 8)
 })
-test('inventory is omitted when even zero spools cannot fit, printers still flow', () => {
-  const full = [...crowded()].find((c) => c.size >= 1990 && c.size <= 2048)
+test('inventory leaves room for first-frame metadata and degraded storage', () => {
+  const full = [...crowded()].find(
+    (c) => c.size >= 1990 && c.size <= MAX_RTC_APPLICATION_BYTES,
+  )
   assert.ok(full)
   assert.equal(emitWithSpools(full.keys), undefined)
+})
+
+test('PreForm host readings expire and cannot return from a withdrawn epoch', () => {
+  const f = fixture(['a'])
+  const observe = (epoch: number, preformStatus: string, mono: number) =>
+    f.source.observe({
+      printerKey: 'a',
+      epoch,
+      printer: {
+        printerKey: 'a',
+        state: 'unknown',
+        preformStatus,
+        observedAt: 10,
+      },
+      receivedAtMonoMs: mono,
+      fieldObservedAtMonoMs: { formlabs: { state: mono, preformStatus: mono } },
+    })
+  try {
+    observe(1, 'Printing', 100)
+    f.open()
+    assert.equal(f.received.at(-1)?.printers[0]?.preformStatus, 'Printing')
+    assert.equal(f.received.at(-1)?.validUntilMonoMs, 5100)
+    f.source.invalidate({ printerKey: 'a', epoch: 1 })
+    assert.equal(f.unavailable(), 1)
+    observe(1, 'Printing', 100)
+    assert.equal(f.received.length, 1)
+    f.setNow(200)
+    observe(2, 'Idle', 200)
+    f.open()
+    assert.equal(f.received.at(-1)?.printers[0]?.preformStatus, 'Idle')
+    assert.equal(f.received.at(-1)?.validUntilMonoMs, 5200)
+  } finally {
+    f.controller.abort()
+    f.source.close()
+  }
 })

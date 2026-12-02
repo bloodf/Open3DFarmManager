@@ -2,6 +2,8 @@ import type { buildAnycubicCommand } from './commands.ts'
 import { connect as tlsConnect } from 'node:tls'
 import { createHash } from 'node:crypto'
 import { MqttClient } from 'mqtt'
+import { anycubicLanModel } from './models.ts'
+import { connectAnycubicTls } from './tls-trust.ts'
 
 export interface AnycubicControlTransportOptions {
   host: string
@@ -9,6 +11,8 @@ export interface AnycubicControlTransportOptions {
   serial: string
   credentials: { username: string; password: string }
   caPem?: string
+  certPem?: string
+  keyPem?: string
   pinSha256?: string
   limits: {
     maxFrameBytes: number
@@ -18,7 +22,7 @@ export interface AnycubicControlTransportOptions {
     maxReconnects: number
   }
   signal: AbortSignal
-  onReport: (payload: Buffer) => void
+  onReport: (payload: Buffer, topic: string) => void
   onConnection: (state: 'connected' | 'disconnected' | 'closed') => void
 }
 
@@ -60,6 +64,7 @@ export function createAnycubicControlTransport(
   )
     throw new Error('Invalid Anycubic transport options')
   const topic = `anycubic/anycubicCloud/v1/printer/public/${serial}/+/report`
+  const lanModel = anycubicLanModel(serial.split('/', 1)[0] ?? '')
   function matches(value: string) {
     const prefix = `anycubic/anycubicCloud/v1/printer/public/${serial}/`
     return (
@@ -82,14 +87,19 @@ export function createAnycubicControlTransport(
       let body = 0
       let header = true
       inflight = 0
-      const socket = tlsConnect({
+      const tlsOptions = {
         host,
         port,
         ca: options.caPem,
-        minVersion: 'TLSv1.2',
-        // A configured exact certificate pin is an alternative trust anchor.
-        rejectUnauthorized: !options.pinSha256,
-      })
+        ...(options.certPem && options.keyPem
+          ? { cert: options.certPem, key: options.keyPem }
+          : {}),
+        minVersion: 'TLSv1.2' as const,
+      }
+      const pin = options.pinSha256?.toLowerCase()
+      const socket = lanModel
+        ? connectAnycubicTls(tlsOptions, pin)
+        : tlsConnect({ ...tlsOptions, rejectUnauthorized: !pin })
       socket.prependListener('data', (chunk: Buffer) => {
         for (const byte of chunk) {
           if (body > 0) {
@@ -114,15 +124,16 @@ export function createAnycubicControlTransport(
           }
         }
       })
-      socket.once('secureConnect', () => {
-        if (
-          options.pinSha256 &&
-          createHash('sha256')
-            .update(socket.getPeerCertificate().raw)
-            .digest('hex') !== options.pinSha256.toLowerCase()
-        )
-          socket.destroy(new Error('TLS pin mismatch'))
-      })
+      if (!lanModel && pin) {
+        socket.once('secureConnect', () => {
+          if (
+            createHash('sha256')
+              .update(socket.getPeerCertificate().raw)
+              .digest('hex') !== pin
+          )
+            socket.destroy(new Error('TLS pin mismatch'))
+        })
+      }
       return socket
     },
     {
@@ -184,7 +195,7 @@ export function createAnycubicControlTransport(
     inflight = Math.max(0, inflight - 1)
     if (stopped || !matches(receivedTopic)) return
     try {
-      onReport(payload)
+      onReport(payload, receivedTopic)
     } catch {
       void close()
     }
@@ -231,8 +242,6 @@ export function createAnycubicControlTransport(
       )
     })
   }
-  // Documented slicer print topic, distinct from the public control request topic.
-  // https://github.com/rvanderp3/kobra-connect/blob/main/docs/mqtt-commands.md
   function publishFile(
     topic: string,
     payload: string,
@@ -241,7 +250,11 @@ export function createAnycubicControlTransport(
     if (
       stopped ||
       !client.connected ||
-      topic !== `anycubic/anycubicCloud/v1/slicer/printer/${serial}/print` ||
+      !['info', 'file', 'print'].some(
+        (type) =>
+          topic ===
+          `anycubic/anycubicCloud/v1/slicer/printer/${serial}/${type}`,
+      ) ||
       Buffer.byteLength(payload) > 2048
     )
       return Promise.reject(new Error('Anycubic request unavailable'))
@@ -256,5 +269,37 @@ export function createAnycubicControlTransport(
       })
     })
   }
-  return { done, close, publish, publishFile }
+  /**
+   * Requests of the `models.ts` models go to the `web` topic: the one their
+   * reference was validated with on hardware (evidence doc, source H1).
+   */
+  function publishWeb(
+    request: Readonly<{ type: string }>,
+    beforeSend: () => boolean,
+  ): Promise<void> {
+    const payload = JSON.stringify(request)
+    if (
+      stopped ||
+      !client.connected ||
+      !['info', 'light', 'print'].includes(request.type) ||
+      Buffer.byteLength(payload) > 1024
+    )
+      return Promise.reject(new Error('Anycubic request unavailable'))
+    return new Promise((resolve, reject) => {
+      if (!beforeSend()) {
+        reject(new Error('Anycubic request denied'))
+        return
+      }
+      client.publish(
+        `anycubic/anycubicCloud/v1/web/printer/${serial}/${request.type}`,
+        payload,
+        { qos: 0, retain: false },
+        (error) => {
+          if (error) reject(new Error('Anycubic request unavailable'))
+          else resolve()
+        },
+      )
+    })
+  }
+  return { done, close, publish, publishFile, publishWeb }
 }

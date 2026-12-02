@@ -1,5 +1,6 @@
 {
   "name": "@open3dfarmmanager/farm",
+  "license": "AGPL-3.0-or-later",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,13 +11,16 @@
   },
   "dependencies": {
     "@adonisjs/hash": "10.1.1",
-    "@open3dfarmmanager/farm-protocol": "workspace:*",
-    "@open3dfarmmanager/shared": "workspace:*",
-    "jose": "6.2.15",
-    "nuxt": "4.6.4",
-    "postgres": "4.1.0",
-    "vue": "3.5.45",
-    "vue-router": "5.4.0",
+    "@open3dfarmmanager/farm-protocol": "*",
+    "@open3dfarmmanager/shared": "*",
+    "jose": "6.2.18",
+    "nuxt": "4.7.0",
+    "ofetch": "1.5.1",
+    "openid-client": "6.9.1",
+    "postgres": "4.1.1",
+    "vue": "3.5.46",
+    "vue-router": "5.5.3",
+    "yaml": "2.9.1",
     "zod": "4.6.7"
   },
   "devDependencies": {

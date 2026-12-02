@@ -1,6 +1,8 @@
 import { createRequire } from 'node:module'
 import { expect, test } from 'vitest'
 
+// The shared TypeScript 6 dependency supplies the JavaScript API to vue-tsc
+// and Volar. TypeScript 7 drives the root `tsc --noEmit` via `typescript7`.
 const rootRequire = createRequire(
   new URL('../../package.json', import.meta.url),
 )
@@ -8,14 +10,15 @@ const farmRequire = createRequire(
   new URL('../../apps/farm/package.json', import.meta.url),
 )
 
-test('root retains TypeScript 7 and rejects the removed legacy compiler entry', () => {
-  expect(rootRequire('typescript/package.json').version).toBe('7.0.2')
-  expect(() => rootRequire.resolve('typescript/lib/tsc')).toThrow(
+test('root keeps TypeScript 7 for tsc, separate from the legacy compiler entry', () => {
+  expect(rootRequire('typescript/package.json').version).toBe('6.0.3')
+  expect(rootRequire('typescript7/package.json').version).toBe('7.0.2')
+  expect(() => rootRequire.resolve('typescript7/lib/tsc')).toThrow(
     expect.objectContaining({ code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' }),
   )
 })
 
-test('vue-tsc resolves the farm legacy compiler through its actual peer context', () => {
+test('vue-tsc resolves the legacy compiler through its actual peer context', () => {
   const vueRequire = createRequire(farmRequire.resolve('vue-tsc'))
   expect(farmRequire('typescript/package.json').version).toBe('6.0.3')
   expect(vueRequire('typescript/package.json').version).toBe('6.0.3')

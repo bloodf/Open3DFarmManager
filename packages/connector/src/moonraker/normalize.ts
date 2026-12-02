@@ -1,4 +1,8 @@
-import { PrinterState } from '@open3dfarmmanager/farm-protocol'
+import {
+  boundPrinterString,
+  MOONRAKER_CANCELLED_STATUS,
+  PrinterState,
+} from '@open3dfarmmanager/farm-protocol'
 import type { ObservationContext, ValidatedMoonrakerSnapshot } from './parse.ts'
 
 function parseFanSpeedPercent(raw: unknown): number | undefined {
@@ -49,9 +53,9 @@ export function moonrakerLastJob(
     typeof value === 'number' && Number.isFinite(value) && value >= 0
   const filename =
     typeof stats.filename === 'string'
-      ? stats.filename
-          .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
-          .slice(0, 255)
+      ? boundPrinterString(
+          stats.filename.replace(/[\u0000-\u001f\u007f-\u009f]/g, ''),
+        )
       : ''
   return {
     outcome,
@@ -61,6 +65,9 @@ export function moonrakerLastJob(
       : {}),
     ...(valid(stats.total_duration)
       ? { totalDuration: stats.total_duration }
+      : {}),
+    ...(valid(stats.filament_used)
+      ? { filamentUsedMillimetres: stats.filament_used }
       : {}),
     endedAt: observedAt,
   }
@@ -82,6 +89,9 @@ export function normalizeMoonrakerSnapshot(
       case 'paused':
         state = 'paused'
         break
+      case 'cancelled':
+        state = 'unknown'
+        break
       case 'error':
         state = 'error'
         break
@@ -99,9 +109,9 @@ export function normalizeMoonrakerSnapshot(
       : {}
   const filename =
     typeof print_stats.filename === 'string'
-      ? print_stats.filename
-          .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
-          .slice(0, 255)
+      ? boundPrinterString(
+          print_stats.filename.replace(/[\u0000-\u001f\u007f-\u009f]/g, ''),
+        )
       : undefined
   const duration = print_stats.print_duration
   const remaining =
@@ -161,6 +171,9 @@ export function normalizeMoonrakerSnapshot(
     printer: PrinterState.parse({
       ...context,
       state,
+      ...(webhooks.state === 'ready' && print_stats.state === 'cancelled'
+        ? { statusMessage: MOONRAKER_CANCELLED_STATUS }
+        : {}),
       progress: virtual_sdcard.progress,
       ...(filename ? { filename } : {}),
       ...(validNumber(duration) ? { printDuration: duration } : {}),

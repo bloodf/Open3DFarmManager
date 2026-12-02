@@ -1,12 +1,107 @@
+import { DriverRefusalError } from '../control/driver-refusal.ts'
+import { moonrakerAuthHeaders } from '../config/moonraker.ts'
+import { fetchMoonrakerConfigfile } from '../machine-profile/moonraker-fetch.ts'
 import {
+  ConfigWriteRefused,
+  createMoonrakerConfigEditor,
+} from './control-config-editor.ts'
+import { consumeStagedConfig } from '../runtime/file-upload.ts'
+import {
+  BedMeshRefused,
+  bedMeshQueryWire,
+  bedMeshSupported,
+  parseBedMeshState,
+  refuseBedMesh,
+} from './control-bed-mesh.ts'
+import {
+  ConfigWriteArguments,
   controlTargetState,
+  ExcludeObjectArguments,
   controlSourceState,
+  U1_CONTROL_RESULT_TIMEOUT_MS,
   type ControlAction,
   type ExtendedControlAction,
 } from '../../../farm-protocol/src/control-actions.ts'
+import { executePower } from './control-power.ts'
+import {
+  FileOperationRefused,
+  fileOperationAcknowledged,
+  prepareFileOperation,
+  requireStoppedPrinter,
+} from './control-file-manager.ts'
+import {
+  ExcludeObjectRefusal,
+  excludeObjectProbe,
+  excludeObjectWire,
+} from './control-print-status.ts'
 import { buildMoonrakerCommand } from './commands.ts'
+import { isDeclaredSnapmakerU1 } from './u1-tools.ts'
+import {
+  SNAPMAKER_U1_MARKER,
+  SnapmakerU1CommandRefused,
+  snapmakerU1Controls,
+  snapmakerU1ToolHeaters,
+} from './u1-marker.ts'
+import {
+  requireU1HeaterLimit,
+  U1ConfigRefusal,
+  u1ConfigSettings,
+  u1ConsoleAudit,
+  u1ConsoleTool,
+  u1HomeAudit,
+  u1JogAudit,
+  u1TemperatureAudit,
+  type U1Audit,
+} from './u1-audit.ts'
+import {
+  parseQueueOp,
+  parseQueueStatus,
+  queueNeedsStatus,
+  queueStatusWire,
+  QueueRefused,
+  queueReplyAccepted,
+  queueSupported,
+  refuseQueueOp,
+} from './control-job-queue.ts'
+import {
+  checkExtrudeProbe,
+  ExtrudeRefused,
+  extrudeProbeWire,
+  parseExtrude,
+} from './control-extrusion.ts'
+import { OutputRefused } from './control-outputs.ts'
+import {
+  parseTimelapseOp,
+  parseTimelapseStatus,
+  refuseTimelapseOp,
+  TimelapseRefused,
+  timelapseReplyAccepted,
+  timelapseStatusWire,
+  timelapseSupported,
+} from './control-timelapse.ts'
 import { z } from 'zod'
-import { parseBoundedJson } from '../../../farm-protocol/src/json.ts'
+import { decodeMoonrakerFrame } from './frame.ts'
+import { guardIdleConsole, idleConsoleQueryWire } from './console-idle.ts'
+import { klipperCommandName } from './klipper-command.ts'
+import {
+  ConsoleRefusal,
+  idleConsoleClass,
+  consoleQueryWire,
+  consoleSupported,
+  parseConsoleState,
+  refuseConsole,
+  takeConsoleRate,
+} from './control-console.ts'
+import {
+  MotionRefusal,
+  isMotionAction,
+  motionNeedsState,
+  motionQueryWire,
+  motionSupported,
+  parseMotionState,
+  refuseMotion,
+  type MotionAction,
+} from './control-motion.ts'
 import {
   readPrinterBinding,
   type PrinterBinding,
@@ -24,18 +119,40 @@ import {
 process.env.WS_NO_BUFFER_UTIL = '1'
 process.env.WS_NO_UTF_8_VALIDATE = '1'
 const { default: WebSocket } = await import('ws')
-const Reply = z.strictObject({
+// Vendor firmware adds envelope members (Snapmaker U1: `cli_time`, `dev_time`),
+// so unknown members are ignored. An error reply is never a success reply.
+const Reply = z
+  .looseObject({
+    jsonrpc: z.literal('2.0'),
+    id: z.number().int(),
+    result: z.unknown(),
+  })
+  .refine((reply) => Object.hasOwn(reply, 'result') && !('error' in reply))
+// Moonraker broadcasts these while PAUSE runs. They carry no command or
+// freshness authority; only a matching reply and complete query may do that.
+const SideNotification = z.strictObject({
   jsonrpc: z.literal('2.0'),
-  id: z.number().int(),
-  result: z.unknown(),
+  // Unrequested printer-state and Klippy lifecycle messages remain terminal.
+  // Other bounded notifications cannot acknowledge a request or refresh state.
+  method: z
+    .string()
+    .max(128)
+    .regex(/^notify_(?!status_update$|klippy_)[A-Za-z0-9_]+$/),
+  params: z.array(z.unknown()).max(16),
 })
 const Snapshot = z.strictObject({
   eventtime: z.number().finite().nonnegative(),
   status: z.strictObject({
+    exclude_object: z
+      .object({ excluded_objects: z.array(z.string()) })
+      .optional(),
     webhooks: z.strictObject({
       state: z.enum(['ready', 'startup', 'shutdown', 'error']),
     }),
     print_stats: z.strictObject({
+      filename: z.string().optional(),
+      total_duration: z.number().finite().nonnegative().optional(),
+      info: z.unknown().optional(),
       state: z.enum([
         'standby',
         'printing',
@@ -46,6 +163,9 @@ const Snapshot = z.strictObject({
       ]),
     }),
   }),
+})
+const U1AuditSnapshot = Snapshot.extend({
+  status: Snapshot.shape.status.loose(),
 })
 const commandWire = (action: ControlAction) =>
   JSON.stringify({
@@ -69,6 +189,11 @@ const QUERIES = [1, 3, 4, 5, 6, 7, 8, 9, 10].map(queryWire)
 /** One locally bound connection/attempt. This supplies no capability or RTC authority.
  * API contract pin: Moonraker 71f9e677b81afcc6b99dd5002f595025c38edc7b (v0.9.3).
  */
+const editors = new WeakMap<
+  PrinterBinding,
+  ReturnType<typeof createMoonrakerConfigEditor>
+>()
+
 export function openFixedMoonrakerPause(input: {
   binding: PrinterBinding
   allowedOrigins: readonly string[]
@@ -76,6 +201,11 @@ export function openFixedMoonrakerPause(input: {
   connectionGeneration: number
   clock: { monotonicNow(): number }
   publish(observation: ControlObservation | null): void
+  observeRun?:
+    | ((
+        evidence: import('../runtime/api-job-lifecycle.ts').ApiRunEvidence,
+      ) => void)
+    | undefined
   /** Permanent owner/context cancellation, including readonly result auditing. */
   signal: AbortSignal
   /**
@@ -83,6 +213,8 @@ export function openFixedMoonrakerPause(input: {
    * it and refused without it; lifecycle actions never need it.
    */
   objects?: readonly string[] | undefined
+  /** Local admin switch of the G-code console; off unless provisioned. */
+  gcodeConsole?: boolean | undefined
 }) {
   const candidateMapping = readPrinterBinding(input.binding)
   if (
@@ -92,6 +224,14 @@ export function openFixedMoonrakerPause(input: {
   )
     throw new Error('Invalid local pause binding')
   const mapping = candidateMapping
+  const u1 = isDeclaredSnapmakerU1(mapping.printer_key)
+  const u1Controls = u1 ? snapmakerU1Controls(input.objects) : undefined
+  const toolHeaters = u1 ? snapmakerU1ToolHeaters(input.objects) : []
+  const commandObjects =
+    u1 && input.objects && !input.objects.includes(SNAPMAKER_U1_MARKER)
+      ? [...input.objects, SNAPMAKER_U1_MARKER]
+      : input.objects
+  let u1Audit: U1Audit | undefined
   const selected = validateMoonrakerInput({
     assignment: {
       printerKey: mapping.printer_key,
@@ -118,8 +258,8 @@ export function openFixedMoonrakerPause(input: {
     prepared = false,
     attempted = false,
     acknowledged = false,
-    audited = false,
-    extended = false
+    audited = false
+  let extended: ExtendedControlAction | undefined
   let sequence = 0,
     sourceTime = -1,
     receivedBytes = 0,
@@ -252,21 +392,29 @@ export function openFixedMoonrakerPause(input: {
     if (terminal) return
     try {
       current()
-      if (
-        binary ||
-        !Buffer.isBuffer(data) ||
-        ++receivedFrames > 16 ||
-        (receivedBytes += data.byteLength) > 32768
+      if (binary || !Buffer.isBuffer(data)) throw failure()
+      const frame = decodeMoonrakerFrame(
+        data,
+        binary,
+        Math.min(4096, selected.limits.maxMessageBytes),
       )
+      // Side notifications cannot acknowledge a request; do not count them
+      // toward the reply-frame or byte caps while waiting for a result.
+      // A G-code report may only prove the query in flight, never answer it.
+      const side = SideNotification.safeParse(frame)
+      if (side.success) {
+        const [message] = side.data.params
+        if (
+          side.data.method === 'notify_gcode_response' &&
+          pending?.id === 2 &&
+          typeof message === 'string'
+        )
+          u1Audit?.response?.(message)
+        return
+      }
+      if (++receivedFrames > 16 || (receivedBytes += data.byteLength) > 32768)
         throw failure()
-      const result = Reply.parse(
-        parseBoundedJson(data.toString('utf8'), {
-          maxBytes: Math.min(4096, selected.limits.maxMessageBytes),
-          maxDepth: 5,
-          maxValues: 64,
-          maxStringChars: 128,
-        }),
-      )
+      const result = Reply.parse(frame)
       if (
         !pending ||
         result.id !== pending.id ||
@@ -288,18 +436,14 @@ export function openFixedMoonrakerPause(input: {
     wire: string,
     deadline: number,
     guard?: () => boolean,
-    cap = 500,
+    cap = Math.min(1000, selected.limits.requestTimeoutMs),
   ): Promise<unknown> {
     try {
       const sampled = now()
       readyToWrite()
       // A G-code script replies only once Klipper finished it, so the single
       // extended request may use the whole operation window.
-      const remaining = Math.min(
-        cap,
-        cap === 500 ? selected.limits.requestTimeoutMs : cap,
-        deadline - sampled,
-      )
+      const remaining = Math.min(cap, deadline - sampled)
       if (remaining <= 0) throw failure()
       const promise = new Promise<unknown>((resolve, reject) => {
         pending = { id, resolve, reject, timer: setTimeout(stop, remaining) }
@@ -323,19 +467,46 @@ export function openFixedMoonrakerPause(input: {
   async function query(
     index: number,
     deadline: number,
+    withFilename = false,
+    excludedName?: string,
   ): Promise<ControlObservation> {
     try {
       const started = now()
       const id = index === 0 ? 1 : index + 2
-      const wire = QUERIES[index]
+      const readRun = index === 0 && input.observeRun !== undefined
+      const audit = index > 0 ? u1Audit : undefined
+      const wire =
+        excludedName !== undefined
+          ? excludeObjectProbe(id)
+          : withFilename || readRun || audit
+            ? JSON.stringify({
+                jsonrpc: '2.0',
+                id,
+                method: 'printer.objects.query',
+                params: {
+                  objects: {
+                    webhooks: ['state'],
+                    print_stats: readRun
+                      ? ['state', 'filename', 'total_duration', 'info']
+                      : withFilename
+                        ? ['state', 'filename']
+                        : ['state'],
+                    ...audit?.objects,
+                  },
+                },
+              })
+            : QUERIES[index]
       if (!wire) throw failure()
-      const snapshot = Snapshot.parse(await request(id, wire, deadline))
+      const result = await request(id, wire, deadline)
+      const snapshot = (audit ? U1AuditSnapshot : Snapshot).parse(result)
       const received = now()
       current()
       if (received >= deadline || snapshot.eventtime <= sourceTime)
         throw failure()
       sourceTime = snapshot.eventtime
       const state = snapshot.status.print_stats.state
+      const auditEffect =
+        state !== 'error' && audit?.effect(snapshot.status, started)
       const observation: ControlObservation = Object.freeze({
         assignmentId: mapping.assignment_id,
         printerKey: mapping.printer_key,
@@ -352,7 +523,35 @@ export function openFixedMoonrakerPause(input: {
         readyObservedMono: started,
         printStateObservedMono: started,
         receivedMono: received,
+        ...(toolHeaters.length ? { toolHeaters } : {}),
+        ...(auditEffect ? { effect: auditEffect } : {}),
+        ...(withFilename && snapshot.status.print_stats.filename !== undefined
+          ? {
+              effect: {
+                kind: 'file' as const,
+                filename: snapshot.status.print_stats.filename,
+                observedMono: started,
+              },
+            }
+          : {}),
+        ...(excludedName &&
+        snapshot.status.exclude_object?.excluded_objects.includes(excludedName)
+          ? {
+              effect: {
+                kind: 'excluded-object' as const,
+                name: excludedName,
+                observedMono: started,
+              },
+            }
+          : {}),
       })
+      if (readRun)
+        input.observeRun?.({
+          filename: snapshot.status.print_stats.filename,
+          duration: snapshot.status.print_stats.total_duration,
+          info: snapshot.status.print_stats.info,
+          sourceTime: snapshot.eventtime,
+        })
       publish(observation)
       current()
       return observation
@@ -378,23 +577,30 @@ export function openFixedMoonrakerPause(input: {
       throw failure()
     }
   }
+  /**
+   * What a failed command path throws. Until the single command starts only
+   * reads ran, so any failure is a refusal; afterwards the outcome is unknown.
+   */
+  function dispatchError(error: unknown): Error {
+    if (error instanceof DriverRefusalError) return error
+    return attempted
+      ? failure()
+      : new DriverRefusalError('state', 'Printer state unavailable', {
+          cause: error,
+        })
+  }
   /** The single command of this attempt; `wire` is always built locally. */
   function send(
-    wire: string | undefined,
+    wire: string,
     {
       binding: requested,
       beforeSend,
       signal,
     }: Parameters<PauseDriver['pauseOnce']>[0],
     cap?: number,
+    accepts: (result: unknown) => boolean = (result) => result === 'ok',
   ) {
-    if (
-      requested !== binding ||
-      !prepared ||
-      attempted ||
-      terminal ||
-      wire === undefined
-    ) {
+    if (requested !== binding || !prepared || attempted || terminal) {
       stop()
       return closed.then(() => {
         throw failure()
@@ -406,7 +612,10 @@ export function openFixedMoonrakerPause(input: {
     if (signal.aborted) stop()
     try {
       const started = now()
-      operationDeadline = Math.min(lifetimeDeadline, started + 5000)
+      operationDeadline = Math.min(
+        lifetimeDeadline,
+        started + Math.max(5000, cap ?? 0),
+      )
       operationTimer = setTimeout(stop, operationDeadline - started)
     } catch {
       stop()
@@ -414,10 +623,16 @@ export function openFixedMoonrakerPause(input: {
         throw failure()
       })
     }
-    return request(2, wire, operationDeadline, beforeSend, cap)
+    return request(
+      2,
+      wire,
+      operationDeadline,
+      beforeSend,
+      cap ?? selected.limits.requestTimeoutMs,
+    )
       .then((result) => {
         current()
-        if (now() >= operationDeadline || result !== 'ok') throw failure()
+        if (now() >= operationDeadline || !accepts(result)) throw failure()
         current()
         acknowledged = true
         return { acknowledged: true }
@@ -428,35 +643,555 @@ export function openFixedMoonrakerPause(input: {
         throw failure()
       })
   }
+  /** Throws the builder's typed refusal; nothing has been written. */
   function extendedWire(
     action: ExtendedControlAction,
     args: Record<string, unknown>,
-  ): string | undefined {
-    if (!input.objects) return undefined
+  ): string {
+    if (!commandObjects)
+      throw new DriverRefusalError(
+        'unsupported-action',
+        'Printer objects unknown',
+      )
+    const call = buildMoonrakerCommand(action, args, commandObjects)
+    return JSON.stringify({
+      jsonrpc: '2.0',
+      id: 2,
+      method: call.method,
+      ...(call.params ? { params: call.params } : {}),
+    })
+  }
+  async function readU1Settings(signal: AbortSignal) {
+    // Installed config can exceed the fixed command socket's reply ceiling.
+    const result = await fetchMoonrakerConfigfile({
+      origin: selected.origin,
+      limits: selected.limits,
+      signal: AbortSignal.any([ownerSignal, signal]),
+    }).catch(() => undefined)
+    return u1ConfigSettings(result)
+  }
+  /**
+   * Motion: refusals are decided from one toolhead read before the single
+   * send. A refused action closes the attempt having written nothing.
+   */
+  async function executeMotion(
+    action: MotionAction,
+    args: Record<string, unknown>,
+    requested: Parameters<PauseDriver['pauseOnce']>[0],
+  ) {
     try {
-      const call = buildMoonrakerCommand(action, args, input.objects)
-      return JSON.stringify({
-        jsonrpc: '2.0',
-        id: 2,
-        method: call.method,
-        ...(call.params ? { params: call.params } : {}),
-      })
-    } catch {
-      return undefined
+      if (
+        requested.binding !== binding ||
+        !prepared ||
+        attempted ||
+        !motionSupported(input.objects)
+      )
+        throw new MotionRefusal('unsupported')
+      // Same builder as the send; it also rejects malformed arguments.
+      const wire = extendedWire(action, args)
+      if (motionNeedsState(action)) {
+        const state = parseMotionState(
+          await request(11, motionQueryWire(11), lifetimeDeadline),
+        )
+        refuseMotion(action, args, state)
+        if (u1 && action === 'jog')
+          u1Audit = u1JogAudit(
+            args,
+            state,
+            await readU1Settings(requested.signal),
+          )
+      }
+      return await send(wire, requested, 5000)
+    } catch (error) {
+      stop()
+      await closed
+      throw dispatchError(error)
     }
   }
+  /**
+   * Cold-extrusion guard: one read-only query of the live tool, then the
+   * single command. Every refusal happens before a write and is never retried.
+   */
+  async function extrude(
+    args: Record<string, unknown>,
+    request: Parameters<PauseDriver['pauseOnce']>[0],
+  ) {
+    if (!input.objects || request.binding !== binding || !prepared || attempted)
+      throw new ExtrudeRefused('state')
+    const { name } = parseExtrude(args, input.objects)
+    try {
+      checkExtrudeProbe(await requestRead(11, extrudeProbeWire(11, name)), name)
+    } catch (error) {
+      stop()
+      await closed
+      throw error instanceof ExtrudeRefused
+        ? error
+        : new ExtrudeRefused('state')
+    }
+    extended = 'extrude'
+    return send(extendedWire('extrude', args), request, 5000)
+  }
+  /**
+   * Queue operation: refusals are decided from one read of the queue before
+   * the single send. A refused operation closes the attempt having written
+   * nothing, and an uncertain send is never repeated.
+   */
+  async function queueOp(
+    args: Record<string, unknown>,
+    requested: Parameters<PauseDriver['pauseOnce']>[0],
+  ) {
+    try {
+      if (
+        requested.binding !== binding ||
+        !prepared ||
+        attempted ||
+        !queueSupported(input.objects)
+      )
+        throw new QueueRefused('unsupported-action')
+      const { op } = parseQueueOp(args)
+      const wire = extendedWire('queue_op', args)
+      refuseQueueOp(
+        op,
+        queueNeedsStatus(op)
+          ? parseQueueStatus(await requestRead(11, queueStatusWire(11)))
+          : undefined,
+      )
+      extended = 'queue_op'
+      return await send(
+        wire,
+        requested,
+        5000,
+        (result) => result === 'ok' || queueReplyAccepted(result),
+      )
+    } catch (error) {
+      stop()
+      await closed
+      throw dispatchError(error)
+    }
+  }
+  /**
+   * Timelapse render or delete: refusals are decided from one read before the
+   * single send; a refusal writes nothing and an uncertain send never repeats.
+   */
+  async function timelapse(
+    args: Record<string, unknown>,
+    requested: Parameters<PauseDriver['pauseOnce']>[0],
+  ) {
+    try {
+      if (
+        requested.binding !== binding ||
+        !prepared ||
+        attempted ||
+        !timelapseSupported(input.objects)
+      )
+        throw new TimelapseRefused('unsupported-action')
+      const { op } = parseTimelapseOp(args)
+      const wire = extendedWire('timelapse', args)
+      refuseTimelapseOp(
+        op,
+        parseTimelapseStatus(
+          op,
+          await requestRead(11, timelapseStatusWire(11, op)),
+        ),
+      )
+      extended = 'timelapse'
+      return await send(wire, requested, 5000, (result) =>
+        timelapseReplyAccepted(op, result),
+      )
+    } catch (error) {
+      stop()
+      await closed
+      throw dispatchError(error)
+    }
+  }
+  /**
+   * Named fans, LEDs and pins: the name is checked against the object list
+   * before the single write; a refusal sends nothing and is never retried.
+   */
+  async function output(
+    action: ExtendedControlAction,
+    args: Record<string, unknown>,
+    request: Parameters<PauseDriver['pauseOnce']>[0],
+  ) {
+    if (!input.objects || request.binding !== binding || !prepared || attempted)
+      throw new OutputRefused('invalid-command')
+    try {
+      buildMoonrakerCommand(action, args, input.objects)
+    } catch (error) {
+      stop()
+      await closed
+      throw dispatchError(error)
+    }
+    extended = action
+    return send(extendedWire(action, args), request, 5000)
+  }
+  let excludedName: string | undefined
+  async function excludeObject(
+    args: Record<string, unknown>,
+    requested: Parameters<PauseDriver['pauseOnce']>[0],
+  ) {
+    let wire: string
+    try {
+      if (
+        requested.binding !== binding ||
+        !prepared ||
+        attempted ||
+        !input.objects?.includes('exclude_object') ||
+        !input.objects.includes('print_stats')
+      )
+        throw new ExcludeObjectRefusal(
+          'Object exclusion unavailable',
+          'unsupported-action',
+        )
+      const parsed = ExcludeObjectArguments.safeParse(args)
+      if (!parsed.success)
+        throw new ExcludeObjectRefusal(
+          'Invalid print object name',
+          'invalid-command',
+        )
+      wire = excludeObjectWire(
+        parsed.data,
+        await requestRead(11, excludeObjectProbe(11)),
+      )
+      excludedName = parsed.data.name
+    } catch (error) {
+      stop()
+      await closed
+      throw error instanceof ExcludeObjectRefusal
+        ? error
+        : new ExcludeObjectRefusal('Print object state unavailable')
+    }
+    extended = 'exclude_object'
+    return send(wire, requested, 5000)
+  }
+  /**
+   * Bed mesh: refusals are decided from one read of the print, homing and
+   * profile state before the single send; a refusal writes nothing.
+   */
+  async function bedMesh(
+    args: Record<string, unknown>,
+    requested: Parameters<PauseDriver['pauseOnce']>[0],
+  ) {
+    try {
+      if (requested.binding !== binding || !prepared || attempted)
+        throw new BedMeshRefused('state')
+      if (!bedMeshSupported(input.objects))
+        throw new BedMeshRefused('unsupported-action')
+      // Same builder as the send; it also rejects malformed arguments.
+      const wire = extendedWire('bed_mesh', args)
+      refuseBedMesh(
+        args,
+        parseBedMeshState(
+          await request(11, bedMeshQueryWire(11), lifetimeDeadline),
+        ),
+      )
+      extended = 'bed_mesh'
+      return await send(wire, requested, 5000)
+    } catch (error) {
+      stop()
+      await closed
+      throw dispatchError(error)
+    }
+  }
+  /**
+   * G-code console: switch, support, state and rate refusals all precede the
+   * single write; a refusal closes the attempt having sent nothing.
+   */
+  async function executeConsole(
+    args: Record<string, unknown>,
+    requested: Parameters<PauseDriver['pauseOnce']>[0],
+  ) {
+    try {
+      if (!input.gcodeConsole) throw new ConsoleRefusal('disabled')
+      if (
+        requested.binding !== binding ||
+        !prepared ||
+        attempted ||
+        !consoleSupported(input.objects)
+      )
+        throw new ConsoleRefusal('unsupported')
+      const state = parseConsoleState(
+        await request(11, consoleQueryWire(11), lifetimeDeadline).catch(
+          () => undefined,
+        ),
+      )
+      const line = refuseConsole(
+        args,
+        state,
+        u1
+          ? ['SDCARD_PRINT_FILE_WITH_PARAMETERS', 'SDCARD_PRINT_PL_RESTORE']
+          : undefined,
+        // U1 `T0`..`T3` is a classified action with its own guard below.
+        u1 ? (candidate) => /^T[0-3]$/i.test(candidate.trim()) : undefined,
+      )
+      const tool = u1 ? u1ConsoleTool(line.trim(), input.objects) : undefined
+      // A macro replaces the classified command, so it is refused in every
+      // state. The U1 tool selection is a vendor macro with its own guard.
+      const command = klipperCommandName(line)
+      if (
+        !tool &&
+        input.objects?.some(
+          (name) => name.toUpperCase() === `GCODE_MACRO ${command}`,
+        )
+      )
+        throw new ConsoleRefusal('not-allowed')
+      let wireArgs = args
+      let cap = 5000
+      if (tool) {
+        const motion = parseMotionState(
+          await request(12, motionQueryWire(12), lifetimeDeadline),
+        )
+        if (!motion.ready || motion.printState === 'error')
+          throw new ConsoleRefusal('unknown-state')
+        if (motion.printState === 'printing' || motion.printState === 'paused')
+          throw new ConsoleRefusal('not-allowed')
+        if (!['x', 'y', 'z'].every((axis) => motion.homedAxes.includes(axis)))
+          throw new ConsoleRefusal('unknown-state')
+        // A0 selects the named physical tool without the current job's remap.
+        wireArgs = { line: `${line.trim().toUpperCase()} A0` }
+        cap = U1_CONTROL_RESULT_TIMEOUT_MS
+      } else if (
+        state.printState !== 'printing' &&
+        state.printState !== 'paused'
+      ) {
+        if (idleConsoleClass(line) === 'guarded') {
+          const homing = command === 'G28'
+          // Homing needs no configured bounds, only a fresh idle state.
+          const config = homing
+            ? undefined
+            : await fetchMoonrakerConfigfile({
+                origin: selected.origin,
+                limits: selected.limits,
+                signal: AbortSignal.any([ownerSignal, requested.signal]),
+              }).catch(() => undefined)
+          const live = await request(
+            12,
+            idleConsoleQueryWire(12, input.objects ?? []),
+            lifetimeDeadline,
+          ).catch(() => undefined)
+          guardIdleConsole(line, live, config)
+          if (homing) {
+            // Canonical homing runs through the structured `home` action, with
+            // the U1's own X/Y pairing and Z-only checks. An advertised `G28`
+            // macro was already refused above.
+            const parts = line.trim().toUpperCase().split(/\s+/).slice(1)
+            const axes = (parts.length ? parts : ['X', 'Y', 'Z']).map(
+              (axis) => axis.toLowerCase() as 'x' | 'y' | 'z',
+            )
+            if (u1 && axes.includes('x') !== axes.includes('y'))
+              throw new ConsoleRefusal('not-allowed')
+            takeConsoleRate(binding, input.clock.monotonicNow())
+            if (u1) return await executeU1Home({ axes }, requested, line.trim())
+            extended = 'gcode'
+            return await send(extendedWire('home', { axes }), requested, 5000)
+          }
+        }
+      }
+      if (u1) u1Audit = u1ConsoleAudit(line.trim(), tool)
+      const wire = extendedWire('gcode', wireArgs)
+      takeConsoleRate(binding, input.clock.monotonicNow())
+      extended = 'gcode'
+      return await send(wire, requested, cap)
+    } catch (error) {
+      stop()
+      await closed
+      if (error instanceof MotionRefusal || error instanceof U1ConfigRefusal)
+        throw new ConsoleRefusal('unknown-state')
+      throw dispatchError(error)
+    }
+  }
+  const requestRead = (id: number, wire: string) =>
+    request(id, wire, lifetimeDeadline)
+  async function executeU1Heater(
+    action: 'set_temperature' | 'set_tool_temperature',
+    args: Record<string, unknown>,
+    requested: Parameters<PauseDriver['pauseOnce']>[0],
+  ) {
+    const wire = extendedWire(action, args)
+    const audit = u1TemperatureAudit(action, args)
+    if (audit.target !== 0)
+      requireU1HeaterLimit(
+        await readU1Settings(requested.signal),
+        audit.heater,
+        audit.target,
+      )
+    extended = action
+    u1Audit = audit
+    return send(wire, requested, 5000)
+  }
+  async function executeU1Home(
+    args: Record<string, unknown>,
+    requested: Parameters<PauseDriver['pauseOnce']>[0],
+    consoleLine?: string,
+  ) {
+    const wire = extendedWire('home', args)
+    const audit = u1HomeAudit(args)
+    if (audit.zOnly) {
+      const state = await request(11, motionQueryWire(11), lifetimeDeadline)
+        .then(parseMotionState)
+        .catch(() => undefined)
+      if (
+        !state?.ready ||
+        !['standby', 'complete', 'cancelled'].includes(state.printState) ||
+        !state.homedAxes.includes('x') ||
+        !state.homedAxes.includes('y')
+      )
+        throw new U1ConfigRefusal('U1 Z homing requires homed X and Y axes')
+    }
+    // A console line is confirmed as the signed `gcode` action, not as `home`.
+    extended = consoleLine ? 'gcode' : 'home'
+    u1Audit = consoleLine
+      ? u1ConsoleAudit(consoleLine, undefined, audit)
+      : audit
+    return send(wire, requested, U1_CONTROL_RESULT_TIMEOUT_MS)
+  }
+  async function configWrite(
+    args: Record<string, unknown>,
+    request: Parameters<NonNullable<PauseDriver['execute']>>[2],
+  ) {
+    const parsed = ConfigWriteArguments.safeParse(args)
+    const { stillAuthorized } = request
+    if (
+      !parsed.success ||
+      !request.transportId ||
+      !stillAuthorized ||
+      request.binding !== binding ||
+      !prepared ||
+      attempted ||
+      !input.objects?.includes('configfile') ||
+      !input.objects.includes('print_stats')
+    )
+      throw new DriverRefusalError('invalid-command', 'Invalid config command')
+    let editor = editors.get(binding)
+    if (!editor) {
+      editor = createMoonrakerConfigEditor(
+        selected.origin,
+        moonrakerAuthHeaders(selected.origin, selected.limits)['X-Api-Key'],
+      )
+      editors.set(binding, editor)
+    }
+    // The editor calls the guard before its first write.
+    let guarded = false
+    const config = parsed.data
+    const options = {
+      ...config,
+      signal: AbortSignal.any([request.signal, ownerSignal]),
+      authorize() {
+        current()
+        return stillAuthorized()
+      },
+      beforeWrite() {
+        guarded = true
+        return request.beforeSend()
+      },
+    }
+    try {
+      current()
+      attempted = true
+      if ('backup' in config)
+        await editor.restore({ ...options, backup: config.backup })
+      else {
+        const content = consumeStagedConfig(
+          request.transportId,
+          config.path,
+          config.sha256,
+        )
+        if (!content) throw new ConfigWriteRefused('invalid')
+        await editor.write({ ...options, sha256: config.sha256, content })
+      }
+      current()
+      now()
+      return { acknowledged: true }
+    } catch (error) {
+      if (guarded || error instanceof DriverRefusalError) throw error
+      throw new DriverRefusalError('state', 'Configuration state unavailable', {
+        cause: error,
+      })
+    }
+  }
+
   const driver: PauseDriver = Object.freeze({
     execute(
       action: ExtendedControlAction,
       args: Record<string, unknown>,
-      request: Parameters<PauseDriver['pauseOnce']>[0],
+      request: Parameters<NonNullable<PauseDriver['execute']>>[2],
     ) {
+      if (u1 && !u1Controls?.includes(action))
+        return Promise.reject(new SnapmakerU1CommandRefused(action))
       if (action === 'pause' || action === 'resume' || action === 'cancel')
         return send(commandWire(action), request)
-      extended = true
-      return send(extendedWire(action, args), request, 5000)
+      if (isMotionAction(action)) {
+        extended = action
+        return executeMotion(action, args, request)
+      }
+      if (action === 'file_op' || action === 'start_print') {
+        if (!input.objects?.includes('virtual_sdcard'))
+          throw new FileOperationRefused('unsupported-action')
+        extended = action
+        const read = (method: string, params: object) =>
+          requestRead(
+            11,
+            JSON.stringify({ jsonrpc: '2.0', id: 11, method, params }),
+          )
+        if (action === 'start_print')
+          return requireStoppedPrinter(read).then(() =>
+            send(extendedWire(action, args), request, 5000),
+          )
+        return prepareFileOperation(args, read).then((call) =>
+          send(
+            JSON.stringify({ jsonrpc: '2.0', id: 2, ...call }),
+            request,
+            5000,
+            (result) => fileOperationAcknowledged(result, args),
+          ),
+        )
+      }
+      if (action === 'config_write') return configWrite(args, request)
+      if (action === 'exclude_object') return excludeObject(args, request)
+      if (action === 'bed_mesh') return bedMesh(args, request)
+      if (action === 'gcode') return executeConsole(args, request)
+      if (
+        u1 &&
+        (action === 'set_temperature' || action === 'set_tool_temperature')
+      )
+        return executeU1Heater(action, args, request)
+      if (u1 && action === 'home') return executeU1Home(args, request)
+      if (action === 'extrude') return extrude(args, request)
+      if (action === 'power') {
+        extended = 'power'
+        return executePower(
+          args,
+          input.objects ?? [],
+          request,
+          requestRead,
+          send,
+          async () => {
+            stop()
+            await closed
+          },
+        )
+      }
+      if (action === 'queue_op') return queueOp(args, request)
+      if (action === 'timelapse') return timelapse(args, request)
+      if (action === 'set_fan' || action === 'set_led' || action === 'set_pin')
+        return output(action, args, request)
+      let wire: string
+      try {
+        wire = extendedWire(action, args)
+      } catch (error) {
+        stop()
+        return closed.then(() => {
+          throw dispatchError(error)
+        })
+      }
+      extended = action
+      return send(wire, request, 5000)
     },
     pauseOnce(request: Parameters<PauseDriver['pauseOnce']>[0]) {
+      if (u1 && !u1Controls?.includes(request.action ?? 'pause'))
+        return Promise.reject(
+          new SnapmakerU1CommandRefused(request.action ?? 'pause'),
+        )
       return send(commandWire(request.action ?? 'pause'), request)
     },
     async waitForPaused({
@@ -483,7 +1218,12 @@ export function openFixedMoonrakerPause(input: {
           // No print-state target exists for an extended action. Report the
           // first state read after the acknowledged request and let the
           // dispatcher judge it.
-          const observation = await query(1, operationDeadline)
+          const observation = await query(
+            1,
+            operationDeadline,
+            extended === 'start_print',
+            excludedName,
+          )
           detachCommand()
           return observation
         }
@@ -510,6 +1250,10 @@ export function openFixedMoonrakerPause(input: {
       } catch {
         stop()
         await closed
+        // A restart drops the state read-back. The acknowledged restart
+        // request stands, reported as unconfirmed, which does not lock the
+        // printer; throwing here would hold every later command as busy.
+        if (extended === 'service') return null
         throw failure()
       }
     },

@@ -26,11 +26,13 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import postgres from 'postgres'
-import { z } from '../packages/farm-protocol/node_modules/zod/index.js'
+import { z } from 'zod'
 import { hashPassword } from '../apps/farm/server/utils/auth/password.ts'
+import { assertSupportedNodeRuntime } from '../tests/helpers/node-version.ts'
 import { signallingHttpsProxy } from '../tests/helpers/signalling-https-proxy.ts'
 import { assertSignallingCatalog } from '../tests/helpers/signalling-https-catalog.ts'
 import {
+  requestPauseTelemetryReady,
   requestProxyDisconnect,
   serveProxyDisconnect,
 } from '../tests/helpers/signalling-https-disconnect-ipc.ts'
@@ -86,8 +88,10 @@ function git(args: string[]) {
   }).toString('utf8')
 }
 async function sourceSnapshot() {
-  if (git(['status', '--porcelain=v1', '--untracked-files=normal']).length)
-    throw new Error('Source checkout must be clean')
+  const dirty = git(['status', '--porcelain=v1', '--untracked-files=normal'])
+  if (dirty.length)
+    // Repository-relative paths only; bounded for the ledger.
+    throw new Error('Source checkout must be clean: ' + dirty.slice(0, 600))
   const head = git(['rev-parse', 'HEAD']).trim()
   const names = git(['ls-files', '-z']).split('\0').filter(Boolean).sort()
   if (!names.length || names.length > 10000)
@@ -201,6 +205,7 @@ function pauseExecutionClosure():
 }
 function fixtureMode() {
   const execution = process.env.SIGNALLING_HTTPS_PAUSE_EXECUTION_RTC_FIXTURE
+  const admissionOnly = process.env.SIGNALLING_HTTPS_PAUSE_ADMISSION_ONLY
   if (
     execution !== undefined &&
     (execution !== 'yes' ||
@@ -208,6 +213,16 @@ function fixtureMode() {
   )
     throw new Error(
       'Execution fixture requires the maintained pause RTC opt-in',
+    )
+  if (
+    admissionOnly !== undefined &&
+    (admissionOnly !== 'yes' ||
+      execution !== 'yes' ||
+      pauseExecutionClosure() !== 'standard' ||
+      process.env.SIGNALLING_HTTPS_RTC_REJECTION !== undefined)
+  )
+    throw new Error(
+      'Admission-only smoke requires the standard execution fixture',
     )
   const flags = [
     process.env.SIGNALLING_HTTPS_RTC_FIXTURE,
@@ -234,11 +249,12 @@ function fixtureMode() {
     pauseFixture: flags[1] === 'yes',
     pauseRtcFixture: flags[2] === 'yes',
     farmPause: farmPause === 'yes',
+    pauseExecution: execution === 'yes',
+    admissionOnly: admissionOnly === 'yes',
   }
 }
 const mode = process.argv[2]
-if (process.versions.bun || !process.versions.node.startsWith('24.'))
-  throw new Error('Node 24 is required')
+assertSupportedNodeRuntime()
 if (mode === '--prepare-layer') {
   if (process.argv.length !== 4 || !process.argv[3])
     throw new Error('Provide a new private layer directory')
@@ -248,11 +264,12 @@ if (mode === '--prepare-layer') {
   const app = join(checkout, 'apps/farm')
   const output = join(layer, 'output')
   await symlink(
-    await realpath(join(app, 'node_modules')),
+    await realpath(join(checkout, 'node_modules')),
     join(layer, 'node_modules'),
     'dir',
   )
-  const config = `export default defineNuxtConfig({ extends: ${JSON.stringify(app)}, srcDir: ${JSON.stringify(join(app, 'app'))}, runtimeConfig: { connectorSignalling: { enabled: true } }, nitro: { preset: 'node-server', output: { dir: ${JSON.stringify(output)} } } })\n`
+  // Keep the fixture entry deferred so it runs after Nuxt's inline runtime config.
+  const config = `export default defineNuxtConfig({ extends: ${JSON.stringify(app)}, srcDir: ${JSON.stringify(join(app, 'app'))}, runtimeConfig: { connectorSignalling: { enabled: true } }, nitro: { preset: 'node-server', ignore: ['plugins/pre-hydration.ts'], output: { dir: ${JSON.stringify(output)} } } })\n`
   await writeFile(join(layer, 'nuxt.config.ts'), config, {
     mode: 0o600,
     flag: 'wx',
@@ -324,7 +341,13 @@ if (mode === '--prepare-layer') {
   } = process.env
   if (!origin || !ca || !farmId || !owner || !admin || !password)
     throw new Error('Missing disposable acceptance fixture')
-  const { rtcFixture, pauseFixture, pauseRtcFixture } = fixtureMode()
+  const {
+    rtcFixture,
+    pauseFixture,
+    pauseRtcFixture,
+    farmPause,
+    admissionOnly,
+  } = fixtureMode()
   const extensionPath = '../tests/helpers/signalling-authenticated-rtc.ts'
   const extensionModule:
     | { createAuthenticatedRtcFixtureExtension(): SignallingFixtureExtension }
@@ -375,10 +398,13 @@ if (mode === '--prepare-layer') {
             ? {
                 extension:
                   executionModule.createPauseExecutionRtcFixtureExtension({
+                    admissionOnly,
                     closure: pauseExecutionClosure(),
                     testReplay: true,
+                    rejection: process.env.SIGNALLING_HTTPS_RTC_REJECTION,
                   }),
                 extensionKind: 'pause-execution-rtc' as const,
+                admissionOnly,
                 caPath: ca,
                 disconnectSignalling: requestProxyDisconnect,
               }
@@ -398,6 +424,9 @@ if (mode === '--prepare-layer') {
                   extensionModule.createAuthenticatedRtcFixtureExtension(),
                 caPath: ca,
                 disconnectSignalling: requestProxyDisconnect,
+                ...(farmPause
+                  ? { waitForPauseTelemetry: requestPauseTelemetryReady }
+                  : {}),
               }
             : {}),
         }),
@@ -414,7 +443,14 @@ if (mode === '--prepare-layer') {
     process.env.SIGNALLING_HTTPS_DISPOSABLE !== 'yes'
   )
     throw new Error('Explicit disposable fixture required')
-  const { rtcFixture, pauseFixture, pauseRtcFixture, farmPause } = fixtureMode()
+  const {
+    rtcFixture,
+    pauseFixture,
+    pauseRtcFixture,
+    farmPause,
+    pauseExecution,
+    admissionOnly,
+  } = fixtureMode()
   const portText = process.env.SIGNALLING_HTTPS_PORT,
     port = Number(portText)
   const requestedLedger = process.env.SIGNALLING_HTTPS_LEDGER
@@ -467,6 +503,7 @@ if (mode === '--prepare-layer') {
     connection: { statement_timeout: 3000, lock_timeout: 1000 },
   })
   const prefix = 'signal_http_' + randomUUID().replaceAll('-', '')
+  const ingestPauseTelemetry = pauseExecution || farmPause
   const capabilities = [
     'farm_password_auth',
     'farm_connector_inventory',
@@ -481,6 +518,7 @@ if (mode === '--prepare-layer') {
     ...(pauseFixture || pauseRtcFixture || farmPause
       ? ['farm_pause_authority']
       : []),
+    ...(ingestPauseTelemetry ? ['farm_connector_telemetry_writer'] : []),
   ] as const
   const roles = capabilities.map((_, index) => `${prefix}_${index}`)
   const secrets = roles.map(() => randomBytes(24).toString('hex'))
@@ -740,6 +778,19 @@ if (mode === '--prepare-layer') {
         NUXT_AUTH_DATABASE_URL: dbUrl(0),
         NUXT_PRINTER_ASSIGNMENTS_ENABLED: 'true',
         NUXT_PRINTER_ASSIGNMENTS_DATABASE_URL: dbUrl(8),
+        ...(ingestPauseTelemetry
+          ? {
+              NUXT_CONNECTOR_TELEMETRY_ENABLED: 'true',
+              NUXT_CONNECTOR_TELEMETRY_DATABASE_URL: dbUrl(10),
+              NUXT_CONNECTOR_TELEMETRY_ORIGIN: origin,
+              NUXT_CONNECTOR_TELEMETRY_ISSUER: origin,
+              NUXT_CONNECTOR_TELEMETRY_AUDIENCE: audience,
+              NUXT_CONNECTOR_TELEMETRY_PUBLIC_KEY_REGISTRY_PATH: registry,
+              NUXT_CONNECTOR_TELEMETRY_TOKEN_TTL_SECONDS: '300',
+              NUXT_CONNECTOR_TELEMETRY_PROOF_TTL_MS: '8000',
+              NUXT_CONNECTOR_TELEMETRY_BODY_TIMEOUT_MS: '2000',
+            }
+          : {}),
         NUXT_PUBLIC_FLAGS_FARM_VIEW:
           process.env.SIGNALLING_HTTPS_FARM_PAGE === 'yes' ? 'true' : 'false',
         ...(pauseIssuer
@@ -846,6 +897,11 @@ if (mode === '--prepare-layer') {
                 'yes'
                   ? {
                       SIGNALLING_HTTPS_PAUSE_EXECUTION_RTC_FIXTURE: 'yes',
+                      ...(admissionOnly
+                        ? { SIGNALLING_HTTPS_PAUSE_ADMISSION_ONLY: 'yes' }
+                        : {}),
+                      SIGNALLING_HTTPS_RTC_REJECTION:
+                        process.env.SIGNALLING_HTTPS_RTC_REJECTION,
                       SIGNALLING_HTTPS_PAUSE_EXECUTION_ROW:
                         pauseExecutionClosure(),
                     }
@@ -878,7 +934,33 @@ if (mode === '--prepare-layer') {
       })
     }
     if (rtcFixture || pauseRtcFixture)
-      serveProxyDisconnect(child, () => proxy!.disconnectUpgrades())
+      serveProxyDisconnect(
+        child,
+        () => proxy!.disconnectUpgrades(),
+        farmPause
+          ? async () => {
+              // A delivery diagnostic may acknowledge inventory or a heartbeat.
+              // Wait for the committed state used by pause issuance instead.
+              const deadline = performance.now() + 10000
+              while (performance.now() < deadline) {
+                const [ready] = await sql`
+                  SELECT 1 FROM farm.pause_authority_advertised_controls
+                  WHERE farm_id = ${farmId}::uuid AND controls ? 'pause'
+                    AND age_at_send_ms IS NOT NULL
+                  LIMIT 1
+                `
+                if (ready) return
+                await pause(100)
+              }
+              await note(
+                'Farm-page simulator pause-control telemetry timed out',
+              )
+              throw new Error(
+                'Simulator pause-control telemetry was not committed',
+              )
+            }
+          : undefined,
+      )
     child.stdout?.on('data', (chunk: Buffer) =>
       captured.append('acceptance.stdout', chunk),
     )
@@ -916,8 +998,18 @@ if (mode === '--prepare-layer') {
     const cleanup = async (name: string, action: () => Promise<void>) => {
       try {
         await action()
-      } catch {
+      } catch (error) {
         failures.push(name)
+        // Fixed harness messages, git paths or a child-process error code; no
+        // secrets reach this point. Recorded so an intermittent failure is
+        // diagnosable instead of a bare name.
+        const reason =
+          error instanceof Error
+            ? ('code' in error && typeof error.code === 'string'
+                ? error.code + ': '
+                : '') + error.message.split('\n').slice(0, 8).join(' | ')
+            : 'non-error'
+        await note(`Cleanup step ${name} failed: ${reason.slice(0, 800)}`)
       }
     }
     await cleanup('source and artifact manifest', () =>
@@ -958,7 +1050,9 @@ if (mode === '--prepare-layer') {
     if (!failed && !failures.length)
       await note(
         farmPause
-          ? 'PASS real generated Nitro HTTPS/WSS farm page signed pause over WebRTC to synthetic Moonraker'
+          ? process.env.SIGNALLING_HTTPS_SIM_PRINTING_PAUSE === 'sv06'
+            ? 'PASS real generated Nitro HTTPS/WSS farm page signed pause over WebRTC to the printing simulator'
+            : 'PASS real generated Nitro HTTPS/WSS farm page signed pause over WebRTC to synthetic Moonraker'
           : pauseRtcFixture
             ? 'PASS real generated Nitro HTTPS pause issuer and authenticated pause RTC fixture'
             : pauseFixture

@@ -1,14 +1,20 @@
 <script setup lang="ts">
-import { computed, reactive } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import type { FarmKeyState, FarmRow } from '../utils/farm-view.ts'
 import { controlActionAvailability, type Clock } from '../utils/farm-control.ts'
 import {
   advertisedExtended,
   buildExtendedArgs,
+  buildFilamentSlotArgs,
+  buildToolTemperatureArgs,
   extendedLabel,
+  slotMaterials,
+  speedModeOptions,
+  toolHeaterOptions,
   unsupportedExtended,
   type FarmExtendedAction,
 } from '../utils/farm-control-extended.ts'
+import { filamentTrays } from '../utils/farm-macros.ts'
 const props = defineProps<{
   row: FarmRow
   keys: FarmKeyState
@@ -25,9 +31,28 @@ const emit = defineEmits<{
     event: Event,
   ): void
 }>()
-const actions = computed(() =>
-  advertisedExtended(props.row.observation?.state.controls),
+const stationSlots = computed(() =>
+  filamentTrays(props.row.observation?.state).filter((tray) => tray.station),
 )
+const actions = computed(() =>
+  advertisedExtended(props.row.observation?.state.controls).filter(
+    (action) =>
+      (action !== 'set_tool_temperature' ||
+        (props.row.observation?.state.toolHeaters?.length ?? 0) > 0) &&
+      (action !== 'set_filament_slot' || stationSlots.value.length > 0),
+  ),
+)
+const slotForm = reactive({ tray: '', material: '', color: '#ffffff' })
+const slotArgs = computed(() =>
+  stationSlots.value.some((tray) => String(tray.id) === slotForm.tray)
+    ? buildFilamentSlotArgs(slotForm.tray, slotForm.material, slotForm.color)
+    : undefined,
+)
+function submitSlot(event: Event) {
+  const action = 'set_filament_slot'
+  if (slotArgs.value && available(action) && !props.commandInFlight)
+    emit('action', action, slotArgs.value, event)
+}
 const unsupported = computed(() =>
   unsupportedExtended(props.row.observation?.state.controls),
 )
@@ -36,25 +61,52 @@ const choices = reactive<Record<string, string>>({
   set_fan: 'part',
   set_light: 'on',
   set_speed: 'standard',
+  set_camera_stream: 'on',
 })
-const values = reactive<Record<string, string>>({
+const toolHeaters = computed(() =>
+  toolHeaterOptions(props.row.observation?.state.toolHeaters),
+)
+const speedOptions = computed(() =>
+  speedModeOptions(props.row.observation?.state.speedModes),
+)
+watch(
+  speedOptions,
+  (options) => {
+    if (!options.some((option) => option.value === choices.set_speed))
+      choices.set_speed = options[0]?.value ?? ''
+  },
+  { immediate: true },
+)
+// A number input's v-model yields a number, so readers convert it to text.
+const values = reactive<Record<string, string | number>>({
   set_temperature: '',
   set_fan: '',
 })
+function toolArgs(heater: (typeof toolHeaters.value)[number]) {
+  return buildToolTemperatureArgs(heater, values[`tool-${heater.tool}`] ?? '')
+}
+function submitTool(heater: (typeof toolHeaters.value)[number], event: Event) {
+  const args = toolArgs(heater)
+  const action = 'set_tool_temperature'
+  if (args && available(action) && !props.commandInFlight)
+    emit('action', action, args, event)
+}
 function available(action: FarmExtendedAction) {
   return controlActionAvailability(
     action,
     props.row,
     props.keys,
     props.controlEnabled,
-    props.now,
+    // The tick keeps this reactive; a fresh sample keeps a frame received
+    // after the last tick from having a negative age.
+    (void props.now, { wall: Date.now(), mono: performance.now() }),
   ).available
 }
 function submit(action: FarmExtendedAction, event: Event) {
   const args = buildExtendedArgs(
     action,
     choices[action] ?? '',
-    values[action] ?? '',
+    String(values[action] ?? ''),
   )
   if (args && available(action) && !props.commandInFlight)
     emit('action', action, args, event)
@@ -79,6 +131,30 @@ function submit(action: FarmExtendedAction, event: Event) {
           <option value="chamber">Câmara</option>
         </select></label
       >
+      <template v-if="action === 'set_tool_temperature'">
+        <div v-for="heater in toolHeaters" :key="heater.tool">
+          <label
+            >{{ heater.label }} — Temperatura em °C
+            <input
+              v-model="values[`tool-${heater.tool}`]"
+              type="number"
+              min="0"
+              step="1"
+              :max="heater.maxC"
+              :disabled="!available(action) || commandInFlight"
+            />
+          </label>
+          <button
+            type="button"
+            :disabled="
+              !available(action) || commandInFlight || !toolArgs(heater)
+            "
+            @click="submitTool(heater, $event)"
+          >
+            Definir temperatura da {{ heater.label }}
+          </button>
+        </div>
+      </template>
       <label v-if="action === 'set_fan'"
         >Ventilador
         <select
@@ -110,6 +186,60 @@ function submit(action: FarmExtendedAction, event: Event) {
           step="1"
           :disabled="!available(action) || commandInFlight"
       /></label>
+      <label v-if="action === 'set_camera_stream'"
+        >Transmissão da câmera
+        <select
+          v-model="choices[action]"
+          :disabled="!available(action) || commandInFlight"
+        >
+          <option value="on">Ligar</option>
+          <option value="off">Desligar</option>
+        </select></label
+      >
+      <template v-if="action === 'set_filament_slot'">
+        <label
+          >Compartimento
+          <select
+            v-model="slotForm.tray"
+            :disabled="!available(action) || commandInFlight"
+          >
+            <option value="">Escolha um compartimento</option>
+            <option
+              v-for="item in stationSlots"
+              :key="item.id"
+              :value="String(item.id)"
+            >
+              {{ item.label }}
+            </option>
+          </select></label
+        >
+        <label
+          >Material
+          <select
+            v-model="slotForm.material"
+            :disabled="!available(action) || commandInFlight"
+          >
+            <option value="">Escolha um material</option>
+            <option v-for="name in slotMaterials" :key="name" :value="name">
+              {{ name }}
+            </option>
+          </select></label
+        >
+        <label
+          >Cor do filamento
+          <input
+            v-model="slotForm.color"
+            type="color"
+            :disabled="!available(action) || commandInFlight"
+        /></label>
+        <button
+          type="button"
+          :disabled="!available(action) || commandInFlight || !slotArgs"
+          @click="submitSlot($event)"
+        >
+          {{ extendedLabel(action) }}
+        </button>
+      </template>
       <label v-if="action === 'set_light'"
         >Luz
         <select
@@ -126,13 +256,19 @@ function submit(action: FarmExtendedAction, event: Event) {
           v-model="choices[action]"
           :disabled="!available(action) || commandInFlight"
         >
-          <option value="silent">Silenciosa</option>
-          <option value="standard">Padrão</option>
-          <option value="sport">Esportiva</option>
-          <option value="ludicrous">Máxima</option>
+          <option
+            v-for="option in speedOptions"
+            :key="option.value"
+            :value="option.value"
+          >
+            {{ option.label }}
+          </option>
         </select></label
       >
       <button
+        v-if="
+          action !== 'set_tool_temperature' && action !== 'set_filament_slot'
+        "
         type="button"
         :class="{ emergency: action === 'emergency_stop' }"
         :disabled="
@@ -141,7 +277,7 @@ function submit(action: FarmExtendedAction, event: Event) {
           !buildExtendedArgs(
             action,
             choices[action] ?? '',
-            values[action] ?? '',
+            String(values[action] ?? ''),
           )
         "
         @click="submit(action, $event)"
@@ -181,8 +317,8 @@ select {
 }
 .emergency {
   font-weight: bold;
-  border: 3px solid #a00;
-  color: #900;
+  border: 3px solid var(--state-error-color);
+  color: var(--state-error-color);
 }
 :focus-visible {
   outline: 3px solid currentColor;

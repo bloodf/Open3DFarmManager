@@ -14,17 +14,21 @@ describe('catalog synchronization', () => {
       }
       if (['H2C', 'H2S', 'P2S'].includes(product.model)) {
         expect(selectBambuCamera(source).kind).toBe('rtsps')
-        expect(product.capabilities.camera).toBe('simulated')
       } else {
         expect(() => selectBambuCamera(source)).toThrow(
           'Unsupported Bambu camera model',
         )
-        expect(product.capabilities.camera).toBe('unknown')
       }
+      // The camera transport exists in the Connector, but no product exposes
+      // it as a capability yet.
+      expect(product.capabilities.camera).toBe('unknown')
     }
   })
-  it('marks Moonraker file upload and listing as simulated', () => {
-    for (const product of klipperCatalog)
-      expect(product.capabilities.files).toBe('simulated')
+  it('keeps Moonraker files unknown because no Moonraker file target exists', () => {
+    for (const product of klipperCatalog) {
+      expect(product.capabilities.files).toBe('unknown')
+      // Materials follow the configured Spoolman mirror.
+      expect(product.capabilities.materials).toBe('simulated')
+    }
   })
 })

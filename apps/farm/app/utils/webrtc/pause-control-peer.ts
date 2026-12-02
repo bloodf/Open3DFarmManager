@@ -2,9 +2,16 @@ import {
   FileListRequest,
   FileListResponse,
   MAX_FILE_LIST_WIRE_BYTES,
+  type FileListExtra,
   type FileListResult,
 } from '../../../../../packages/farm-protocol/src/file-list.ts'
 import { z } from 'zod'
+import {
+  hasSdpLine,
+  REFUSAL_MESSAGE_ANSWER_LINE,
+  REFUSAL_MESSAGE_OFFER_LINE,
+  withSdpLine,
+} from '../../../../../packages/farm-protocol/src/pause-channel.ts'
 import {
   CHUNK_SIZE,
   parseOffer,
@@ -18,6 +25,7 @@ const uploadReply = z.union([
     transfer_id: z.string(),
     ok: z.literal(true),
     library: z.literal(true).optional(),
+    printUnsupported: z.literal(true).optional(),
   }),
   z.strictObject({
     type: z.literal('result'),
@@ -30,6 +38,7 @@ const uploadReply = z.union([
       'timeout',
       'aborted',
       'offline',
+      'busy',
       'invalid-transfer',
     ]),
   }),
@@ -338,9 +347,12 @@ export class PauseBrowserPeer {
         local,
         this.#peer.remoteDescription,
       )
-      this.#answer = local.sdp
+      // Advertised only to a Connector that offered to read it.
+      this.#answer = hasSdpLine(offer, REFUSAL_MESSAGE_OFFER_LINE)
+        ? withSdpLine(local.sdp, REFUSAL_MESSAGE_ANSWER_LINE)
+        : local.sdp
       this.start()
-      return local.sdp
+      return this.#answer
     } catch (error) {
       this.close('answer-failed')
       throw error
@@ -411,9 +423,17 @@ export class PauseBrowserPeer {
     if (!this.#options.onData) return false
     return this.current() && this.#session.sendCommand(command)
   }
-  async listFiles(printerKey: string): Promise<FileListResult> {
+  async listFiles(
+    printerKey: string,
+    directory?: string,
+    download?: string,
+    config?: FileListExtra,
+  ): Promise<FileListResult> {
     const request = FileListRequest.parse({
+      ...config,
       type: 'files.list',
+      directory,
+      download,
       request_id: crypto.randomUUID(),
       printer_key: printerKey,
     })
@@ -456,6 +476,15 @@ export class PauseBrowserPeer {
             result.printer_key !== printerKey
           )
             throw Error('Invalid file list correlation')
+          if (
+            result.ok &&
+            (result.download !== undefined) !==
+              (download !== undefined ||
+                (config !== undefined &&
+                  'configPath' in config &&
+                  config.configPath !== undefined))
+          )
+            throw Error('Unexpected file response')
           cleanup()
           resolve(result)
         } catch {

@@ -75,6 +75,9 @@ const Read = z.strictObject({
 })
 const ADMISSION_MS = 8000
 const MIN_CONTEXT_MS = 5000
+// The Connector's default reconnect delay is one second after a healthy session.
+const INBOX_RENEWAL_GRACE_MS = 1500
+const INBOX_RENEWAL_POLL_MS = 750
 const nonce = () => randomBytes(32).toString('base64url')
 
 type Inbox = {
@@ -148,6 +151,7 @@ export class ConfigurationSignallingCoordinator implements ConfigurationLiveRegi
   private readonly inboxes = new Set<Inbox>()
   private readonly contexts = new Set<Context>()
   private readonly handles = new WeakMap<Handle, Found>()
+  private readonly provedListeners = new Set<(farmId: string) => void>()
   private authorityTasks = 0
   private cryptoTasks = 0
   private opening = 0
@@ -347,6 +351,10 @@ export class ConfigurationSignallingCoordinator implements ConfigurationLiveRegi
       for (const other of [...this.inboxes])
         if (other !== inbox && other.agentId === inbox.agentId && other.proved)
           this.closeInbox(other)
+      for (const listener of [...this.provedListeners])
+        try {
+          listener(inbox.farmId)
+        } catch {}
       return Object.freeze({
         inboxId: inbox.id,
         issuedAt: now.wall,
@@ -361,6 +369,24 @@ export class ConfigurationSignallingCoordinator implements ConfigurationLiveRegi
     }
   }
 
+  /** Calls back with the farm ID after an inbox passed its credential proof. */
+  onInboxProved(listener: (farmId: string) => void): () => void {
+    this.provedListeners.add(listener)
+    return () => void this.provedListeners.delete(listener)
+  }
+  /** Farm-scoped fan-out to authenticated inboxes only; returns how many accepted it. */
+  sendToFarmInboxes(farmId: string, wire: string): number {
+    let sent = 0
+    for (const inbox of [...this.inboxes])
+      if (inbox.proved && inbox.farmId === farmId && this.inboxLive(inbox))
+        try {
+          inbox.endpoint.send(wire)
+          sent++
+        } catch {
+          this.closeInbox(inbox)
+        }
+    return sent
+  }
   /** Only an authenticated Connector whose operator enabled configuration advertises. */
   advertise(handle: ConfigurationSignallingHandle, input: unknown): boolean {
     const found = this.find(handle)
@@ -381,10 +407,16 @@ export class ConfigurationSignallingCoordinator implements ConfigurationLiveRegi
   async open(
     input: unknown,
     endpoint: ConfigurationSignallingEndpoint,
-  ): Promise<Readonly<{
-    handle: ConfigurationSignallingHandle
-    readyWire: string
-  }> | null> {
+    retryingInbox = false,
+  ): Promise<
+    | Readonly<{
+        kind: 'ready'
+        handle: ConfigurationSignallingHandle
+        readyWire: string
+      }>
+    | Readonly<{ kind: 'retry'; retryAfterMs: number }>
+    | null
+  > {
     const scope = ConfigurationScope.safeParse(input)
     if (
       !scope.success ||
@@ -406,23 +438,34 @@ export class ConfigurationSignallingCoordinator implements ConfigurationLiveRegi
       )
         return null
       const a = read.authority
+      const admissionWall = Math.max(read.observedAt, now.wall)
+      const authorityDeadline = Math.min(
+        a.validUntil,
+        read.observedAt + CONFIGURATION_HARD_MAXIMUMS.bindingMs,
+      )
+      if (authorityDeadline - admissionWall < MIN_CONTEXT_MS) return null
       const inbox = this.currentInbox(a.farm_id, a.agent_id)
-      // Stale or foreign Connector: the live socket must hold the current credential.
       if (
-        !inbox ||
-        inbox.revision === null ||
-        inbox.jti !== a.credential_jti ||
-        inbox.context ||
+        (inbox && (inbox.jti !== a.credential_jti || inbox.context)) ||
         [...this.contexts].some((c) => c.authority.key_id === a.key_id)
       )
         return null
-      const deadline = Math.min(
-        a.validUntil,
-        read.observedAt + CONFIGURATION_HARD_MAXIMUMS.bindingMs,
-        inbox.expiresAt,
+      if (!inbox || inbox.revision === null)
+        return retryingInbox
+          ? { kind: 'retry', retryAfterMs: INBOX_RENEWAL_POLL_MS }
+          : null
+      const inboxRemaining = Math.min(
+        inbox.expiresAt - admissionWall,
+        inbox.deadlineMono - now.monotonic,
       )
-      const remaining = deadline - Math.max(read.observedAt, now.wall)
-      if (remaining < MIN_CONTEXT_MS) return null
+      if (inboxRemaining < MIN_CONTEXT_MS)
+        return {
+          kind: 'retry',
+          retryAfterMs:
+            Math.max(0, Math.ceil(inboxRemaining)) + INBOX_RENEWAL_GRACE_MS,
+        }
+      const deadline = Math.min(authorityDeadline, inbox.expiresAt)
+      const remaining = Math.min(deadline - admissionWall, inboxRemaining)
       const handle = new Handle(this)
       Object.freeze(handle)
       const c: Context = {
@@ -487,7 +530,9 @@ export class ConfigurationSignallingCoordinator implements ConfigurationLiveRegi
           browser_nonce: c.browserNonce,
           ...lease,
         })
-        return this.live(c) ? Object.freeze({ handle, readyWire }) : null
+        return this.live(c)
+          ? Object.freeze({ kind: 'ready', handle, readyWire })
+          : null
       } catch {
         this.close(c)
         return null
@@ -545,14 +590,28 @@ export class ConfigurationSignallingCoordinator implements ConfigurationLiveRegi
   bound(bindingSha256: string) {
     for (const c of this.contexts)
       if (c.bindingSha256 === bindingSha256 && this.live(c))
-        return Object.freeze({ transportId: c.id, expiresAt: c.deadline })
+        // Pinned to the inbox credential this context was admitted under. The
+        // admission floor does not apply: a bound context lives to its deadline.
+        return Object.freeze({
+          transportId: c.id,
+          farmId: c.authority.farm_id,
+          agentId: c.authority.agent_id,
+          credentialJti: c.inbox.jti,
+          expiresAt: c.deadline,
+        })
     return null
   }
+  /** New-admission view: needs at least MIN_CONTEXT_MS of inbox lease left. */
   advertised(farmId: string, agentId: string) {
     const inbox = this.currentInbox(farmId, agentId)
-    return inbox && inbox.revision !== null
-      ? Object.freeze({ jti: inbox.jti, revision: inbox.revision })
-      : null
+    if (!inbox || inbox.revision === null) return null
+    const now = signallingClockSample(this.clock)
+    if (
+      Math.min(inbox.expiresAt - now.wall, inbox.deadlineMono - now.monotonic) <
+      MIN_CONTEXT_MS
+    )
+      return null
+    return Object.freeze({ jti: inbox.jti, revision: inbox.revision })
   }
   activeContext(scope: {
     sessionRecordId: string

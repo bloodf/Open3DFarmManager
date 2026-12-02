@@ -395,7 +395,10 @@ async function fixture() {
     const connectorSide = inbox ?? (await connectInbox())
     const browserSide = endpoint()
     const opened = await coordinator.open(scope, browserSide.port)
-    assert.ok(opened, 'owner browser admitted without any assignment')
+    assert.ok(
+      opened?.kind === 'ready',
+      'owner browser admitted without any assignment',
+    )
     const ready = decodeConfigurationSignallingServerFrame(opened.readyWire)
     assert.equal(ready.t, 'config.ready')
     if (ready.t !== 'config.ready') throw new Error('unreachable')
@@ -815,6 +818,26 @@ test('authority is revalidated on every prepare/commit admission', async () => {
     deniedResult,
     'commit needs a prepared operation',
   )
+  assert.equal(
+    (
+      await f.challenge(session, {
+        action: 'status',
+        operationId: randomUUID(),
+        targetSha256,
+      })
+    ).ok,
+    true,
+    'printer discovery is a status request on a new operation',
+  )
+  assert.deepEqual(
+    await f.challenge(session, {
+      action: 'cancel',
+      operationId: randomUUID(),
+      targetSha256,
+    }),
+    deniedResult,
+    'cancel needs a prepared operation',
+  )
   const pinned = digest()
   assert.equal(
     (
@@ -881,7 +904,7 @@ test('binding expiry and relay rules close the configuration transport', async (
   const inbox = await g.connectInbox()
   const browserSide = endpoint()
   const opened = await g.coordinator.open(g.scope, browserSide.port)
-  assert.ok(opened)
+  assert.ok(opened?.kind === 'ready')
   const ready = decodeConfigurationSignallingServerFrame(opened.readyWire)
   if (ready.t !== 'config.ready') throw new Error('unreachable')
   const offer = (transportId: string) =>
@@ -900,7 +923,10 @@ test('binding expiry and relay rules close the configuration transport', async (
   assert.equal(inbox.ep.frames().at(-1)?.t, 'config.context-closed')
   const again = endpoint()
   const reopened = await g.coordinator.open(g.scope, again.port)
-  assert.ok(reopened, 'the Connector inbox survives a refused transport')
+  assert.ok(
+    reopened?.kind === 'ready',
+    'the Connector inbox survives a refused transport',
+  )
   const next = decodeConfigurationSignallingServerFrame(reopened.readyWire)
   if (next.t !== 'config.ready') throw new Error('unreachable')
   assert.equal(
@@ -911,7 +937,7 @@ test('binding expiry and relay rules close the configuration transport', async (
   // Revocation while negotiating closes before any binding exists.
   const third = endpoint()
   const last = await g.coordinator.open(g.scope, third.port)
-  assert.ok(last)
+  assert.ok(last?.kind === 'ready')
   const lastReady = decodeConfigurationSignallingServerFrame(last.readyWire)
   if (lastReady.t !== 'config.ready') throw new Error('unreachable')
   g.state.authority = null
@@ -930,6 +956,58 @@ test('binding expiry and relay rules close the configuration transport', async (
     cryptoTasks: 0,
     disposed: true,
   })
+})
+
+function assertReceiptHasNoCredentials(
+  value: unknown,
+  opaqueValues: ReadonlyMap<string, unknown>,
+  path = '',
+): void {
+  const credentialWord = /password|cookie|token|secret/i
+  if (typeof value === 'string') {
+    if (value === opaqueValues.get(path)) return
+    assert.doesNotMatch(value, credentialWord, path)
+    assert.equal(value.includes(token), false, path)
+  } else if (value !== null && typeof value === 'object') {
+    for (const [name, child] of Object.entries(value)) {
+      const childPath = `${path}/${name.replaceAll('~', '~0').replaceAll('/', '~1')}`
+      assert.doesNotMatch(name, credentialWord, childPath)
+      assertReceiptHasNoCredentials(child, opaqueValues, childPath)
+    }
+  }
+}
+
+test('receipt credential checks allow known opaque values and reject nested credentials', () => {
+  const digestWithToken = `tokeN${'A'.repeat(38)}`
+  const opaqueValues = new Map([['/target/target_sha256', digestWithToken]])
+  assertReceiptHasNoCredentials(
+    { target: { target_sha256: digestWithToken } },
+    opaqueValues,
+  )
+  assert.throws(
+    () =>
+      assertReceiptHasNoCredentials(
+        { observed: [{ sessionCookie: true }] },
+        opaqueValues,
+      ),
+    /sessionCookie/,
+  )
+  assert.throws(
+    () =>
+      assertReceiptHasNoCredentials(
+        { observed: { target_sha256: digestWithToken } },
+        opaqueValues,
+      ),
+    /target_sha256/,
+  )
+  assert.throws(
+    () =>
+      assertReceiptHasNoCredentials(
+        { observed: { model: token } },
+        opaqueValues,
+      ),
+    /model/,
+  )
 })
 
 test('a committed Connector receipt registers the assignment idempotently', async () => {
@@ -1002,7 +1080,16 @@ test('a committed Connector receipt registers the assignment idempotently', asyn
   const stored = f.state.receipts.get(op.operationId)
   assert.equal(stored?.printerKey, identity.printer_key)
   assert.equal(stored?.wire.includes(target.endpoint.ipv4), false)
-  assert.doesNotMatch(stored?.wire ?? '', /password|cookie|token|secret/i)
+  assert.ok(stored)
+  assertReceiptHasNoCredentials(
+    JSON.parse(stored.wire),
+    new Map([
+      ['/connector_fingerprint', op.local.connector_fingerprint],
+      ['/target/target_sha256', op.local.target.target_sha256],
+      ['/prior_receipt_sha256', op.local.prior_receipt_sha256],
+      ['/signature', op.local.signature],
+    ]),
+  )
   // A different committed receipt for the same operation conflicts.
   const other = await f.receipt(op.operationId, 'local-committed', {
     prior_receipt_sha256: op.preparedSha256,

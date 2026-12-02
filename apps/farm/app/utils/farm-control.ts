@@ -4,6 +4,7 @@ import type {
   ExtendedControlAction,
 } from '../../../../packages/farm-protocol/src/control-actions.ts'
 import {
+  controlObservationState,
   controlSourceState,
   controlTargetState,
 } from '../../../../packages/farm-protocol/src/control-actions.ts'
@@ -51,7 +52,7 @@ const TICK_LAG_MS = 5000
  * it is judged against. Such an observation is fresh, not stale: measure it
  * from its own receipt. A larger gap is a clock fault and stays untouched.
  */
-function clockNotBefore(
+export function clockNotBefore(
   observation: NonNullable<FarmRow['observation']>,
   now: Clock,
 ): Clock {
@@ -136,7 +137,7 @@ export function controlActionAvailability(
   }
 
   // Check state compatibility via controlSourceState
-  const currentState = observation.state.state
+  const currentState = controlObservationState(observation.state)
   if (!controlSourceState(action, currentState)) {
     let stateReason = 'O estado da impressora não permite esta ação.'
     switch (action) {
@@ -222,8 +223,31 @@ export function getPrinterActionButtons(
  * never instead of it: the code does not change what happened to the command.
  */
 export const RESULT_CODE_HINTS: Record<ControlResultCode, string> = {
+  'tool-state-stale': 'Os dados da impressora estão desatualizados.',
+  'tool-printer-not-idle': 'A impressora precisa estar ociosa.',
+  'tool-heater-not-advertised':
+    'A impressora não disponibiliza esta ferramenta.',
+  'tool-temperature-above-maximum':
+    'A temperatura excede o limite da ferramenta.',
+  signature: 'O Connector não conseguiu verificar a assinatura do comando.',
+  scope: 'Você não tem permissão para enviar este comando.',
+  state: 'O estado atual da impressora impede este comando.',
+  busy: 'A impressora está ocupada.',
+  'guard-denied': 'O Connector recusou o envio do comando.',
+  'awaiting-collection':
+    'O trabalho anterior ainda está na placa. Retire as peças e use Confirmar placa livre antes de enviar o próximo trabalho.',
   'bambu-authorization-required':
     'A impressora Bambu recusou o comando porque o controle de autorização do firmware está ativo. No painel da impressora, ative o modo Somente LAN (LAN Only) e o Modo Desenvolvedor (Developer Mode) e tente novamente.',
+  'cache-full':
+    'O cache do Connector está cheio. Libere espaço no cache do Connector e reenvie o arquivo a partir da biblioteca.',
+  'checksum-mismatch':
+    'O arquivo recebido não confere com o original. Reenvie o arquivo para a biblioteca e tente imprimir novamente.',
+  'download-failed':
+    'O Connector não conseguiu baixar o arquivo. Verifique a rede e o Connector e reenvie o arquivo a partir da biblioteca.',
+  incompatible:
+    'O arquivo não é compatível com esta impressora. Escolha uma impressora ou um arquivo compatível.',
+  'local-file-missing':
+    'O arquivo não está mais no Connector. Reenvie o arquivo a partir da biblioteca.',
 }
 
 export function resultCodeHint(
@@ -275,6 +299,27 @@ function actionOutcomeBaseText(
   }
 }
 
+export function extendedControlStatusText(
+  state: FarmPauseControlState,
+  remainingSeconds: number,
+): string {
+  if (state.kind === 'sending') return 'Enviando o comando…'
+  if (state.kind === 'settled') {
+    if (state.message) return state.message
+    const base = {
+      applied: 'Comando confirmado pelo Connector.',
+      rejected: 'Comando recusado.',
+      'not-sent': 'Comando não enviado.',
+      'outcome-unknown':
+        'Resultado desconhecido. Verifique a impressora antes de tentar novamente.',
+    }[state.outcome]
+    const hint =
+      state.outcome === 'applied' ? undefined : resultCodeHint(state.code)
+    return hint ? `${base} ${hint}` : base
+  }
+  return controlStatusText('pause', state, remainingSeconds)
+}
+
 /**
  * Dialog status copy for any control action.
  */
@@ -292,7 +337,9 @@ export function controlStatusText(
     case 'sending':
       return `Enviando o comando de ${verb}…`
     case 'settled':
-      return actionOutcomeText(action, state.outcome, state.code)
+      return (
+        state.message ?? actionOutcomeText(action, state.outcome, state.code)
+      )
     case 'failed':
       switch (state.reason) {
         case 'unavailable':

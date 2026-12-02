@@ -3,13 +3,14 @@ import { integrationProblem } from './integration-auth-http.ts'
 import { integrationLibraryDeletionRuntime } from './integration-jobs-runtime.ts'
 
 /**
- * DELETE /library/versions/{versionId}. No query and no body: a soft delete
+ * DELETE /library/items/{itemId}/versions/{versionId}. No query and no body: a soft delete
  * answers 204 with an empty, uncached body. The service authorizes the
  * version's farm before anything is changed.
  */
 export async function deleteIntegrationLibraryVersion(
   request: Request,
   principal: IntegrationPrincipal,
+  itemId: string,
   versionId: string,
   headers?: HeadersInit,
 ) {
@@ -17,7 +18,11 @@ export async function deleteIntegrationLibraryVersion(
     return integrationProblem('invalid-request', headers)
   try {
     const { service } = await integrationLibraryDeletionRuntime()
-    const result = await service.delete(principal, versionId.toLowerCase())
+    const result = await service.delete(
+      principal,
+      itemId.toLowerCase(),
+      versionId.toLowerCase(),
+    )
     if (!result.ok) return integrationProblem(result.problem, headers)
     const responseHeaders = new Headers(headers)
     responseHeaders.set('cache-control', 'no-store')

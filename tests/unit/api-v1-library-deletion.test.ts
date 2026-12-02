@@ -38,7 +38,7 @@ import { operations } from '../helpers/api-v1-contract/spec.ts'
 import { freshWorld, ids } from '../helpers/api-v1-contract/world.ts'
 
 type World = ReturnType<typeof freshWorld>
-const KEY = 'DELETE /library/versions/{versionId}'
+const KEY = 'DELETE /library/items/{itemId}/versions/{versionId}'
 const FARM = '11111111-1111-4111-8111-111111111111'
 const APP = '22222222-2222-4222-8222-222222222222'
 const VERSION = '44444444-4444-4444-8444-444444444444'
@@ -63,7 +63,7 @@ async function asToken(
 const remove = (token: string | undefined, versionId: string = ids.versionB) =>
   call({
     method: 'DELETE',
-    path: `/library/versions/${versionId}`,
+    path: `/library/items/${ids.itemB}/versions/${versionId}`,
     ...(token ? { token } : {}),
   })
 
@@ -117,7 +117,7 @@ describe('library version deletion contract (DELETE only)', () => {
   })
 })
 
-describe('DELETE /library/versions/{versionId} through the v1 HTTP routes (in-memory world)', () => {
+describe('DELETE /library/items/{itemId}/versions/{versionId} through the v1 HTTP routes (in-memory world)', () => {
   it('soft-deletes with 204, an empty uncached body and the app audit entry', async () => {
     const world = freshWorld()
     const { app, token } = await asToken(world, [
@@ -199,13 +199,43 @@ describe('DELETE /library/versions/{versionId} through the v1 HTTP routes (in-me
     expect(await world.libraryStore.thumbnail(ids.versionB)).not.toBeNull()
   })
 
+  it('refuses a different or nonexistent item without deleting or auditing the version', async () => {
+    const world = freshWorld()
+    const { token } = await asToken(world, ['library:write'])
+    for (const itemId of [ids.itemA, ids.unknown]) {
+      const result = await call({
+        method: 'DELETE',
+        path: `/library/items/${itemId}/versions/${ids.versionB}`,
+        token,
+      })
+      expect(result.status).toBe(404)
+      expect(result.json).toMatchObject({ code: 'not-found' })
+      expect(world.libraryDeletionStore.audits).toEqual([])
+      expect(await world.libraryStore.thumbnail(ids.versionB)).not.toBeNull()
+    }
+  })
+
+  it('refuses a malformed item ID without a write', async () => {
+    const world = freshWorld()
+    const { token } = await asToken(world, ['library:write'])
+    const result = await call({
+      method: 'DELETE',
+      path: `/library/items/not-a-uuid/versions/${ids.versionB}`,
+      token,
+    })
+    expect(result.status).toBe(400)
+    expect(result.json).toMatchObject({ code: 'invalid-request' })
+    expect(world.libraryDeletionStore.audits).toEqual([])
+    expect(await world.libraryStore.thumbnail(ids.versionB)).not.toBeNull()
+  })
+
   it('answers 400 for a malformed ID or any query string', async () => {
     const world = freshWorld()
     const { token } = await asToken(world, ['library:write'])
     expect((await remove(token, 'not-a-uuid')).status).toBe(400)
     const query = await call({
       method: 'DELETE',
-      path: `/library/versions/${ids.versionB}?farmId=${ids.farmA}`,
+      path: `/library/items/${ids.itemB}/versions/${ids.versionB}?farmId=${ids.farmA}`,
       token,
     })
     expect(query.status).toBe(400)
@@ -230,7 +260,7 @@ describe('IntegrationLibraryDeletionService', () => {
         { farmOf: async () => FARM, softDelete },
         () => 7,
       )
-      const result = await service.delete(principal(farmWide), VERSION)
+      const result = await service.delete(principal(farmWide), ITEM, VERSION)
       expect(result).toEqual(
         outcome === 'deleted'
           ? { ok: true }
@@ -242,6 +272,7 @@ describe('IntegrationLibraryDeletionService', () => {
       )
       expect(softDelete).toHaveBeenCalledWith({
         farmId: FARM,
+        itemId: ITEM,
         versionId: VERSION,
         appId: APP,
         now: 7,
@@ -253,7 +284,7 @@ describe('IntegrationLibraryDeletionService', () => {
         throw new Error('connection reset')
       },
     })
-    expect(await broken.delete(principal(farmWide), VERSION)).toEqual({
+    expect(await broken.delete(principal(farmWide), ITEM, VERSION)).toEqual({
       ok: false,
       problem: 'service-unavailable',
     })
@@ -271,18 +302,28 @@ describe('IntegrationLibraryDeletionService', () => {
     const readOnly = [
       { farmId: FARM, printerAssignmentId: null, scopes: ['library:read'] },
     ] as unknown as IntegrationPrincipal['grants']
-    expect(await service.delete(principal(printerOnly), VERSION)).toEqual({
-      ok: false,
-      problem: 'not-found',
-    })
-    expect(await service.delete(principal(readOnly), VERSION)).toEqual({
+    expect(await service.delete(principal(printerOnly), ITEM, VERSION)).toEqual(
+      {
+        ok: false,
+        problem: 'not-found',
+      },
+    )
+    expect(await service.delete(principal(readOnly), ITEM, VERSION)).toEqual({
       ok: false,
       problem: 'not-found',
     })
     expect(
-      await service.delete(principal(farmWide, ['library:read']), VERSION),
+      await service.delete(
+        principal(farmWide, ['library:read']),
+        ITEM,
+        VERSION,
+      ),
     ).toEqual({ ok: false, problem: 'insufficient-scope' })
-    expect(await service.delete(principal(farmWide), 'nope')).toEqual({
+    expect(await service.delete(principal(farmWide), ITEM, 'nope')).toEqual({
+      ok: false,
+      problem: 'invalid-request',
+    })
+    expect(await service.delete(principal(farmWide), 'nope', VERSION)).toEqual({
       ok: false,
       problem: 'invalid-request',
     })
@@ -294,7 +335,7 @@ describe('IntegrationLibraryDeletionService', () => {
  * Unit mock of the postgres.js transaction contract: the begin callback's
  * resolution commits and its rejection rolls back. These prove the control
  * flow and the exact error classification only; PostgreSQL's guard, rollback
- * and locking are proven in library-version-in-use-postgres.test.ts.
+ * and locking require the deferred library-version-in-use-postgres.test.ts run.
  */
 function stubSql(onUpdate: () => unknown[]) {
   const statements: { query: string; values: unknown[] }[] = []
@@ -346,7 +387,13 @@ function stubSql(onUpdate: () => unknown[]) {
 }
 
 describe('PostgresIntegrationLibraryDeletion (postgres.js callback mock)', () => {
-  const input = { farmId: FARM, versionId: VERSION, appId: APP, now: 1_234 }
+  const input = {
+    farmId: FARM,
+    itemId: ITEM,
+    versionId: VERSION,
+    appId: APP,
+    now: 1_234,
+  }
 
   it('marks the version and writes the app audit entry in the same callback', async () => {
     const stub = stubSql(() => [
@@ -358,8 +405,10 @@ describe('PostgresIntegrationLibraryDeletion (postgres.js callback mock)', () =>
     const update = stub.statements.find(({ query }) =>
       query.includes('UPDATE farm.library_versions'),
     )
-    expect(update?.values).toEqual([1_234, VERSION, FARM])
+    expect(update?.values).toEqual([1_234, VERSION, FARM, ITEM, ITEM])
     expect(update?.query).toContain('AND deleted_at IS NULL')
+    expect(update?.query).toContain('WHERE id=?::uuid AND farm_id=?::uuid')
+    expect(update?.query).toContain('AND (?::uuid IS NULL OR item_id=?::uuid)')
     const [audit] = stub.audits()
     expect(audit?.query).toContain('INSERT INTO farm.integration_audit')
     expect(audit?.query).toContain("'app'")
@@ -377,6 +426,23 @@ describe('PostgresIntegrationLibraryDeletion (postgres.js callback mock)', () =>
         },
       },
     ])
+  })
+
+  it('binds a mismatched expected item in the UPDATE and leaves no audit when no row matches', async () => {
+    const stub = stubSql(() => [])
+    const store = new PostgresIntegrationLibraryDeletion(stub.sql)
+    const otherItem = '66666666-6666-4666-8666-666666666666'
+    expect(await store.softDelete({ ...input, itemId: otherItem })).toBe(
+      'not-found',
+    )
+    const update = stub.statements.find(({ query }) =>
+      query.includes('UPDATE farm.library_versions'),
+    )
+    expect(update?.query).toContain('WHERE id=?::uuid AND farm_id=?::uuid')
+    expect(update?.query).toContain('AND (?::uuid IS NULL OR item_id=?::uuid)')
+    expect(update?.values).toEqual([1_234, VERSION, FARM, otherItem, otherItem])
+    expect(stub.settled).toEqual(['resolved'])
+    expect(stub.audits()).toEqual([])
   })
 
   it('reports a missing or deleted version without an audit entry', async () => {
@@ -424,6 +490,7 @@ describe('PostgresIntegrationLibraryDeletion (postgres.js callback mock)', () =>
             },
           ],
         } as unknown as IntegrationPrincipal,
+        ITEM,
         VERSION,
       ),
     ).toEqual({ ok: false, problem: 'service-unavailable' })

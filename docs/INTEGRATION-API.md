@@ -604,9 +604,11 @@ do not change versions.
 
 ### Delete a library version
 
-`DELETE /library/versions/{versionId}` (`library:write`) is an additive v1
+`DELETE /library/items/{itemId}/versions/{versionId}` (`library:write`) is an additive v1
 route that soft-deletes one version. It needs a farm-wide grant for the
-version's farm and takes no query and no body. Only the deletion mark changes,
+version's farm and takes no query and no body. Both path IDs must be UUIDs.
+The version must belong to the item in the URL; the soft-delete transaction
+binds both that item and the authorized farm. Only the deletion mark changes,
 with an app audit entry (`library.changed` on the version, `operation`
 `version.deleted`) in the same transaction. No file, Connector copy, print or
 printer command is touched; the farm's retention purges the file after its
@@ -624,13 +626,20 @@ as cancel do not. Every matching job must be released.
 | Status | When                                                                                                      |
 | ------ | --------------------------------------------------------------------------------------------------------- |
 | 204    | The version is marked deleted. Empty body, `Cache-Control: no-store`.                                     |
-| 400    | `invalid-request`: version ID not a UUID, or a query string.                                              |
+| 400    | `invalid-request`: item or version ID not a UUID, or a query string.                                      |
 | 401    | `invalid-token`.                                                                                          |
 | 403    | `insufficient-scope`: the token lacks `library:write`.                                                    |
-| 404    | `not-found`: unknown, already deleted or other-farm version, or a printer-only grant.                     |
+| 404    | `not-found`: wrong item, unknown, already deleted or other-farm version, or a printer-only grant.         |
 | 409    | `library-version-in-use`: an unresolved print job uses the version. Nothing changed; retry after it ends. |
 | 429    | `rate-limited`.                                                                                           |
 | 503    | `service-unavailable`: library storage, or the deletion's audit entry, could not be stored.               |
+
+Example, using the item and version IDs returned by the library API:
+
+```sh
+curl --cacert "$CA" -X DELETE -H "Authorization: Bearer $TOKEN" \
+  "$API/library/items/$ITEM_ID/versions/$VERSION_ID"
+```
 
 ### Resin artifacts
 

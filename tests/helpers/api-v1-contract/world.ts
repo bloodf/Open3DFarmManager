@@ -480,12 +480,23 @@ export class MemoryLibraryDeletion implements LibraryVersionDeletionStore {
   }
 
   async softDelete(input: {
+    itemId: string
     farmId: string
     versionId: string
     appId: string
     now: number
   }): Promise<LibraryVersionDeletion> {
-    if ((await this.farmOf(input.versionId)) !== input.farmId)
+    if (
+      !(
+        await this.library.versions({
+          farmId: input.farmId,
+          itemId: input.itemId,
+          after: null,
+          limit: Number.MAX_SAFE_INTEGER,
+        })
+      ).some((version) => version.id === input.versionId) ||
+      (await this.farmOf(input.versionId)) !== input.farmId
+    )
       return 'not-found'
     if (this.inUse.has(input.versionId)) return 'in-use'
     this.library.softDeleteVersion(input.versionId, input.now)

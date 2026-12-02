@@ -4,7 +4,10 @@ import { useRuntimeConfig } from 'nuxt/server'
 import type { IntegrationPrincipal } from './integration-auth.ts'
 import { uuidPattern } from './integration-auth.ts'
 import { integrationBase, integrationProblem } from './integration-auth-http.ts'
-import type { LibraryProblem } from '../services/integration-library.ts'
+import {
+  isClientReference,
+  type LibraryProblem,
+} from '../services/integration-library.ts'
 import { integrationLibraryRuntime } from './integration-jobs-runtime.ts'
 import {
   ITEM_METADATA_JSON_LIMITS,
@@ -391,7 +394,12 @@ export async function uploadIntegrationLibrary(
       request,
       Math.min(32 * 1024 * 1024, maxBytes * 2 + 65_536),
     )
-    body = JSON.parse(raw.toString('utf8'))
+    // Malformed UTF-8 is refused, never replaced: string fields such as
+    // `clientReference` are kept exactly as sent. A leading BOM is kept, so
+    // it is still refused as before.
+    body = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw),
+    )
   } catch (error) {
     return integrationProblem(
       error instanceof TooLarge ? 'payload-too-large' : 'invalid-request',
@@ -404,12 +412,20 @@ export async function uploadIntegrationLibrary(
   if (
     Object.keys(record).some(
       (key) =>
-        !['farmId', 'name', 'contentBase64', 'resinProfile'].includes(key),
+        ![
+          'farmId',
+          'name',
+          'contentBase64',
+          'resinProfile',
+          'clientReference',
+        ].includes(key),
     ) ||
     typeof record.farmId !== 'string' ||
     typeof record.name !== 'string' ||
     typeof record.contentBase64 !== 'string' ||
-    ('resinProfile' in record && typeof record.resinProfile !== 'string')
+    ('resinProfile' in record && typeof record.resinProfile !== 'string') ||
+    // Opaque and kept exactly as sent; null and non-strings are refused.
+    ('clientReference' in record && !isClientReference(record.clientReference))
   )
     return integrationProblem('invalid-request', headers)
   const bytes = decodeBase64(record.contentBase64)
@@ -424,6 +440,9 @@ export async function uploadIntegrationLibrary(
         bytes,
         ...(typeof record.resinProfile === 'string'
           ? { resinProfile: record.resinProfile }
+          : {}),
+        ...('clientReference' in record
+          ? { clientReference: record.clientReference }
           : {}),
       },
       maxBytes,

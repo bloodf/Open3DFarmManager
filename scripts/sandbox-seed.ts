@@ -1,4 +1,9 @@
-import { randomBytes, X509Certificate } from 'node:crypto'
+import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  X509Certificate,
+} from 'node:crypto'
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import postgres, { type Sql } from 'postgres'
@@ -18,6 +23,46 @@ import {
 } from '../tests/helpers/connector-enrollment.ts'
 
 const printerKeys = ['sandbox-klipper', 'sandbox-bambu']
+
+/** A 1x1 PNG kept only as library version metadata. */
+const DEMO_THUMBNAIL_PNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQbzjwHwAEwAJv7wjCiAAAAABJRU5ErkJggg=='
+const DEMO_LIBRARY_FILE = '; sandbox library thumbnail demo\nG28\n'
+const DEMO_LIBRARY_NAME = 'sandbox-thumbnail.gcode'
+
+/**
+ * One library version with a stored thumbnail, for
+ * GET /library/versions/{versionId}/thumbnail. Its Connector file is recorded
+ * as purged: the version lists and its thumbnail reads, but it never prints.
+ * Reseeding the same farm adds nothing.
+ */
+async function seedLibraryThumbnail(
+  admin: Sql,
+  farmId: string,
+  agentId: string,
+) {
+  const sha256 = createHash('sha256').update(DEMO_LIBRARY_FILE).digest('hex')
+  const sizeBytes = Buffer.byteLength(DEMO_LIBRARY_FILE)
+  await admin.begin(async (tx) => {
+    const existing = await tx`
+      SELECT 1 FROM farm.library_versions
+      WHERE farm_id = ${farmId}::uuid AND original_name = ${DEMO_LIBRARY_NAME}`
+    if (existing.length > 0) return
+    const now = Date.now()
+    const itemId = randomUUID()
+    await tx`
+      INSERT INTO farm.library_blobs (farm_id, sha256, size_bytes, storage_location, agent_id, created_at, purged_at)
+      VALUES (${farmId}::uuid, ${sha256}, ${sizeBytes}, 'connector', ${agentId}::uuid, ${now}, ${now})
+      ON CONFLICT (farm_id, sha256, storage_location, location_agent_id) DO NOTHING`
+    await tx`
+      INSERT INTO farm.library_items (id, farm_id, title, tags, created_by, created_at)
+      VALUES (${itemId}::uuid, ${farmId}::uuid, 'Sandbox thumbnail', '{}', 'sandbox', ${now})`
+    await tx`
+      INSERT INTO farm.library_versions (id, farm_id, item_id, version_number, sha256, size_bytes, storage_location, agent_id, original_name, kind, plate_count, metadata, notes, uploaded_by, created_at)
+      VALUES (${randomUUID()}::uuid, ${farmId}::uuid, ${itemId}::uuid, 1, ${sha256}, ${sizeBytes}, 'connector', ${agentId}::uuid, ${DEMO_LIBRARY_NAME}, 'gcode', 1,
+        ${tx.json({ thumbnail: { mimeType: 'image/png', data: DEMO_THUMBNAIL_PNG } })}, '', 'sandbox', ${now})`
+  })
+}
 
 export async function seedSandbox(
   admin: Sql,
@@ -128,6 +173,7 @@ export async function seedSandbox(
     if (typeof grant !== 'object') throw new Error(grant)
     const issued = await api.issueCredential(owner!.account_id, app.id)
     if (typeof issued !== 'object') throw new Error(issued)
+    await seedLibraryThumbnail(admin, enrolled.farmId, enrolled.agentId)
 
     const assignment = (index: number) => ({
       assignment_id: enrolled.assignments[index]!.assignmentId,

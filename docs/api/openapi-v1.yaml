@@ -1896,6 +1896,109 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /library/versions/{versionId}/thumbnail:
+    get:
+      operationId: getLibraryVersionThumbnail
+      tags: [Library]
+      summary: Read a library version's thumbnail
+      description: |
+        Additive in v1. Returns the PNG or JPEG thumbnail stored with a library
+        version's metadata, as the original bytes with its exact
+        `Content-Type`. Needs `library:read` on a farm-wide grant for the
+        version's farm, the same as `GET /library/{itemId}`; `library:write`
+        alone cannot read it and a printer-only grant answers 404.
+
+        Authorization runs before any image metadata, `ETag` or `304` is
+        produced, including for `If-None-Match: *`. The `ETag` is the quoted
+        SHA-256 of the version's immutable file (the version's `sha256`), not
+        a hash of the image. `If-None-Match` with that tag, a list containing
+        it, or `*` answers `304` with no body. Responses are
+        `Cache-Control: private, no-cache` with `X-Content-Type-Options:
+        nosniff`: a cache must revalidate every use, so a revoked grant stops
+        a cached copy from being shown.
+
+        The thumbnail is read from stored metadata only, in both storage modes:
+        no file, Connector or printer is contacted. A non-deleted version keeps
+        its thumbnail after its file is purged, while replay still refuses the
+        purged file. Uploads through `POST /library` store the thumbnail
+        embedded in the file; versions stored without one, deleted versions
+        and stored thumbnails that are not a valid PNG/JPEG within 256 KiB
+        answer 404. No JSON view carries thumbnail bytes or base64.
+      security:
+        - clientCredentials: ['library:read']
+      parameters:
+        - name: versionId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: If-None-Match
+          in: header
+          required: false
+          description: An entity tag from an earlier response, a list of tags, or `*`.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The thumbnail bytes.
+          headers:
+            ETag:
+              description: Quoted SHA-256 of the version's file.
+              schema:
+                type: string
+                pattern: '^"[0-9a-f]{64}"$'
+            Cache-Control:
+              description: Always `private, no-cache`.
+              schema:
+                type: string
+                enum: ['private, no-cache']
+            X-Content-Type-Options:
+              schema:
+                type: string
+                enum: [nosniff]
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+                maxLength: 262144
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+                maxLength: 262144
+        '304':
+          description: The thumbnail matches `If-None-Match`. No body.
+          headers:
+            ETag:
+              description: Quoted SHA-256 of the version's file.
+              schema:
+                type: string
+                pattern: '^"[0-9a-f]{64}"$'
+            Cache-Control:
+              schema:
+                type: string
+                enum: ['private, no-cache']
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /jobs:
     get:
       operationId: listJobHistory

@@ -344,6 +344,11 @@ const policies: RoutePolicy[] = [
   { method: 'GET', path: /^\/library\/[^/]+$/, scopes: ['library:read'] },
   {
     method: 'GET',
+    path: /^\/library\/versions\/[^/]+\/thumbnail$/,
+    scopes: ['library:read'],
+  },
+  {
+    method: 'GET',
     path: /^\/jobs\/[^/]+\/(eligibility|plate)$/,
     scopes: ['jobs:read', 'jobs:start'],
   },

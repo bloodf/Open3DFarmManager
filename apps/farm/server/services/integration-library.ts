@@ -2,6 +2,11 @@ import {
   resinArtifactFormatFor,
   validateResinArtifactContract,
 } from '../../../../packages/shared/src/print-file/resin-artifacts.ts'
+import type { LibraryFileMetadata } from '../../../../packages/shared/src/print-file/metadata.ts'
+import {
+  MAX_THUMBNAIL_BASE64_CHARS,
+  MAX_THUMBNAIL_BYTES,
+} from '../../../../packages/shared/src/print-file/schema.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { IntegrationPrincipal } from '../utils/integration-auth.ts'
 import { uuidPattern } from '../utils/integration-auth.ts'
@@ -114,6 +119,28 @@ export interface NewLibraryVersion {
   id: string
   itemId: string
   versionNumber: number
+  /**
+   * Validated ingest metadata of a new upload, thumbnail included. Stored with
+   * the version; never part of a public JSON view.
+   */
+  metadata?: LibraryFileMetadata
+}
+
+/** A live version's stored thumbnail, as kept in its metadata. */
+export interface LibraryThumbnailRecord {
+  farmId: string
+  /** The version's immutable file hash. */
+  sha256: string
+  /** Null when the version has no thumbnail. */
+  thumbnail: { mimeType: string; data: string } | null
+}
+
+/** A thumbnail ready to serve: checked MIME type and decoded bytes. */
+export interface LibraryThumbnailView {
+  versionId: string
+  sha256: string
+  mimeType: 'image/png' | 'image/jpeg'
+  bytes: Uint8Array<ArrayBuffer>
 }
 
 export interface IntegrationLibraryStore {
@@ -149,6 +176,12 @@ export interface IntegrationLibraryStore {
     rewrite?: () => Promise<void>,
   ): Promise<LibraryItemView>
   insertAudit(entry: LibraryAudit, now: number): Promise<void>
+  /**
+   * A non-deleted version's stored thumbnail, whether or not its file is still
+   * kept. Optional for stores that predate it; the service answers
+   * `service-unavailable` when absent.
+   */
+  thumbnail?(versionId: string): Promise<LibraryThumbnailRecord | null>
 }
 
 export interface LibraryPage {
@@ -233,6 +266,41 @@ function sourceOf(bytes: Uint8Array): RangeSource {
   }
 }
 
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+const JPEG_SIGNATURE = [0xff, 0xd8, 0xff]
+
+/**
+ * Decodes a stored thumbnail within the shared PNG/JPEG bounds. Returns null for
+ * any other MIME type, non-canonical base64, an oversized payload or bytes that
+ * do not start with the declared image signature.
+ */
+export function decodeLibraryThumbnail(thumbnail: {
+  mimeType: string
+  data: string
+}): {
+  mimeType: 'image/png' | 'image/jpeg'
+  bytes: Uint8Array<ArrayBuffer>
+} | null {
+  const { mimeType, data } = thumbnail
+  if (mimeType !== 'image/png' && mimeType !== 'image/jpeg') return null
+  if (
+    data.length > MAX_THUMBNAIL_BASE64_CHARS ||
+    data.length % 4 === 1 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(data)
+  )
+    return null
+  const bytes = Buffer.from(data, 'base64')
+  if (
+    bytes.length === 0 ||
+    bytes.length > MAX_THUMBNAIL_BYTES ||
+    bytes.toString('base64').replace(/=+$/u, '') !== data.replace(/=+$/u, '')
+  )
+    return null
+  const signature = mimeType === 'image/png' ? PNG_SIGNATURE : JPEG_SIGNATURE
+  if (signature.some((byte, index) => bytes[index] !== byte)) return null
+  return { mimeType, bytes: new Uint8Array(bytes) }
+}
+
 function itemOf(row: LibraryItemView): LibraryItemView {
   return {
     id: row.id,
@@ -308,6 +376,36 @@ export class IntegrationLibraryService {
       if (!item || !farmWide(principal, 'library:read', item.farmId))
         return fail('not-found')
       return { ok: true, value: itemOf(item) }
+    } catch {
+      return fail('service-unavailable')
+    }
+  }
+
+  /**
+   * A version's stored thumbnail, under the same farm-wide `library:read`
+   * grant as `get`. Reads metadata only: no file, Connector or relay access,
+   * so it works in both storage modes and after the file is purged.
+   */
+  async thumbnail(
+    principal: IntegrationPrincipal,
+    versionId: string,
+  ): Promise<LibraryResult<LibraryThumbnailView>> {
+    if (!principal.scopes.includes('library:read'))
+      return fail('insufficient-scope')
+    if (!uuidPattern.test(versionId)) return fail('invalid-request')
+    if (!this.store.thumbnail) return fail('service-unavailable')
+    try {
+      const record = await this.store.thumbnail(versionId)
+      if (!record || !farmWide(principal, 'library:read', record.farmId))
+        return fail('not-found')
+      const decoded = record.thumbnail
+        ? decodeLibraryThumbnail(record.thumbnail)
+        : null
+      if (!decoded) return fail('not-found')
+      return {
+        ok: true,
+        value: { versionId, sha256: record.sha256, ...decoded },
+      }
     } catch {
       return fail('service-unavailable')
     }
@@ -403,7 +501,7 @@ export class IntegrationLibraryService {
       if (mode === 'connector' && !agentId) return fail('service-unavailable')
       const parsed =
         kind === 'resin'
-          ? { ok: true as const, plateCount: 1 }
+          ? { ok: true as const, plateCount: 1, metadata: undefined }
           : await ingest(kind, sourceOf(input.bytes))
       if (!parsed.ok) return fail('validation-failed')
       const sha256 = createHash('sha256').update(input.bytes).digest('hex')
@@ -461,6 +559,9 @@ export class IntegrationLibraryService {
             sha256,
             sizeBytes: input.bytes.length,
             plateCount: parsed.plateCount,
+            ...(parsed.metadata === undefined
+              ? {}
+              : { metadata: parsed.metadata }),
             storageLocation: mode,
             agentId,
             createdAt: now,
@@ -675,6 +776,18 @@ export class MemoryLibraryStore implements IntegrationLibraryStore {
     return this.view(version, await this.getMode(version.farmId))
   }
   async insertAudit() {}
+  async thumbnail(versionId: string): Promise<LibraryThumbnailRecord | null> {
+    const row = this.rows.find((entry) => entry.id === versionId)
+    if (!row) return null
+    const thumbnail = row.metadata?.thumbnail
+    return {
+      farmId: row.farmId,
+      sha256: row.sha256,
+      thumbnail: thumbnail
+        ? { mimeType: thumbnail.mimeType, data: thumbnail.data }
+        : null,
+    }
+  }
 
   /** Test seed. `bytes` are kept only in server mode. */
   seed(version: NewLibraryVersion, bytes?: Uint8Array) {

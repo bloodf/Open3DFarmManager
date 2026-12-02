@@ -2361,7 +2361,7 @@ describe('PostgresLibrary tag suggestions SQL', () => {
     // Exact duplicates collapse in SQL and the stored casing stays.
     expect(query.query).toContain('SELECT DISTINCT g AS tag')
     // The prefix is literal text matched from the beginning.
-    expect(query.query).toContain('position(lower(? in lower(g)) = 1')
+    expect(query.query).toContain('position(lower(?) in lower(g)) = 1')
     expect(query.query).not.toContain('prefijo-x')
     expect(query.values).toContain('prefijo-x')
     expect(query.values).toContain(5)

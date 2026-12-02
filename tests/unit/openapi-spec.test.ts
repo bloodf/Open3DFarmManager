@@ -131,6 +131,7 @@ describe('integration API v1 OpenAPI spec', () => {
         '/library/settings',
         '/library/{itemId}',
         '/library/{itemId}/metadata',
+        '/library/{itemId}/versions',
         '/library/versions/{versionId}/thumbnail',
         '/jobs',
         '/jobs/{jobId}',

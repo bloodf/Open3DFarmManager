@@ -1,5 +1,6 @@
 import { createError, type RequestEvent } from 'nuxt/server'
 import { z } from 'zod'
+import { parseBoundedJson } from '@open3dfarmmanager/farm-protocol'
 import { createLogger } from '@open3dfarmmanager/shared'
 import {
   authenticatedSession,
@@ -29,6 +30,8 @@ const MAX_PAGE = 100
 
 export type LibraryStore = Pick<
   PostgresLibrary,
+  | 'getItemMetadata'
+  | 'updateItemMetadata'
   | 'getSettings'
   | 'getUsage'
   | 'setSettings'
@@ -77,6 +80,8 @@ export interface LibraryRuntime {
 }
 
 export type LibraryOperation =
+  | 'item-metadata'
+  | 'item-metadata-update'
   | 'list'
   | 'upload'
   | 'get'
@@ -88,6 +93,8 @@ export type LibraryOperation =
   | 'settings-update'
 
 const METHOD: Record<LibraryOperation, string> = {
+  'item-metadata': 'GET',
+  'item-metadata-update': 'PATCH',
   list: 'GET',
   upload: 'POST',
   get: 'GET',
@@ -98,7 +105,12 @@ const METHOD: Record<LibraryOperation, string> = {
   settings: 'GET',
   'settings-update': 'PUT',
 }
-const MUTATIONS: LibraryOperation[] = ['upload', 'delete', 'settings-update']
+const MUTATIONS: LibraryOperation[] = [
+  'upload',
+  'delete',
+  'settings-update',
+  'item-metadata-update',
+]
 
 const invalid = (message = 'Solicitação inválida.') =>
   createError({ status: 400, message })
@@ -134,6 +146,12 @@ function failure(
       })
     case 'not-found':
       throw createError({ status: 404, message: 'Item não encontrado.' })
+    case 'stale-revision':
+      throw createError({
+        status: 409,
+        message:
+          'Os dados deste item mudaram. Recarregue o item antes de editar novamente.',
+      })
     case 'mode-mismatch':
     case 'conflict':
       throw createError({
@@ -168,6 +186,75 @@ const text = (max: number) =>
     .min(1)
     .max(max)
     .refine((value) => !/[\p{Cc}\p{Cs}]/u.test(value))
+const itemMetadataBody = z
+  .strictObject({
+    expectedMetadataRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    title: text(200).optional(),
+    tags: z
+      .array(z.string().trim())
+      .transform((tags) => [...new Set(tags.filter(Boolean))])
+      .refine(
+        (tags) =>
+          tags.length <= 32 &&
+          tags.every(
+            (tag) => tag.length <= 64 && !/[\p{Cc}\p{Cs}]/u.test(tag),
+          ),
+      )
+      .optional(),
+    notes: z.string().max(2000).optional(),
+  })
+  .refine(
+    (body) =>
+      body.title !== undefined ||
+      body.tags !== undefined ||
+      body.notes !== undefined,
+  )
+
+/** Same bounded JSON boundary as assignment bodies, with the item notes limit. */
+async function readItemMetadataBody(request: Request): Promise<unknown> {
+  if (
+    request.headers.get('content-type')?.split(';')[0]?.trim() !==
+    'application/json'
+  )
+    throw createError({ status: 415, message: 'Envie os dados em JSON.' })
+  const maxBytes = 32768
+  const length = request.headers.get('content-length')
+  if (length !== null && (!/^\d{1,6}$/.test(length) || Number(length) > maxBytes))
+    throw createError({ status: 413, message: 'Solicitação muito grande.' })
+  const reader = request.body?.getReader()
+  if (!reader) throw invalid()
+  const chunks: Uint8Array[] = []
+  let bytes = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(createError({ status: 408, message: 'Tempo de envio esgotado.' }))
+        void reader.cancel().catch(() => {})
+      }, 5000)
+    })
+    while (true) {
+      const chunk = await Promise.race([reader.read(), timeout])
+      if (chunk.done) break
+      bytes += chunk.value.byteLength
+      if (bytes > maxBytes)
+        throw createError({ status: 413, message: 'Solicitação muito grande.' })
+      chunks.push(chunk.value)
+    }
+    return parseBoundedJson(
+      new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)),
+      { maxBytes, maxValues: 40, maxDepth: 3, maxStringChars: 2000 },
+    )
+  } catch (error) {
+    if (error instanceof Error && 'status' in error) throw error
+    throw invalid()
+  } finally {
+    clearTimeout(timer)
+    void reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
 const searchQuery = z.strictObject({
   title: text(200).optional(),
   tag: text(64).optional(),
@@ -439,7 +526,9 @@ export async function libraryRoutes(
     !inventoryUuid.test(target.farmId) ||
     (needsVersion &&
       !(target.versionId && inventoryUuid.test(target.versionId))) ||
-    (operation === 'versions' &&
+    ((operation === 'versions' ||
+      operation === 'item-metadata' ||
+      operation === 'item-metadata-update') &&
       !(target.itemId && inventoryUuid.test(target.itemId)))
   )
     throw invalid()
@@ -470,6 +559,30 @@ export async function libraryRoutes(
   }
 
   if (operation === 'upload') return upload(event, runtime, authority)
+
+  if (operation === 'item-metadata') {
+    const result = await runtime.store.getItemMetadata({
+      ...authority,
+      itemId: target.itemId!,
+    })
+    if (!result.ok) return failure(result.reason, false)
+    return { item: result.item }
+  }
+
+  if (operation === 'item-metadata-update') {
+    const body = itemMetadataBody.safeParse(await readItemMetadataBody(event.req))
+    if (!body.success) throw invalid()
+    const result = await runtime.store.updateItemMetadata({
+      ...authority,
+      itemId: target.itemId!,
+      metadata: {
+        ...defined(body.data),
+        expectedMetadataRevision: body.data.expectedMetadataRevision,
+      },
+    })
+    if (!result.ok) return failure(result.reason, true)
+    return { item: result.item }
+  }
 
   if (operation === 'settings') {
     const result = await runtime.store.getSettings(authority)

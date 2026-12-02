@@ -57,7 +57,7 @@ async function recordPurgedBlob(
   const purged = await tx`
     SELECT 1 FROM farm.library_blobs
     WHERE farm_id = ${farmId}::uuid AND sha256 = ${sha256} AND storage_location = 'connector'
-      AND agent_id = ${agentId}::uuid AND purged_at IS NOT NULL`
+      AND agent_id = ${agentId}::uuid AND size_bytes = ${sizeBytes} AND purged_at IS NOT NULL`
   return purged.length > 0
 }
 

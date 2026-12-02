@@ -810,10 +810,9 @@ A newly created Compose sandbox seeds one demo library item with two versions.
 Both files are synthetic and recorded as purged from the Connector: no file is
 stored, neither version can be replayed, and no printer is involved. Version 1
 (`sandbox-thumbnail.gcode`) has a stored thumbnail; version 2
-(`sandbox-thumbnail-v2.gcode`) has none. The seed runs only when the sandbox is
-created, so an existing sandbox does not gain version 2 by being restarted.
-`node scripts/sandbox.ts down` followed by a new start recreates it, and deletes
-all of that sandbox's data.
+(`sandbox-thumbnail-v2.gcode`) has none. The demo is seeded only when a sandbox is
+newly created. Restarting an existing sandbox does not add version 2, and the
+existing sandbox's data must be preserved.
 
 The commands below are examples for a later manual acceptance run; they were not
 executed when this section was written. Set `API` to the sandbox's

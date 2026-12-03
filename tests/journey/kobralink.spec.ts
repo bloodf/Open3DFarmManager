@@ -250,6 +250,7 @@ if (journeyEnabled())
 
     test('every advertised command is confirmed and reaches the bridge', async () => {
       test.setTimeout(10 * 60_000)
+      await journey().expectLiveTelemetry()
       const controls = row().getByRole('group', {
         name: 'Controles da impressora ' + PRINTER_KEY,
       })

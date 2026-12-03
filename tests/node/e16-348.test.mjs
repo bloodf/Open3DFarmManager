@@ -36,7 +36,16 @@ const isDocument = (path) => path.endsWith('.md') || path.startsWith('docs/')
 const thisTest = 'tests/node/e16-348.test.mjs'
 // Spelled in pieces so this file never matches its own scan.
 const legacy = `pn${'pm'}`
-const scan = (pattern, skip = () => false) =>
+const keep = () => (text) => text
+// Lines of one file whose pattern hits remain after `classify` removes the
+// spans it proves are not a real use.
+const hitsIn = (lines, pattern, classify = keep) => {
+  const remaining = classify(lines)
+  return lines.flatMap((text, index) => {
+    return pattern.test(remaining(text, index)) ? [index + 1] : []
+  })
+}
+const scan = (pattern, { skip = () => false, classify = keep } = {}) =>
   files
     .filter((path) => !isDocument(path) && path !== thisTest && !skip(path))
     .flatMap((path) => {
@@ -47,12 +56,77 @@ const scan = (pattern, skip = () => false) =>
         return []
       }
       if (text.includes('\0')) return []
-      return text
-        .split('\n')
-        .map((line, index) => ({ path, line: index + 1, text: line }))
-        .filter((hit) => pattern.test(hit.text))
-        .map((hit) => `${hit.path}:${hit.line}`)
+      const hits = hitsIn(text.split('\n'), pattern, classify)
+      return hits.map((line) => `${path}:${line}`)
     })
+
+// A test that denies the legacy manager is not a use of it. Only two exact
+// shapes are removed before scanning: the denied regex literal of an
+// `assert.doesNotMatch(subject, /.../flags)` call, and a "(no <manager>)"
+// suffix in a test title. Everything else on the line is still scanned.
+const legacyDenial =
+  /\bassert\.doesNotMatch\(\s*[\w.]+,\s*\/(?:[^/\\\n]|\\.)+\/[a-z]*\s*\)/g
+const legacyTitle = new RegExp(
+  String.raw`^(\s*(?:test|it)\(\s*'[^'\n]*?)\s*\(no ${legacy}\)([^'\n]*')`,
+)
+const withoutLegacyDenials = () => (text) =>
+  text.replace(legacyDenial, '').replace(legacyTitle, '$1$2')
+
+// Package-local node_modules text that does not reach into this checkout's
+// packages: a whole-line comment; a path joined onto a scratch directory the
+// same file created with mkdtemp/createRunDir (or a same-named subdirectory
+// of one); and an entry of a generated-path inventory that the file removes
+// from the checkout only after filtering out every path that already existed.
+const scratchRoot =
+  /\b(?:const|let)?\s*(\w+)\s*=\s*(?:await\s+)?(?:realpath\(\s*(?:await\s+)?)?(?:mkdtempSync|mkdtemp|lib\.createRunDir)\(/g
+const scratchChild = /\bconst (\w+) = join\((\w+), '([\w.-]+)'\)/g
+const ownedFilter =
+  /\bconst (\w+) = (\w+)\.filter\(\s*\(name\) => !existsSync\(join\(root, name\)\),?\s*\)/g
+const rootRemoval = /for \(const name of ([^)]+)\)\s*removePath\(join\(root,/g
+const inventoryEntry = /^\s*'[^'\n]+',?\s*$/
+const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const alternatives = (names) => [...names].map(escape).join('|')
+const ownedInventories = (text) => {
+  const removals = [...text.matchAll(rootRemoval)].map(([, list]) => list)
+  return [...text.matchAll(ownedFilter)]
+    .filter(([, owned]) => removals.includes(owned))
+    .filter(([, , all]) => !removals.some((list) => list.includes(all)))
+    .map(([, , all]) => all)
+}
+const withoutScratchAndOwnedPaths = (lines) => {
+  const text = lines.join('\n')
+  const created = [...text.matchAll(scratchRoot)].map(([, name]) => name)
+  const roots = new Set(created)
+  const children = new Set()
+  for (const [, name, parent, segment] of text.matchAll(scratchChild)) {
+    if (roots.has(parent) && name === segment) {
+      roots.add(name)
+      children.add(name)
+    }
+  }
+  const inventory = new Set()
+  for (const name of ownedInventories(text)) {
+    const start = lines.indexOf(`const ${name} = [`)
+    if (start < 0) continue
+    const end = lines.indexOf(']', start)
+    for (let index = start + 1; index < end; index++) {
+      if (inventoryEntry.test(lines[index])) inventory.add(index)
+    }
+  }
+  const joined = new RegExp(
+    String.raw`\bjoin\(\s*(?:${alternatives(roots)})\s*,\s*'[^'\n]*'\s*\)`,
+    'g',
+  )
+  const nested = new RegExp(
+    String.raw`'(?:${alternatives(children)})\/[^'\n]*'`,
+    'g',
+  )
+  return (line, index) => {
+    if (inventory.has(index) || /^\s*\/\//.test(line)) return ''
+    const rest = roots.size ? line.replace(joined, '') : line
+    return children.size ? rest.replace(nested, '') : rest
+  }
+}
 
 test('legacy manager files and pin are gone; package-lock.json is committed', () => {
   assert.equal(existsSync(join(root, `${legacy}-lock.yaml`)), false)
@@ -133,7 +207,10 @@ test('install is script-free and CI installs from the lockfile with npm', () => 
       'npm install --global --ignore-scripts npm@11.19.1',
     ),
     canonical.replace(npmSelection[1], 'npm install --ignore-scripts'),
-    canonical.replace(npmSelection[1], 'npm install --global --ignore-scripts npm'),
+    canonical.replace(
+      npmSelection[1],
+      'npm install --global --ignore-scripts npm',
+    ),
     canonical.replace(
       npmSelection[1],
       'npm install --global --ignore-scripts npm@11.21.3',
@@ -161,14 +238,83 @@ test('install is script-free and CI installs from the lockfile with npm', () => 
 })
 
 test('no tracked non-document file mentions the legacy manager', () => {
-  assert.deepEqual(scan(new RegExp(`\\b${legacy}\\b`)), [])
+  const pattern = new RegExp(`\\b${legacy}\\b`)
+  const hits = (lines) => hitsIn(lines, pattern, withoutLegacyDenials)
+  // Denials of the manager are not uses of it.
+  assert.deepEqual(
+    hits([
+      `  assert.doesNotMatch(sandbox, /${legacy} run sandbox/)`,
+      `test('README keeps npm (no ${legacy})', () => {`,
+      `  assert.doesNotMatch(section, /${legacy}/i)`,
+    ]),
+    [],
+  )
+  // Real use, affirmation, or text beside a denial is still rejected.
+  assert.deepEqual(
+    hits([
+      `${legacy} install --frozen-lockfile`,
+      `  run: ${legacy} run check:all`,
+      `  assert.match(text, /${legacy} run/)`,
+      `test('runs ${legacy} install', () => {`,
+      `  assert.doesNotMatch(x, /npm/); spawnSync('${legacy}', ['i'])`,
+      `  assert.doesNotMatch(x, /${legacy}/) // then ${legacy} install`,
+      `  "packageManager": "${legacy}@9.0.0"`,
+      `const title = 'build (no ${legacy})'`,
+    ]),
+    [1, 2, 3, 4, 5, 6, 7, 8],
+  )
+  assert.deepEqual(scan(pattern, { classify: withoutLegacyDenials }), [])
 })
 
 test('no tracked file reaches into package-local node_modules', () => {
+  const pattern = /packages\/[a-z-]+\/node_modules|apps\/farm\/node_modules/
+  const hits = (lines) => hitsIn(lines, pattern, withoutScratchAndOwnedPaths)
+  const local = 'apps/farm/node_modules'
+  const inventory = (filter, removal) => [
+    'const generatedNames = [',
+    "  'apps/farm/.nuxt',",
+    `  '${local}',`,
+    ']',
+    filter,
+    `for (const name of ${removal}) removePath(join(root, name))`,
+  ]
+  const owned = 'const ownedGenerated = generatedNames.filter((name) => !existsSync(join(root, name)))'
+  // Explanations, scratch fixtures and owned generated paths are not access.
   assert.deepEqual(
-    scan(/packages\/[a-z-]+\/node_modules|apps\/farm\/node_modules/),
+    hits([
+      `    // the farm workspace resolves nuxt instead of assuming ${local}.`,
+      "  root = await realpath(await mkdtemp(join(tmpdir(), 'x-')))",
+      `  await fakeNuxt(join(root, '${local}'), '4.1.0')`,
+      "  const deps = join(root, 'deps')",
+      `  for (const dir of ['deps/${local}/a']) mkdirSync(join(root, dir))`,
+      `  writeFileSync(join(deps, '${local}/a/index.js'), 'nested')`,
+    ]),
     [],
   )
+  assert.deepEqual(hits(inventory(owned, 'ownedGenerated')), [])
+  // Hard-coded access to this checkout is still rejected.
+  assert.deepEqual(
+    hits([
+      "const root = fileURLToPath(new URL('../../', import.meta.url))",
+      `const cli = join(root, '${local}/nuxt/bin/nuxt.mjs')`,
+      `import x from '../../${local}/nuxt/dist/index.mjs'`,
+      `const p = '${local}' // comment after code`,
+      `  writeFileSync(join(build, '${local}/a.js'), 'x')`,
+      "  const deps = join(root, 'deps')",
+      `  readFileSync('deps/${local}/a')`,
+    ]),
+    [2, 3, 4, 5, 7],
+  )
+  // An inventory without the ownership filter, or removed unfiltered, is not.
+  assert.deepEqual(hits(inventory('', 'generatedNames')), [3])
+  assert.deepEqual(
+    hits([
+      ...inventory(owned, 'ownedGenerated'),
+      'for (const name of [...generatedNames]) removePath(join(root, name))',
+    ]),
+    [3],
+  )
+  assert.deepEqual(scan(pattern, { classify: withoutScratchAndOwnedPaths }), [])
   // package-lock.json is tracked, scanned above, and must be clean too.
   assert.ok(files.includes('package-lock.json'))
 })
@@ -196,7 +342,18 @@ test('browser scenario servers start the farm through the npm workspace', () => 
     /npm run dev -w @open3dfarmmanager\/farm -- --port 3197/,
   )
   assert.match(read('scripts/test-kobralink-ui.mjs'), /'npx'/)
-  assert.match(read('scripts/test-auth-session-e2e.ts'), /'npx'/)
+  // The auth scenario builds through the workspace, then runs only the
+  // locally installed Playwright: offline npm exec, never an npx fallback.
+  const auth = read('scripts/test-auth-session-e2e.ts')
+  assert.match(
+    auth,
+    /'npm',\s*\['run', 'build', '-w', '@open3dfarmmanager\/farm'\]/,
+  )
+  assert.match(
+    auth,
+    /'npm',\s*\[\s*'exec',\s*'--offline',\s*'--',\s*'playwright',\s*'test',/,
+  )
+  assert.doesNotMatch(auth, /'npx'|--prefer-online|'--yes'/)
 })
 
 test('local CI self-test passes against npm', () => {

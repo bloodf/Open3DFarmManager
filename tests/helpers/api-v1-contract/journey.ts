@@ -176,6 +176,7 @@ export async function openJourney(
               jobFiles: {
                 directory,
                 ca: cert,
+                trustedControlPlaneOrigin: `https://${source}`,
                 targetFor: () => ({
                   backend: 'moonraker',
                   origin: printerOrigin,

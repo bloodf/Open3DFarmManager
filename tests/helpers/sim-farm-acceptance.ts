@@ -139,6 +139,62 @@ export function simulatorStack(input: {
   }
 }
 
+// Failure-only evidence for the per-printer count assertion. Only allowlisted
+// labels, numbers and booleans are written; never payloads or identifiers.
+const DIAGNOSTIC_ROW_LIMIT = 32
+const EVENT_TYPES = [
+  'printer-state',
+  'printer-transition',
+  'heartbeat',
+  'discovery',
+  'inventory-snapshot',
+] as const
+const PRINTER_STATES = [
+  'idle',
+  'printing',
+  'paused',
+  'error',
+  'offline',
+  'unknown',
+] as const
+const allowed = <T extends string>(values: readonly T[], value: unknown) =>
+  values.find((entry) => entry === value) ?? null
+
+async function writePrinterCountDiagnostic(
+  admin: Sql,
+  scope: { farmId: string; agentId: string },
+  workDir: string,
+): Promise<void> {
+  // Printer records sort first so other event types cannot crowd them out.
+  const rows =
+    await admin`SELECT count(*) OVER ()::int AS total, payload->>'kind' AS kind, COALESCE(payload#>>'{state,printerKey}', payload#>>'{transition,printerKey}') AS printer, payload#>>'{state,state}' AS state, payload#>>'{transition,from}' AS from_state, payload#>>'{transition,to}' AS to_state, COALESCE(payload#>'{state,observedAt}', payload#>'{transition,observedAt}') AS observed_at, (payload#>'{state,controls}') IS NOT NULL AS controls_present, CASE WHEN jsonb_typeof(payload#>'{state,controls}') = 'array' THEN jsonb_array_length(payload#>'{state,controls}') END AS controls_count FROM farm.telemetry_events WHERE agent_id=${scope.agentId}::uuid AND farm_id=${scope.farmId}::uuid ORDER BY (payload ? 'state' OR payload ? 'transition') DESC, observed_at NULLS LAST, event_id LIMIT ${DIAGNOSTIC_ROW_LIMIT}`
+  const total = Number(rows[0]?.total ?? 0)
+  writeFileSync(
+    join(workDir, 'printer-count-diagnostic.json'),
+    JSON.stringify({
+      total,
+      returned: rows.length,
+      limit: DIAGNOSTIC_ROW_LIMIT,
+      truncated: total > rows.length,
+      rows: rows.map((row) => ({
+        eventType: allowed(EVENT_TYPES, row.kind),
+        printerKey: allowed(PRINTERS, row.printer),
+        state: allowed(PRINTER_STATES, row.state),
+        from: allowed(PRINTER_STATES, row.from_state),
+        to: allowed(PRINTER_STATES, row.to_state),
+        observedAt:
+          typeof row.observed_at === 'number' ? row.observed_at : null,
+        controls: {
+          present: row.controls_present === true,
+          count:
+            typeof row.controls_count === 'number' ? row.controls_count : null,
+        },
+      })),
+    }),
+    { mode: 0o600, flag: 'wx' },
+  )
+}
+
 export async function runSimFarmAcceptance(input: {
   admin: Sql
   fixtureDatabaseUrl: string
@@ -482,10 +538,18 @@ export async function runSimFarmAcceptance(input: {
     assert.equal(agentSummary.delivered, queued, 'every record acked')
     const rows = (await perPrinter()).filter((row) => row.printer !== null)
     // Idle simulators: exactly one baseline state record per printer.
-    assert.deepEqual(
-      Object.fromEntries(rows.map((row) => [row.printer, row.n])),
-      { sv06: 1, u1: 1 },
-    )
+    try {
+      assert.deepEqual(
+        Object.fromEntries(rows.map((row) => [row.printer, row.n])),
+        { sv06: 1, u1: 1 },
+      )
+    } catch (error) {
+      // A diagnostic failure must never replace the assertion error.
+      await writePrinterCountDiagnostic(admin, enrolled, workDir).catch(
+        () => undefined,
+      )
+      throw error
+    }
     const states =
       (await admin`SELECT DISTINCT payload#>>'{state,state}' AS state FROM farm.telemetry_events WHERE agent_id=${enrolled.agentId}::uuid AND payload ? 'state'`) as unknown as {
         state: string

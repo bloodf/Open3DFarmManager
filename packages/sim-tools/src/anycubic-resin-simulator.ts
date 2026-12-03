@@ -185,11 +185,11 @@ export async function startPhotonP1MaxSimulator({
   const unreported = new Set<string>()
 
   const tls = weakCertificate ? weakTls() : getSharedThrowawayTls().server
+  const fixture = await loadFlvFixture()
   const handshake = await startPhotonHandshakeSimulator({
     identity,
     credentials,
   })
-  const fixture = await loadFlvFixture()
   const video = createServer((request, response) => {
     if (request.url !== '/flv') {
       response.end('ok')

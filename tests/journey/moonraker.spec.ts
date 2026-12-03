@@ -7,6 +7,11 @@ import {
   type JourneyHarness,
 } from './harness.ts'
 import { recordJourneyDiagnostics } from './journey-diagnostics.ts'
+import {
+  openRuntimeEvidenceWindow,
+  readRuntimeControlEvidence,
+  RUNTIME_DIAGNOSTIC_REASONS,
+} from '../helpers/signalling-runtime-moonraker.ts'
 
 const FILE = 'journey.gcode'
 
@@ -316,9 +321,9 @@ const PRINT_CALLS = [
 ] as const
 
 // Failure correlation only: it reads observations and never drives the page,
-// the fixture or the Connector. The attachment holds fixed names, booleans and
-// counts; every value outside these lists is dropped or reported as `other`.
-const STAGE_LIMIT = 64
+// the fixture or the Connector. The attachment holds fixed names, booleans,
+// counts and monotonic times; unlisted values are dropped or become `other`.
+const STAGE_LIMIT = 96
 const PATHNAMES = new Set(['/', '/login', '/farm', '/arquivos', '/historico'])
 const DIAGNOSTIC_KINDS = new Set([
   'credential-expired',
@@ -344,79 +349,20 @@ const DIAGNOSTIC_KINDS = new Set([
   'telemetry-entry-dropped',
   'unavailable',
 ])
-const DIAGNOSTIC_REASONS = new Set([
-  // Relay admission and dispatch.
-  'aborted',
-  'applied',
-  'busy',
-  'closed',
-  'deadline',
-  'driver-contract',
-  'error',
-  'expired',
-  'expired-or-inactive',
-  'guard-denied',
-  'invalid-admission',
-  'invalid-authority',
-  'invalid-command',
-  'invalid-proof',
-  'replay',
-  'revoked',
-  'rpc-unknown',
-  'scope',
-  'scope-mismatch',
-  'signature',
-  'signature-rejected',
-  'state',
-  'state-unconfirmed',
-  'storage',
-  'unknown-peer',
-  'unsupported-action',
-  'untrusted-issuer',
-  // Inbox and signalling termination.
-  'admission-callback',
-  'context-expired',
-  'disposed',
-  'invalid-data-send',
-  'invalid-phase-send',
-  'invalid-server-frame',
-  'late-peer',
-  'lease-expired',
-  'open-failed',
-  'proofs-ready-callback',
-  'receive-capacity',
-  'runtime-stopped',
-  'runtime-terminal',
-  'send-failed',
-  'socket-closed',
-  'socket-error',
-  'socket-start',
-  'socket-write',
-  'unclassified',
-  'unexpected-admission',
-  // Pause failure, stale authority and collection.
-  'clock',
-  'connecting',
-  'credential',
-  'invalid-response',
-  'journal',
-  'not-ready',
-  'offline',
-  'runtime',
-  'stale',
-  'unsupported-protocol',
-])
 const CONTROL_COUNTERS = [
   ...PRINT_CALLS,
   'HTTP GET /server/files/list',
   'HTTP POST /server/files/upload',
 ] as const
 
+type CorrelationCase = 'idle' | 'printing' | 'cancel' | 'upload'
+
 type CorrelationStage =
+  | 'case-start'
   | 'navigation'
   | 'printing-start'
   | 'printing-reported'
-  | `${keyof typeof RESULT}-${'start' | 'not-sent' | 'confirm' | 'result'}`
+  | `${keyof typeof RESULT}-${'start' | 'dialog' | 'not-sent' | 'confirm' | 'result'}`
   | 'inbox-wait'
   | 'inbox-ready'
   | 'upload-start'
@@ -436,6 +382,27 @@ function failureCorrelation() {
   const stages: object[] = []
   let sequence = 0
   let journey: JourneyHarness | undefined
+  let testCase: CorrelationCase | null = null
+  let attemptNumber = 0
+  let evidenceWindow: number | null = null
+
+  const directory = () => journey?.simulatorObservation().directory
+  const openWindow = () => {
+    try {
+      const path = directory()
+      evidenceWindow = path ? openRuntimeEvidenceWindow(path) : null
+    } catch {
+      evidenceWindow = null
+    }
+  }
+  const evidence = () => {
+    try {
+      const path = directory()
+      return path ? readRuntimeControlEvidence(path) : null
+    } catch {
+      return null
+    }
+  }
 
   const flag = (value: unknown) => (typeof value === 'boolean' ? value : null)
   const count = (value: unknown) =>
@@ -456,7 +423,12 @@ function failureCorrelation() {
       if (!journey) return null
       const seen = journey.simulatorObservation()
       const calls = journey.printer.calls()
+      const runtime = evidence()
       return {
+        // Distinct sessions; `admission` below stays the read-only one.
+        readonly: runtime?.readonly ?? null,
+        controlSession: runtime?.control ?? null,
+        pauseFrames: browser.pauseFrames(),
         inbox: {
           ready: flag(seen.pauseInboxReady),
           listened: count(seen.pauseInboxes),
@@ -467,7 +439,7 @@ function failureCorrelation() {
           terminalReason:
             seen.terminalReason === null
               ? null
-              : listed(DIAGNOSTIC_REASONS, seen.terminalReason),
+              : listed(RUNTIME_DIAGNOSTIC_REASONS, seen.terminalReason),
         },
         telemetry: {
           queued: count(seen.queued),
@@ -490,7 +462,7 @@ function failureCorrelation() {
         if (split < 0) return { kind: listed(DIAGNOSTIC_KINDS, entry) }
         return {
           kind: listed(DIAGNOSTIC_KINDS, entry.slice(0, split)),
-          reason: listed(DIAGNOSTIC_REASONS, entry.slice(split + 1)),
+          reason: listed(RUNTIME_DIAGNOSTIC_REASONS, entry.slice(split + 1)),
         }
       })
     } catch {
@@ -502,6 +474,9 @@ function failureCorrelation() {
       sequence: ++sequence,
       atMs: Math.round(performance.now()),
       stage,
+      case: testCase,
+      attempt: attemptNumber,
+      window: evidenceWindow,
       pathname: pathname(),
       counters: counters(),
     })
@@ -510,10 +485,21 @@ function failureCorrelation() {
 
   return {
     mark,
+    begin(name: CorrelationCase) {
+      testCase = name
+      attemptNumber = 0
+      openWindow()
+      mark('case-start')
+    },
+    /** Zero is work outside a counted attempt. */
+    attempt(number: number) {
+      attemptNumber = number
+      openWindow()
+    },
     watch(harness: JourneyHarness) {
       journey = harness
       const page = harness.ownerPage
-      browser.watch('owner', page)
+      browser.watch('owner', page, harness.origin)
       page.on('framenavigated', (frame) => {
         if (frame === page.mainFrame()) mark('navigation')
       })
@@ -524,7 +510,16 @@ function failureCorrelation() {
         const testInfo = test.info()
         mark('failure')
         await testInfo.attach('moonraker-correlation.json', {
-          body: JSON.stringify({ stages, recent: recent() }, null, 2),
+          body: JSON.stringify(
+            {
+              stages,
+              recent: recent(),
+              control: evidence(),
+              pauseHttp: browser.pauseRequests(),
+            },
+            null,
+            2,
+          ),
           contentType: 'application/json',
         })
         await browser.attach(testInfo)
@@ -611,6 +606,7 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
       })
       correlation.mark(`${action}-start`)
       for (let attempt = 1; ; attempt++) {
+        correlation.attempt(attempt)
         await controlInbox()
         await expect(button(page, label)).toHaveAttribute(
           'aria-disabled',
@@ -619,6 +615,7 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
         )
         await button(page, label).click()
         await expect(dialog).toBeVisible()
+        correlation.mark(`${action}-dialog`)
         await expect(async () => {
           expect(
             (await confirmation.isEnabled()) ||
@@ -664,6 +661,7 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
       test.setTimeout(3 * 60_000)
       const journey = started()
       const page = journey.ownerPage
+      correlation.begin('idle')
       await journey.expectLiveTelemetry()
       const row = printerRow(page)
       await expect(row).toContainText('Conexão direta autenticada')
@@ -692,6 +690,7 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
       const page = journey.ownerPage
       const row = printerRow(page)
       try {
+        correlation.begin('printing')
         correlation.mark('printing-start')
         journey.printer.update({ state: 'printing', progress: 0.25 })
         await journey.expectLiveTelemetry()
@@ -743,34 +742,40 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
       const journey = started()
       const page = journey.ownerPage
       const row = printerRow(page)
-      await lifecycle(page, 'cancel', 'Cancelar', 'Confirmar cancelamento')
-      expect(journey.printer.model().state).toBe('cancelled')
-      expect(written()).toEqual({
-        'printer.print.start': 0,
-        'printer.print.pause': 1,
-        'printer.print.resume': 1,
-        'printer.print.cancel': 1,
-        'printer.emergency_stop': 0,
-        'printer.gcode.script': 0,
-      })
-      const calls = journey.printer.calls()
-      for (const method of PRINT_CALLS) {
-        const request = 'HTTP POST /' + method.replaceAll('.', '/')
-        expect(calls[request] ?? 0, request).toBe(0)
+      try {
+        correlation.begin('cancel')
+        await lifecycle(page, 'cancel', 'Cancelar', 'Confirmar cancelamento')
+        expect(journey.printer.model().state).toBe('cancelled')
+        expect(written()).toEqual({
+          'printer.print.start': 0,
+          'printer.print.pause': 1,
+          'printer.print.resume': 1,
+          'printer.print.cancel': 1,
+          'printer.emergency_stop': 0,
+          'printer.gcode.script': 0,
+        })
+        const calls = journey.printer.calls()
+        for (const method of PRINT_CALLS) {
+          const request = 'HTTP POST /' + method.replaceAll('.', '/')
+          expect(calls[request] ?? 0, request).toBe(0)
+        }
+        expect(journey.printer.control.gcodeScripts).toEqual([])
+        await expect(row.getByText('Cancelado', { exact: true })).toBeVisible({
+          timeout: 60_000,
+        })
+        // A cancelled job leaves the printer idle: every lifecycle command is
+        // unavailable again.
+        for (const label of ['Pausar', 'Retomar', 'Cancelar'])
+          await expect(button(page, label)).toHaveAttribute(
+            'aria-disabled',
+            'true',
+            { timeout: 30_000 },
+          )
+        expect(journey.simulatorObservation()).toMatchObject({ failure: false })
+      } catch (error) {
+        await correlation.attach()
+        throw error
       }
-      expect(journey.printer.control.gcodeScripts).toEqual([])
-      await expect(row.getByText('Cancelado', { exact: true })).toBeVisible({
-        timeout: 60_000,
-      })
-      // A cancelled job leaves the printer idle: every lifecycle command is
-      // unavailable again.
-      for (const label of ['Pausar', 'Retomar', 'Cancelar'])
-        await expect(button(page, label)).toHaveAttribute(
-          'aria-disabled',
-          'true',
-          { timeout: 30_000 },
-        )
-      expect(journey.simulatorObservation()).toMatchObject({ failure: false })
     })
   })
 
@@ -829,6 +834,7 @@ if (journeyEnabled())
     /** Opens the files page with the journey printer selected. */
     async function openFiles(page: Page) {
       const journey = started()
+      correlation.attempt(0)
       correlation.mark('files-open')
       await page.goto(journey.origin + '/arquivos', {
         waitUntil: 'domcontentloaded',
@@ -858,6 +864,7 @@ if (journeyEnabled())
       )
       const status = page.getByRole('status').last()
       for (let attempt = 1; ; attempt++) {
+        correlation.attempt(attempt)
         await controlInbox()
         await expect(page.locator('#files-upload')).toBeEnabled({
           timeout: 45_000,
@@ -894,6 +901,7 @@ if (journeyEnabled())
       const journey = started()
       const page = journey.ownerPage
       try {
+        correlation.begin('upload')
         correlation.mark('upload-start')
         await journey.expectLiveTelemetry()
         correlation.mark('upload-telemetry')
@@ -913,6 +921,7 @@ if (journeyEnabled())
           mimeType: 'text/plain',
           buffer: UPLOAD_BYTES,
         })
+        correlation.attempt(1)
         await controlInbox()
         await expect(page.locator('#files-upload')).toBeEnabled({
           timeout: 45_000,

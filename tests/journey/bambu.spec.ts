@@ -312,6 +312,7 @@ if (journeyEnabled())
       )
       const alerts = page.getByRole('status', { name: 'Alertas Bambu Lab' })
       await expect(alerts).toBeAttached({ timeout: 60_000 })
+      simulator().control.setAlarmReport({ print_error: 0, hms: [] })
       await expect(
         page.getByRole('heading', { name: 'Alertas da impressora' }),
       ).toBeVisible()

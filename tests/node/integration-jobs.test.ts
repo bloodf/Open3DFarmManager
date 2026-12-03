@@ -25,6 +25,7 @@ import {
   IntegrationJobsService,
   type CreateJobOutcome,
   type IntegrationJobsStore,
+  type IntegrationJobsOptions,
   type JobRecord,
   type JobStatus,
   type JobTarget,
@@ -78,6 +79,12 @@ class MemoryJobs implements IntegrationJobsStore {
   ])
   async target(id: string) {
     return this.targets.get(id) ?? null
+  }
+  async existing(appId: string, key: string) {
+    const record = this.jobs.find(
+      (job) => job.appId === appId && job.idempotencyKey === key,
+    )
+    return record ? this.get(record.id, appId) : null
   }
   async get(id: string, appId: string) {
     const record = this.jobs.find((job) => job.id === id && job.appId === appId)
@@ -180,7 +187,8 @@ class MemoryEnvelopes implements IntegrationDeliveryStore {
 }
 
 async function fixture(
-  options: { signer?: boolean; maxFileBytes?: number } = {},
+  options: { signer?: boolean; maxFileBytes?: number } &
+    Pick<IntegrationJobsOptions, 'library' | 'fleetMode'> = {},
 ) {
   const jobs = new MemoryJobs()
   const envelopes = new MemoryEnvelopes()
@@ -213,6 +221,8 @@ async function fixture(
   })
   const service = new IntegrationJobsService({
     store: jobs,
+    library: options.library,
+    fleetMode: options.fleetMode,
     ...(options.signer === false
       ? {}
       : {
@@ -383,7 +393,7 @@ test('a retry after the first call stored the job but never issued its envelope 
     now: () => NOW,
   })
   const held = await withoutEnvelopes.submit(
-    principalOf([grant({ requiresApproval: true })]),
+    principalOf([{ ...principal.grants[0]!, requiresApproval: true }]),
     printer,
     'crash-1',
     goodBody,
@@ -810,4 +820,177 @@ test('the OpenAPI contract describes what the endpoint answers', () => {
     spec.components.schemas.Job!.properties.status!.enum,
     statuses,
   )
+})
+
+test('stored jobs replay through maintenance without issuing or delivering again', async () => {
+  let maintenance = false
+  const f = await fixture({
+    fleetMode: async () => (maintenance ? 'maintenance' : 'in-service'),
+  })
+  const principal = principalOf([grant()])
+  const first = await f.service.submit(
+    principal,
+    printer,
+    'maintenance-retry',
+    goodBody,
+  )
+  assert.ok(first.ok)
+  maintenance = true
+  const replay = await f.service.submit(
+    principal,
+    printer,
+    'maintenance-retry',
+    goodBody,
+  )
+  assert.ok(replay.ok)
+  assert.equal(replay.created, false)
+  assert.deepEqual(replay.job, first.job)
+  assert.equal(f.jobs.audit.length, 1)
+  assert.equal(f.envelopes.rows.size, 1)
+  assert.equal(f.sent.length, 1)
+  assert.deepEqual(
+    await f.service.submit(principalOf([]), printer, 'maintenance-retry', goodBody),
+    { ok: false, problem: 'not-found' },
+  )
+  assert.deepEqual(
+    await f.service.submit(principal, printer, 'maintenance-retry', {
+      ...goodBody,
+      sha256: 'cd'.repeat(32),
+    }),
+    { ok: false, problem: 'idempotency-key-reused' },
+  )
+})
+
+test('library retries use immutable identity after version deletion and placement loss', async () => {
+  const versionId = randomUUID()
+  let unavailable = false
+  let resolutions = 0
+  let placements = 0
+  let replays = 0
+  const f = await fixture({
+    library: {
+      async version() {
+        resolutions++
+        return unavailable
+          ? null
+          : {
+              id: versionId,
+              farmId: farm,
+              sha256: sha,
+              sizeBytes: 123,
+              displayName: 'original.gcode',
+              storageMode: 'connector',
+              plateCount: 2,
+            }
+      },
+      async placeOn() {
+        placements++
+        if (unavailable) throw new Error('placement unavailable')
+        return 'ready'
+      },
+      async recordReplay() {
+        replays++
+      },
+    },
+  })
+  const principal = principalOf(
+    [grant({ scopes: ['jobs:start', 'jobs:write'] })],
+    ['jobs:start', 'jobs:write'],
+  )
+  const body = { libraryVersionId: versionId, plate: 2 }
+  const first = await f.service.submit(principal, printer, 'library-retry', body)
+  assert.ok(first.ok)
+  unavailable = true
+  const replay = await f.service.submit(principal, printer, 'library-retry', body)
+  assert.ok(replay.ok)
+  assert.deepEqual(replay.job, first.job)
+  assert.equal(replay.created, false)
+  assert.equal(resolutions, 1)
+  assert.equal(placements, 1)
+  assert.equal(replays, 1)
+  assert.equal(f.jobs.audit.length, 1)
+  assert.equal(f.envelopes.rows.size, 1)
+  assert.equal(f.sent.length, 1)
+  for (const changed of [
+    { ...body, plate: 1 },
+    { ...body, libraryVersionId: randomUUID() },
+  ]) {
+    assert.deepEqual(
+      await f.service.submit(principal, printer, 'library-retry', changed),
+      { ok: false, problem: 'idempotency-key-reused' },
+    )
+  }
+  assert.deepEqual(
+    await f.service.submit(
+      principalOf([], ['jobs:start', 'jobs:write']),
+      printer,
+      'library-retry',
+      body,
+    ),
+    { ok: false, problem: 'not-found' },
+  )
+  const [row] = [...f.envelopes.rows.values()]
+  f.envelopes.rows.set(row!.cmdId, { ...row!, status: 'outcome-unknown' })
+  const uncertain = await f.service.submit(principal, printer, 'library-retry', body)
+  assert.ok(uncertain.ok)
+  assert.equal(uncertain.job.status, 'outcome-unknown')
+  assert.equal(f.sent.length, 1)
+  assert.equal(replays, 1)
+})
+
+test('unfinished originals still require readiness and original issuance authority', async () => {
+  let maintenance = false
+  const f = await fixture({
+    fleetMode: async () => (maintenance ? 'maintenance' : 'in-service'),
+  })
+  const originalGrant = grant({ requiresApproval: true })
+  const principal = principalOf([originalGrant])
+  const first = await f.service.submit(principal, printer, 'unfinished', goodBody)
+  assert.ok(first.ok)
+  f.jobs.jobs[0] = { ...f.jobs.jobs[0]!, status: 'submitted' }
+  maintenance = true
+  const unavailable = await f.service.submit(
+    principal,
+    printer,
+    'unfinished',
+    goodBody,
+  )
+  assert.ok(!unavailable.ok && unavailable.problem === 'validation-failed')
+  maintenance = false
+  const replacement = await f.service.submit(
+    principalOf([grant()]),
+    printer,
+    'unfinished',
+    goodBody,
+  )
+  assert.deepEqual(replacement, { ok: false, problem: 'insufficient-scope' })
+  assert.equal(f.envelopes.rows.size, 0)
+  assert.equal(f.sent.length, 0)
+  assert.equal(f.jobs.audit.length, 1)
+})
+
+test('held and terminal stored decisions need no current readiness or signer', async () => {
+  const f = await fixture({ signer: false })
+  const principal = principalOf([grant({ requiresApproval: true })])
+  const first = await f.service.submit(principal, printer, 'decision', goodBody)
+  assert.ok(first.ok)
+  const service = new IntegrationJobsService({
+    store: f.jobs,
+    fleetMode: async () => {
+      throw new Error('readiness must not run')
+    },
+    now: () => NOW,
+  })
+  for (const status of ['held', 'rejected', 'expired'] as const) {
+    f.jobs.jobs[0] = { ...f.jobs.jobs[0]!, status }
+    const replay = await service.submit(principal, printer, 'decision', goodBody)
+    assert.ok(replay.ok)
+    assert.equal(replay.job.status, status)
+    assert.equal(replay.created, false)
+    assert.equal(replay.job.id, first.job.id)
+  }
+  assert.equal(f.jobs.audit.length, 1)
+  assert.equal(f.sent.length, 0)
+  const otherApp = { ...principal, appId: randomUUID() }
+  assert.equal(await f.jobs.existing(otherApp.appId, 'decision'), null)
 })

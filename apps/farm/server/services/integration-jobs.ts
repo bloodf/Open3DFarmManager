@@ -89,6 +89,11 @@ export type CreateJobOutcome =
   /** The grant, scope, assignment or sandbox rule no longer allows the job. */
   | { kind: 'refused' }
 export interface IntegrationJobsStore {
+  /** Optional for read-only/legacy adapters; production stores support early replay. */
+  existing?(
+    appId: string,
+    key: string,
+  ): Promise<{ record: JobRecord; envelope: EnvelopeRecord | null } | null>
   /** The active printer's farm and Connector agent. */
   target(printerAssignmentId: string): Promise<JobTarget | null>
   /**
@@ -413,6 +418,43 @@ export class IntegrationJobsService {
     if (libraryRequest && !principal.scopes.includes('jobs:write'))
       return { ok: false, problem: 'insufficient-scope' }
 
+    const prior = await this.o.store.existing?.(principal.appId, idempotencyKey)
+    if (prior) {
+      const original = prior.record
+      // Authorize against the stored target before exposing a key conflict.
+      const authorized = principal.grants.some(
+        (candidate) =>
+          candidate.scopes.includes('jobs:start') &&
+          (!original.libraryVersionId ||
+            candidate.scopes.includes('jobs:write')) &&
+          candidate.farmId === original.farmId &&
+          (candidate.printerAssignmentId === null ||
+            candidate.printerAssignmentId === original.printerAssignmentId),
+      )
+      if (!authorized) return { ok: false, problem: 'not-found' }
+      const requested = libraryRequest
+        ? original.libraryVersionId === libraryRequest.libraryVersionId
+          ? {
+              ...original,
+              plate:
+                libraryRequest.plate ??
+                (original.resinProfile !== undefined ? 1 : undefined),
+            }
+          : null
+        : parsed
+      if (
+        !requested ||
+        original.requestHash !== jobRequestHash(printer, requested)
+      )
+        return { ok: false, problem: 'idempotency-key-reused' }
+      if (original.status !== 'submitted' || prior.envelope)
+        return {
+          ok: true,
+          created: false,
+          job: jobView(original, prior.envelope, this.now()),
+        }
+    }
+
     const target = await this.o.store.target(printer)
     const grant = target
       ? libraryRequest
@@ -436,7 +478,8 @@ export class IntegrationJobsService {
           ))
         : integrationGrantFor(principal, 'jobs:start', target.farmId, printer)
       : undefined
-    if (!target) return { ok: false, problem: 'not-found' }
+    if (!target || (prior && target.farmId !== prior.record.farmId))
+      return { ok: false, problem: 'not-found' }
     if (!grant)
       return {
         ok: false,
@@ -548,7 +591,7 @@ export class IntegrationJobsService {
     const record = outcome.record
     if (!created && record.requestHash !== jobRequestHash(printer, file))
       return { ok: false, problem: 'idempotency-key-reused' }
-    if (libraryRequest)
+    if (created && libraryRequest)
       await this.o.library?.recordReplay({
         farmId: record.farmId,
         appId: record.appId,
@@ -571,6 +614,20 @@ export class IntegrationJobsService {
     if (!created && outcome.cmdId) {
       envelope = await envelopes.get(outcome.cmdId)
     } else {
+      // An unfinished original must retain its original command authority.
+      if (
+        !principal.grants.some(
+          (candidate) =>
+            candidate.id === record.grantId &&
+            !candidate.requiresApproval &&
+            candidate.farmId === record.farmId &&
+            candidate.scopes.includes('jobs:start') &&
+            (!record.libraryVersionId || candidate.scopes.includes('jobs:write')) &&
+            (candidate.printerAssignmentId === null ||
+              candidate.printerAssignmentId === record.printerAssignmentId),
+        )
+      )
+        return { ok: false, problem: 'insufficient-scope' }
       // New job, or a retry of a job whose envelope was never issued.
       const issued = await envelopes.issue({
         appId: record.appId,

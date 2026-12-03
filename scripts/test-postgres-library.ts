@@ -775,8 +775,9 @@ try {
     0,
     'A refused upload leaves no item behind',
   )
-  const deleteAudits = async () =>
-    admin`SELECT farm_id, version_id, item_id, actor_account_id, deleted_at::float8 AS deleted_at FROM farm.library_version_delete_audit WHERE farm_id=${farm}::uuid ORDER BY id`
+  const deleteAudits = async () => [
+    ...(await admin`SELECT farm_id, version_id, item_id, actor_account_id, deleted_at::float8 AS deleted_at FROM farm.library_version_delete_audit WHERE farm_id=${farm}::uuid ORDER BY id`),
+  ]
   const beforeDeleteAudits = await deleteAudits()
   assert.deepEqual(
     await library.softDeleteVersion({

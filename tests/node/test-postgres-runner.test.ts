@@ -7,11 +7,21 @@ import {
   MIGRATION_ROUND_TRIP,
   MIGRATION_PREFIX_ROUND_TRIP,
   PG_SUITE_CONTRACTS,
+  PG_NODE_TEST_FILES,
   discoverPostgresSuites,
   formatSummary,
   planJobs,
   runSuites,
 } from '../../scripts/test-postgres.ts'
+
+test('DB acceptance does not automatically execute ordinary unit wrappers', () => {
+  assert.deepEqual(PG_NODE_TEST_FILES, [])
+  assert.ok(
+    !planJobs(Object.keys(PG_SUITE_CONTRACTS)).includes(
+      'tests/unit/api-v1-contract.test.ts',
+    ),
+  )
+})
 
 test('discovers test-postgres-*.ts suites sorted and ignores the runner itself', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'pg-runner-discovery-'))

@@ -2,6 +2,7 @@
 // simulator. The shipped write qualification list is empty: the first journey
 // runs the shipped build; the others edit it for this run only.
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { recordJourneyDiagnostics } from './journey-diagnostics.ts'
 import { commandDialog, inspectPrinter } from './creality-inspector.ts'
 import { expectCameraFrames } from './discovery-page.ts'
 import type { startFlashforgeControlFixture } from './flashforge-control-fixture.ts'
@@ -31,9 +32,16 @@ const REPUBLISH_AFTER_MS = 45_000
  * credential with the status and control inboxes and displaces them, so the
  * path stays closed while the page holds a live or control session.
  */
-async function publishTelemetry(journey: JourneyHarness, advertises?: string) {
+type Trace = (stage: string) => void
+
+async function publishTelemetry(
+  journey: JourneyHarness,
+  advertises?: string,
+  trace?: Trace,
+) {
   const delivered = journey.simulatorObservation().telemetryDelivered
   journey.setTelemetryUpload(true)
+  trace?.('telemetry.open')
   try {
     await expect
       .poll(() => journey.simulatorObservation().telemetryDelivered, {
@@ -46,6 +54,7 @@ async function publishTelemetry(journey: JourneyHarness, advertises?: string) {
         .toContain(advertises)
   } finally {
     journey.setTelemetryUpload(false)
+    trace?.('telemetry.close')
   }
 }
 
@@ -56,7 +65,7 @@ const liveArticle = (journey: JourneyHarness) =>
     .and(journey.ownerPage.locator('article:not(.last-known-state)'))
 
 /** One signed command per Connector control session, as the operator does. */
-function operator(journey: JourneyHarness) {
+function operator(journey: JourneyHarness, trace?: Trace) {
   const page: Page = journey.ownerPage
   let inboxesUsed = 0
   let publishedAt = -Infinity
@@ -64,7 +73,9 @@ function operator(journey: JourneyHarness) {
     open: () => Promise<void>,
     button: string,
     outcome: string | RegExp,
+    label: string,
   ) {
+    trace?.(`command.${label}.begin`)
     const dialog = commandDialog(journey, page)
     const status = dialog.getByRole('status')
     const confirmation = dialog.getByRole('button', {
@@ -74,7 +85,7 @@ function operator(journey: JourneyHarness) {
     for (let attempt = 1; ; attempt++) {
       if (Date.now() - publishedAt > REPUBLISH_AFTER_MS) {
         // Every qualified model offers pause.
-        await publishTelemetry(journey, 'pause')
+        await publishTelemetry(journey, 'pause', trace)
         publishedAt = Date.now()
       }
       await expect
@@ -87,28 +98,34 @@ function operator(journey: JourneyHarness) {
         )
         .toBe(true)
       inboxesUsed = journey.simulatorObservation().pauseInboxes
+      trace?.(`command.${label}.inbox-ready`)
       // The page ignores a click that lands as the control turns unavailable.
       // Opening sends nothing, so it is repeated until the dialog shows.
       await expect(async () => {
         if (!(await dialog.isVisible())) await open()
         await expect(dialog).toBeVisible()
       }).toPass({ timeout: 180_000 })
+      trace?.(`command.${label}.dialog-visible`)
       await expect(async () => {
         expect(
           (await confirmation.isEnabled()) ||
             NOT_SENT.test((await status.textContent()) ?? ''),
         ).toBe(true)
       }).toPass({ timeout: 45_000 })
+      trace?.(`command.${label}.confirmation-checked`)
       if (await confirmation.isEnabled()) break
       // Fail-closed before any send: nothing reached the printer.
       expect(attempt, (await status.textContent()) ?? '').toBeLessThan(4)
       await dialog.getByRole('button', { name: 'Fechar', exact: true }).click()
       await expect(dialog).toBeHidden()
     }
+    trace?.(`command.${label}.confirm`)
     await confirmation.click()
     await expect(status).toHaveText(outcome, { timeout: 45_000 })
+    trace?.(`command.${label}.outcome`)
     await dialog.getByRole('button', { name: 'Fechar', exact: true }).click()
     await expect(dialog).toBeHidden()
+    trace?.(`command.${label}.closed`)
   }
   return {
     lifecycle(row: Locator, label: string, button: string, outcome: string) {
@@ -127,6 +144,7 @@ function operator(journey: JourneyHarness) {
         },
         button,
         outcome,
+        label,
       )
     },
     /** One form of "Controles adicionais", filled and then signed. */
@@ -153,6 +171,7 @@ function operator(journey: JourneyHarness) {
         },
         'Confirmar comando',
         outcome,
+        label,
       )
     },
     /** Loads one AD5X station slot from the filament controls. */
@@ -172,6 +191,7 @@ function operator(journey: JourneyHarness) {
         },
         'Confirmar comando',
         CONFIRMED,
+        'Carregar filamento',
       )
     },
   }
@@ -200,7 +220,12 @@ const job = (action: string) => control('jobCtl_cmd', { jobID: '', action })
 
 async function withJourney(
   options: Omit<Parameters<typeof startJourneyHarness>[0], 'simulator'>,
-  run: (journey: JourneyHarness, fixture: Fixture) => Promise<void>,
+  run: (
+    journey: JourneyHarness,
+    fixture: Fixture,
+    trace?: Trace,
+  ) => Promise<void>,
+  diagnose = false,
 ) {
   const journey = await startJourneyHarness({
     ...options,
@@ -209,9 +234,78 @@ async function withJourney(
     signedControl: true,
   })
   const fixture = journey.vendor?.raw as Fixture
+  const diagnostics = diagnose ? recordJourneyDiagnostics() : undefined
+  const started = performance.now()
+  const events: object[] = []
+  let capped = false
+  let observationFailed = false
+  let journeyFailed = false
+  const trace: Trace = (stage) => {
+    if (events.length >= 128) {
+      capped = true
+      return
+    }
+    try {
+      const seen = journey.simulatorObservation()
+      events.push({
+        ms: Math.round(performance.now() - started),
+        stage,
+        admitted: seen.admitted,
+        listening: seen.listening,
+        pauseInboxes: seen.pauseInboxes,
+        pauseInboxReady: seen.pauseInboxReady,
+        telemetryDelivered: seen.telemetryDelivered,
+        terminalReason:
+          seen.terminalReason === null ||
+          [
+            'deadline',
+            'auth-deadline',
+            'context-expired',
+            'lease-expired',
+          ].includes(seen.terminalReason)
+            ? seen.terminalReason
+            : 'other',
+        settled: seen.settled,
+      })
+    } catch {
+      observationFailed = true
+    }
+  }
+  if (diagnostics) {
+    diagnostics.watch('owner', journey.ownerPage)
+    journey.ownerPage.on('framenavigated', (frame) => {
+      if (frame === journey.ownerPage.mainFrame()) {
+        try {
+          const pathname = new URL(frame.url()).pathname
+          trace(`navigation.${pathname}`)
+        } catch {
+          trace('navigation.invalid')
+        }
+      }
+    })
+    trace('journey.begin')
+  }
   try {
-    await run(journey, fixture)
+    await run(journey, fixture, diagnostics ? trace : undefined)
   } catch (error) {
+    if (diagnostics) {
+      journeyFailed = true
+      try {
+        trace('journey.failure')
+        await test.info().attach('flashforge-freshness.json', {
+          body: JSON.stringify({ events, capped, observationFailed }, null, 2),
+          contentType: 'application/json',
+        })
+      } catch {
+        // Preserve the journey failure if diagnostics cannot be attached.
+      }
+      try {
+        await diagnostics.attach(test.info())
+      } catch {
+        // Preserve the journey failure if diagnostics cannot be attached.
+      }
+      throw error
+    }
     console.error(
       JSON.stringify(journey.simulatorObservation()),
       JSON.stringify(fixture.sim.writes),
@@ -219,7 +313,15 @@ async function withJourney(
     )
     throw error
   } finally {
-    await journey.close()
+    if (journeyFailed) {
+      try {
+        await journey.close()
+      } catch {
+        // Preserve the original journey failure.
+      }
+    } else {
+      await journey.close()
+    }
   }
 }
 
@@ -261,10 +363,12 @@ export function flashforgeControlJourneys() {
     test.setTimeout(budget)
     await withJourney(
       { browser, flashforgeQualified: true },
-      async (journey, fixture) => {
+      async (journey, fixture, trace) => {
+        trace?.('open.begin')
         const row = await open(journey)
+        trace?.('open.live-printing')
         const { sim } = fixture
-        const send = operator(journey)
+        const send = operator(journey, trace)
         await send.lifecycle(
           row,
           'Pausar',
@@ -272,6 +376,7 @@ export function flashforgeControlJourneys() {
           'Impressão pausada. O Connector confirmou a pausa.',
         )
         await reported(row, 'Pausada')
+        trace?.('ui.paused')
         await send.lifecycle(
           row,
           'Retomar',
@@ -279,6 +384,7 @@ export function flashforgeControlJourneys() {
           'Impressão retomada. O Connector confirmou a retomada.',
         )
         await reported(row, 'Imprimindo')
+        trace?.('ui.printing')
         const set = (label: string, choice: string, value: string) =>
           send.extended(row, label, async (block) => {
             await block.locator('select').selectOption(choice)
@@ -310,6 +416,7 @@ export function flashforgeControlJourneys() {
           'Impressão cancelada. O Connector confirmou o cancelamento.',
         )
         await reported(row, 'Ociosa')
+        trace?.('ui.idle')
         await camera('off')
         expect(sim.detail.cameraStreamUrl).toBe('')
         await camera('on')
@@ -325,6 +432,7 @@ export function flashforgeControlJourneys() {
           control('streamCtrl_cmd', { action: 'open' }),
         ])
       },
+      true,
     )
   })
 

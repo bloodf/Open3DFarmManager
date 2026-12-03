@@ -268,7 +268,6 @@ const withoutScratchAndOwnedPaths = (lines) => {
   }
 }
 
-
 test('legacy manager files and pin are gone; package-lock.json is committed', () => {
   assert.equal(existsSync(join(root, `${legacy}-lock.yaml`)), false)
   assert.equal(existsSync(join(root, `${legacy}-workspace.yaml`)), false)

@@ -693,8 +693,8 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
       const row = printerRow(page)
       try {
         correlation.mark('printing-start')
-        await journey.expectLiveTelemetry()
         journey.printer.update({ state: 'printing', progress: 0.25 })
+        await journey.expectLiveTelemetry()
         await reportedState(row, 'Imprimindo')
         correlation.mark('printing-reported')
         await expect(button(page, 'Pausar')).toHaveAttribute(

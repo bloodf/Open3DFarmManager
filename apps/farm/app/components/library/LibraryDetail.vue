@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ReplaySend } from '../../utils/replay-live.ts'
 import { formatDateTime } from '../../utils/ui-format.ts'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import Dialog from '../ui/Dialog.vue'
 import Button from '../ui/Button.vue'
 import DataTable from '../ui/DataTable.vue'
@@ -63,6 +63,11 @@ const status = ref('')
 const selectedVersion = ref('')
 const plate = ref('1')
 const pendingDelete = ref('')
+const deleting = ref(false)
+const deleteOutcomeUnknown = ref(false)
+const deleteStatus = ref<HTMLElement | null>(null)
+const activeDeletes = new Set<string>()
+let detailContext = 0
 const replaying = ref(false)
 type ReplayableVersion = LibraryVersion & { kind: 'gcode' | '3mf' }
 const replayVersion = ref<ReplayableVersion>()
@@ -162,6 +167,7 @@ async function load() {
       props.farmId !== farmId
     )
       return
+    deleteOutcomeUnknown.value = false
     versions.value = body.versions
     selectedVersion.value = body.versions[0]?.id ?? ''
     plate.value = '1'
@@ -180,7 +186,11 @@ async function load() {
 watch(
   () => [open.value, props.item?.id, props.farmId] as const,
   ([isOpen]) => {
+    detailContext += 1
     status.value = ''
+    error.value = ''
+    deleting.value = false
+    deleteOutcomeUnknown.value = false
     pendingDelete.value = ''
     if (isOpen) void load()
     else {
@@ -188,23 +198,46 @@ watch(
       loading.value = false
     }
   },
+  { flush: 'sync' },
 )
 
 async function remove(id: string) {
+  const itemId = props.item?.id
+  const farmId = props.farmId
+  const context = detailContext
+  const key = JSON.stringify([farmId, itemId, id])
+  if (!open.value || !itemId || !props.canManage || deleteOutcomeUnknown.value || pendingDelete.value !== id || activeDeletes.has(key)) return
+  activeDeletes.add(key)
+  deleting.value = true
   error.value = ''
+  status.value = 'Excluindo versão…'
+  const isCurrent = () =>
+    open.value && detailContext === context && props.farmId === farmId && props.item?.id === itemId
   try {
-    await $fetch(`/api/farms/${props.farmId}/library/versions/${id}`, {
+    await $fetch(`/api/farms/${farmId}/library/versions/${id}`, {
       method: 'DELETE',
       retry: 0,
       timeout: 15_000,
     })
+    if (!isCurrent()) return
     status.value =
       'Versão excluída. O arquivo é removido após o período de retenção.'
     pendingDelete.value = ''
     emit('changed')
     await load()
+    if (isCurrent()) {
+      await nextTick()
+      if (isCurrent()) deleteStatus.value?.focus()
+    }
   } catch {
-    error.value = 'Não foi possível excluir a versão. Tente novamente.'
+    if (!isCurrent()) return
+    status.value = ''
+    deleteOutcomeUnknown.value = true
+    error.value = 'Não foi possível confirmar a exclusão. Atualize o histórico para verificar a situação da versão.'
+    pendingDelete.value = ''
+  } finally {
+    activeDeletes.delete(key)
+    if (isCurrent()) deleting.value = false
   }
 }
 async function uploaded() {
@@ -224,10 +257,11 @@ async function uploaded() {
       :can-manage="canManage"
       @changed="metadataSaved"
     />
-    <p v-if="status" role="status">{{ status }}</p>
+    <p v-if="status" ref="deleteStatus" role="status" tabindex="-1">{{ status }}</p>
     <p v-if="error && !loading && versions.length" role="alert" class="error">
       {{ error }}
     </p>
+    <Button v-if="deleteOutcomeUnknown && !loading" @click="load">Atualizar histórico</Button>
     <div v-if="loading" aria-busy="true"><Skeleton /><Skeleton /></div>
     <ErrorState
       v-else-if="error && !versions.length"
@@ -292,14 +326,15 @@ async function uploaded() {
             "
           >
             <template v-if="pendingDelete === row.id">
-              <Button class="ops-danger" @click="remove(row.id)"
+              <Button class="ops-danger" :disabled="deleting" @click="remove(row.id)"
                 >Confirmar exclusão</Button
               >
-              <Button @click="pendingDelete = ''">Cancelar</Button>
+              <Button :disabled="deleting" @click="pendingDelete = ''">Cancelar</Button>
             </template>
             <Button
               v-else
               class="ops-danger"
+              :disabled="deleting || deleteOutcomeUnknown"
               :aria-label="`Excluir versão ${row.cells.number}`"
               @click="pendingDelete = row.id"
               >Excluir</Button

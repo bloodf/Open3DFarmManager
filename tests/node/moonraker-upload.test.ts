@@ -9,6 +9,7 @@ import {
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Readable } from 'node:stream'
 import {
   uploadMoonrakerFile,
   MoonrakerUploadError,
@@ -428,6 +429,20 @@ test('mismatched or malformed receipts reject once without retry', async (t) => 
   )
 })
 
+for (const flags of [{ print_started: 'true' }, { print_queued: 1 }])
+  test(`malformed print flag ${JSON.stringify(flags)} rejects once`, async (t) => {
+    const f = await fixture(t)
+    f.state.handler = (_req, res) =>
+      res
+        .writeHead(201, { location: location(f.origin, 'x.gcode') })
+        .end(receipt('x.gcode', f.content.byteLength, flags))
+    await assert.rejects(
+      uploadMoonrakerFile(f.input('x.gcode')),
+      rejectsWith('offline'),
+    )
+    assert.equal(f.state.requests, 1)
+  })
+
 test('post-body drop and truncated 201 stay unknown after the server kept bytes', async (t) => {
   const f = await fixture(t)
   f.state.handler = (req) => req.socket.destroy()
@@ -450,6 +465,46 @@ test('post-body drop and truncated 201 stay unknown after the server kept bytes'
   // The fixture already holds the complete file bytes for both attempts.
   assert.equal(f.state.requests, 2)
   for (const body of f.state.bodies) assert.ok(body.includes(f.content))
+})
+
+// Transport stub: proves helper control flow only, not network timing.
+test('timeout before any body byte is consumed (stubbed transport)', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'moon-upload-stub-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const filePath = join(dir, 'file')
+  await writeFile(filePath, 'G28\n')
+  const delays: number[] = []
+  t.mock.method(AbortSignal, 'timeout', (delay: number) => {
+    delays.push(delay)
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), 20)
+    return controller.signal
+  })
+  const bodies: Readable[] = []
+  t.mock.method(
+    globalThis,
+    'fetch',
+    (_url: string, init: { body: Readable; signal: AbortSignal }) => {
+      bodies.push(init.body)
+      return new Promise<Response>((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason))
+      })
+    },
+  )
+  await assert.rejects(
+    uploadMoonrakerFile({
+      origin: 'http://stub.invalid',
+      filePath,
+      name: 'x.gcode',
+      apiKey: 'secret-key',
+      signal: new AbortController().signal,
+    }),
+    rejectsWith('timeout'),
+  )
+  assert.deepEqual(delays, [30_000])
+  assert.equal(bodies.length, 1)
+  assert.equal(bodies[0]?.readableDidRead, false)
+  assert.equal(bodies[0]?.destroyed, true)
 })
 
 test('caller abort while the receipt is pending reports aborted', async (t) => {

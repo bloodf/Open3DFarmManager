@@ -90,8 +90,8 @@ function receiptMatches(receipt: unknown, path: string, size: number): boolean {
     item.path === path &&
     item.size === size &&
     body.action === 'create_file' &&
-    body.print_started !== true &&
-    body.print_queued !== true
+    (body.print_started === undefined || body.print_started === false) &&
+    (body.print_queued === undefined || body.print_queued === false)
   )
 }
 

@@ -4,7 +4,7 @@ import {
   type ChildProcess,
   type SpawnOptions,
 } from 'node:child_process'
-import { generateKeyPairSync, randomBytes } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import {
   chmod,
@@ -27,9 +27,14 @@ export const AUDIENCE = 'open3dfarmmanager:signalling'
 export const PAUSE_KID = 'pause-fixture'
 export const PAUSE_AUDIENCE = 'open3dfarmmanager:pause'
 
+const PRINT_FILE_GCODE = 'G28\n'
+const PRINT_FILE_PATH = '/__journey/print-file.gcode'
+
 export type FarmApp = Readonly<{
   /** `https://127.0.0.1:<port>`: the TLS proxy in front of Nitro. */
   origin: string
+  printFile:
+    Readonly<{ url: string; sha256: string; sizeBytes: number }> | undefined
   /** PEM certificate the Connector must trust (NODE_EXTRA_CA_CERTS). */
   certificatePath: string
   /** Base64url SPKI of the pause (signed control) issuer the app signs with. */
@@ -109,7 +114,7 @@ async function stopChild(child: ChildProcess | undefined) {
  */
 export async function startFarmApp(
   database: JourneyDatabase,
-  options: { history?: boolean } = {},
+  options: { history?: boolean; printFile?: boolean } = {},
 ): Promise<FarmApp> {
   const directory = await mkdtemp(join(tmpdir(), 'o3dfm-journey-'))
   await chmod(directory, 0o700)
@@ -134,9 +139,17 @@ export async function startFarmApp(
     // The account plugin makes the client entry async. On loopback it can
     // run before Nuxt's inline runtime config, so keep the default deferred
     // entry in the journey build.
+    const printFileHandler = join(layer, 'print-file.ts')
+    if (options.printFile === true) {
+      await writeFile(
+        printFileHandler,
+        `import { defineEventHandler, setHeader } from 'h3'\nexport default defineEventHandler((event) => { setHeader(event, 'content-type', 'application/octet-stream'); setHeader(event, 'content-length', ${JSON.stringify(String(Buffer.byteLength(PRINT_FILE_GCODE)))}); return ${JSON.stringify(PRINT_FILE_GCODE)} })\n`,
+        { mode: 0o600, flag: 'wx' },
+      )
+    }
     await writeFile(
       join(layer, 'nuxt.config.ts'),
-      `export default defineNuxtConfig({ extends: ${JSON.stringify(farm)}, srcDir: ${JSON.stringify(join(farm, 'app'))}, runtimeConfig: { connectorSignalling: { enabled: true } }, nitro: { preset: 'node-server', ignore: ['plugins/pre-hydration.ts'], experimental: { websocket: true }, output: { dir: ${JSON.stringify(built)} } } })\n`,
+      `export default defineNuxtConfig({ extends: ${JSON.stringify(farm)}, srcDir: ${JSON.stringify(join(farm, 'app'))}, runtimeConfig: { connectorSignalling: { enabled: true } }, nitro: { ${options.printFile === true ? `handlers: [{ route: ${JSON.stringify(PRINT_FILE_PATH)}, method: 'get', handler: ${JSON.stringify(printFileHandler)} }],` : ''} preset: 'node-server', ignore: ['plugins/pre-hydration.ts'], experimental: { websocket: true }, output: { dir: ${JSON.stringify(built)} } } })\n`,
       { mode: 0o600 },
     )
     const buildEnv = {
@@ -428,6 +441,16 @@ export async function startFarmApp(
     const ownedProxy = proxy
     return Object.freeze({
       origin,
+      printFile:
+        options.printFile === true
+          ? Object.freeze({
+              url: `${origin}${PRINT_FILE_PATH}`,
+              sha256: createHash('sha256')
+                .update(PRINT_FILE_GCODE)
+                .digest('hex'),
+              sizeBytes: Buffer.byteLength(PRINT_FILE_GCODE),
+            })
+          : undefined,
       certificatePath: cert,
       pauseIssuerPublicKeySpki,
       directory,

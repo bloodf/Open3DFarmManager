@@ -59,7 +59,9 @@ if (journeyEnabled())
     async function confirm(trigger: Locator, title: string) {
       const page = journey().ownerPage
       const sent = bridge().commands.length
-      const dialog = page.getByRole('dialog')
+      const dialog = page.getByRole('dialog').filter({
+        has: page.getByRole('heading', { name: title, level: 2 }),
+      })
       const send = dialog
         .locator('button:enabled')
         .filter({ hasText: /^\s*Confirmar/ })

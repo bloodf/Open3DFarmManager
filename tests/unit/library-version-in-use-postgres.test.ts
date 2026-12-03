@@ -596,24 +596,31 @@ describe.skipIf(!postgresReady)(
       const store = new PostgresIntegrationLibraryDeletion(
         asRole(admin, 'farm_integration_jobs'),
       )
+      const [clock] = await admin<{ now: number }[]>`
+        SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now`
+      expect(Number.isFinite(clock!.now)).toBe(true)
       const input = {
         farmId: f.farm,
         itemId: v.item,
         versionId: v.id,
         appId: f.app,
-        now: 9,
+        now: clock!.now,
       }
       expect(await store.softDelete(input)).toBe('in-use')
       const audits = () =>
-        admin`SELECT outcome, resource_id, details FROM farm.integration_audit
+        admin`SELECT outcome, resource_id, occurred_at, details FROM farm.integration_audit
         WHERE app_id = ${f.app}::uuid AND action = 'library.changed'`
       expect(await audits()).toHaveLength(0)
       await addEnvelope(admin, f, job.id, { status: 'completed' })
       expect(await store.softDelete(input)).toBe('deleted')
+      const [deleted] = await admin<{ deleted_at: string }[]>`
+        SELECT deleted_at FROM farm.library_versions WHERE id = ${v.id}::uuid`
+      expect(Number(deleted!.deleted_at)).toBe(clock!.now)
       expect(await audits()).toEqual([
         {
           outcome: 'succeeded',
           resource_id: v.id,
+          occurred_at: String(clock!.now),
           details: {
             operation: 'version.deleted',
             versionId: v.id,

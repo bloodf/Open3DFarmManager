@@ -320,6 +320,43 @@ const PRINT_CALLS = [
   'printer.gcode.script',
 ] as const
 
+// The issuer grants only persisted advertised controls, and any action other
+// than a stop only from a recent observation. The signed journeys start with the
+// upload path open (`history`) and close it once the controls are stored,
+// because it shares one proof slot with the signalling inboxes.
+async function awaitPersistedControls(
+  journey: JourneyHarness,
+  actions: readonly string[],
+) {
+  await expect
+    .poll(() => journey.advertisedControls(), { timeout: 90_000 })
+    .toEqual(expect.arrayContaining([...actions]))
+  journey.setTelemetryUpload(false)
+}
+
+/**
+ * Stores a state change made while the upload path was closed. `queuedBefore` is
+ * the Connector's queued count from before the change. The small backlog drains
+ * in order and in one batch, so the first delivery after reopening carries it:
+ * stored controls alone could still come from the older observation.
+ */
+async function persistStateChange(
+  journey: JourneyHarness,
+  queuedBefore: number,
+  actions: readonly string[],
+) {
+  const observe = () => journey.simulatorObservation()
+  await expect
+    .poll(() => observe().queued, { timeout: 30_000 })
+    .toBeGreaterThan(queuedBefore)
+  const delivered = observe().telemetryDelivered
+  journey.setTelemetryUpload(true)
+  await expect
+    .poll(() => observe().telemetryDelivered, { timeout: 90_000 })
+    .toBeGreaterThan(delivered)
+  await awaitPersistedControls(journey, actions)
+}
+
 // Failure correlation only: it reads observations and never drives the page,
 // the fixture or the Connector. The attachment holds fixed names, booleans,
 // counts and monotonic times; unlisted values are dropped or become `other`.
@@ -646,6 +683,7 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
         simulator: 'moonraker-fixture',
         openFarmInspector: true,
         signedControl: true,
+        history: true,
         ...('moonraker' in profile ? { moonraker: profile.moonraker } : {}),
       })
       correlation.watch(harness)
@@ -693,6 +731,7 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
         correlation.begin('printing')
         correlation.mark('printing-start')
         journey.printer.update({ state: 'printing', progress: 0.25 })
+        await awaitPersistedControls(journey, ['pause', 'resume', 'cancel'])
         await journey.expectLiveTelemetry()
         await reportedState(row, 'Imprimindo')
         correlation.mark('printing-reported')
@@ -710,6 +749,7 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
           'false',
         )
 
+        const queuedBeforePause = journey.simulatorObservation().queued
         await lifecycle(page, 'pause', 'Pausar', 'Confirmar pausa')
         expect(journey.printer.model().state).toBe('paused')
         expect(written()).toMatchObject({
@@ -723,6 +763,8 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
           'true',
         )
 
+        // Resume is not a stop action: it needs the paused state stored.
+        await persistStateChange(journey, queuedBeforePause, ['resume'])
         await lifecycle(page, 'resume', 'Retomar', 'Confirmar retomada')
         expect(journey.printer.model().state).toBe('printing')
         expect(written()).toMatchObject({
@@ -886,6 +928,7 @@ if (journeyEnabled())
         simulator: 'moonraker-fixture',
         openFarmInspector: true,
         signedControl: true,
+        history: true,
       })
       correlation.watch(harness)
     })
@@ -903,10 +946,14 @@ if (journeyEnabled())
       try {
         correlation.begin('upload')
         correlation.mark('upload-start')
+        // Listing and uploading are authorized by the start-print control.
+        await awaitPersistedControls(journey, ['start_print'])
         await journey.expectLiveTelemetry()
         correlation.mark('upload-telemetry')
         // Safe idle: uploading needs no running job, and none is touched.
+        const queuedBeforeIdle = journey.simulatorObservation().queued
         journey.printer.update({ state: 'standby', progress: 0 })
+        await persistStateChange(journey, queuedBeforeIdle, ['start_print'])
         await openFiles(page)
 
         await fileOperation(
@@ -951,6 +998,12 @@ if (journeyEnabled())
         })
         expect(stored?.content.equals(UPLOAD_BYTES)).toBe(true)
         correlation.mark('upload-stored')
+
+        // An unchanged printer is not reported again. The idle fan stopping
+        // gives the second listing a recent observation.
+        const queuedBeforeListing = journey.simulatorObservation().queued
+        journey.printer.update({ fan: 0 })
+        await persistStateChange(journey, queuedBeforeListing, ['start_print'])
 
         // A fresh page forgets the local post-upload entry, so the listing
         // below can only come from the printer.

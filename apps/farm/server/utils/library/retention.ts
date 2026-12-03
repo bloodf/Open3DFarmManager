@@ -238,7 +238,9 @@ async function sweepServer(
         LIMIT 1`
       if (referenced.length) return
       // An upload may have replaced or removed the file while we waited.
-      const fresh = (await deps.blobs!.list()).find((file) => file.sha256 === sha256)
+      const fresh = (await deps.blobs!.list()).find(
+        (file) => file.sha256 === sha256,
+      )
       if (!fresh || now - fresh.mtimeMs < graceMs) return
       if (await deps.blobs!.remove(sha256)) removed++
     })

@@ -42,7 +42,9 @@ vi.mock('../../apps/farm/server/utils/oidc-client.ts', () => ({
 }))
 vi.mock('../../apps/farm/server/utils/oidc-google.ts', async (original) => {
   const actual =
-    await original<typeof import('../../apps/farm/server/utils/oidc-google.ts')>()
+    await original<
+      typeof import('../../apps/farm/server/utils/oidc-google.ts')
+    >()
   boundary.finish.mockImplementation(actual.finishGoogleAuthorization)
   return { ...actual, finishGoogleAuthorization: boundary.finish }
 })
@@ -251,7 +253,9 @@ test.each(['missing', 'revoked', 'different', 'current', 'already'] as const)(
       }),
     )
     const http = toWebHandler(app)
-    const prepared = await http(new Request('https://farm.example.test/prepare'))
+    const prepared = await http(
+      new Request('https://farm.example.test/prepare'),
+    )
     const cookies = prepared.headers
       .getSetCookie()
       .map((value) => value.split(';')[0])
@@ -291,10 +295,9 @@ test.each(['missing', 'revoked', 'different', 'current', 'already'] as const)(
         'google-subject',
       )
     boundary.finish.mockReset()
-    const actual =
-      await vi.importActual<typeof import('../../apps/farm/server/utils/oidc-google.ts')>(
-        '../../apps/farm/server/utils/oidc-google.ts',
-      )
+    const actual = await vi.importActual<
+      typeof import('../../apps/farm/server/utils/oidc-google.ts')
+    >('../../apps/farm/server/utils/oidc-google.ts')
     boundary.finish.mockImplementation(actual.finishGoogleAuthorization)
   },
 )

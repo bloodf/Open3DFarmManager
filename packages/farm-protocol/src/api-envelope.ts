@@ -230,7 +230,9 @@ export const ApiReplayGrantConfirmation = ApiReplayGrantProof.extend({
   nonce,
   grant_epoch: time,
 })
-export type ApiReplayGrantConfirmation = z.infer<typeof ApiReplayGrantConfirmation>
+export type ApiReplayGrantConfirmation = z.infer<
+  typeof ApiReplayGrantConfirmation
+>
 
 const common = {
   v: z.literal(1),

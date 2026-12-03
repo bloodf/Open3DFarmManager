@@ -61,9 +61,11 @@ test('production and sandbox targets refuse nonpublic literals and mixed DNS ans
   assert.equal(await resolveWebhookTarget(url, true, resolve), null)
   for (const sandbox of [false, true]) {
     assert.equal(
-      (await resolveWebhookTarget(url, sandbox, async () => [
-        { address: '8.8.8.8', family: 4 },
-      ]))?.address,
+      (
+        await resolveWebhookTarget(url, sandbox, async () => [
+          { address: '8.8.8.8', family: 4 },
+        ])
+      )?.address,
       '8.8.8.8',
     )
   }

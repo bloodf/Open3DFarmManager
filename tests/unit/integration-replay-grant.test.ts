@@ -211,11 +211,17 @@ it.each(['sent', 'revoked'] as const)(
       scopes: ['jobs:write', 'jobs:start'],
     })
     expect(
-      (await verifyApiEnvelope(envelope, keys.publicKey, { farmId, agentId, now }))
-        .ok,
+      (
+        await verifyApiEnvelope(envelope, keys.publicKey, {
+          farmId,
+          agentId,
+          now,
+        })
+      ).ok,
     ).toBe(true)
     expect(await service.deliver(issued.record.cmdId)).toBe('no-inbox')
-    if (outcome === 'revoked') vi.mocked(store.claim).mockResolvedValueOnce(null)
+    if (outcome === 'revoked')
+      vi.mocked(store.claim).mockResolvedValueOnce(null)
     expect(await service.deliver(issued.record.cmdId)).toBe(
       outcome === 'revoked' ? 'rejected' : 'sent',
     )
@@ -244,6 +250,8 @@ it.each(['sent', 'revoked'] as const)(
       ])
     }
     // A refused fresh claim cannot produce a second authority confirmation.
-    expect(sendToAgentInbox).toHaveBeenCalledTimes(outcome === 'revoked' ? 1 : 2)
+    expect(sendToAgentInbox).toHaveBeenCalledTimes(
+      outcome === 'revoked' ? 1 : 2,
+    )
   },
 )

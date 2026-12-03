@@ -137,7 +137,11 @@ test('replay proof is strict, versioned and covered by the command signature', a
   assert.equal((await verifyApiEnvelope(signed, key.publicKey, pin)).ok, true)
   // Adding permission to an old signed command cannot preserve its signature.
   assert.deepEqual(
-    await verifyApiEnvelope({ ...legacy, grant_proof: proof }, key.publicKey, pin),
+    await verifyApiEnvelope(
+      { ...legacy, grant_proof: proof },
+      key.publicKey,
+      pin,
+    ),
     { ok: false, reason: 'invalid' },
   )
   const { grant_proof: _proof, ...stripped } = signed
@@ -179,5 +183,8 @@ test('replay proof is strict, versioned and covered by the command signature', a
     false,
   )
   const { grant_epoch: _epoch, ...withoutEpoch } = confirmation
-  assert.equal(ApiReplayGrantConfirmation.safeParse(withoutEpoch).success, false)
+  assert.equal(
+    ApiReplayGrantConfirmation.safeParse(withoutEpoch).success,
+    false,
+  )
 })

@@ -950,7 +950,8 @@ export function createApiCommandRunner(config: {
           directory: config.jobFiles.directory,
           ...(config.jobFiles.trustedControlPlaneOrigin
             ? {
-                trustedControlPlaneOrigin: config.jobFiles.trustedControlPlaneOrigin,
+                trustedControlPlaneOrigin:
+                  config.jobFiles.trustedControlPlaneOrigin,
               }
             : {}),
           signal,
@@ -1127,14 +1128,13 @@ export async function receiveApiCommand(
               grant_id: id,
               app_id: envelope.app_id,
               farm_id: envelope.farm_id,
-              scopes:
-                ApiResinReplay.safeParse(envelope.action).success
-                  ? replayConfirmed && confirmation.success
-                    ? confirmation.data.scopes
-                    : []
-                  : !hasSignedGrant || envelope.scope === frame.scope
-                    ? [frame.scope]
-                    : [],
+              scopes: ApiResinReplay.safeParse(envelope.action).success
+                ? replayConfirmed && confirmation.success
+                  ? confirmation.data.scopes
+                  : []
+                : !hasSignedGrant || envelope.scope === frame.scope
+                  ? [frame.scope]
+                  : [],
               revoked:
                 hasSignedGrant &&
                 (envelope.scope === undefined ||

@@ -98,16 +98,18 @@ export async function openJourney(
                 '/server/files/gcodes/' +
                 received.name.split('/').map(encodeURIComponent).join('/'),
             })
-            .end(JSON.stringify({
-              item: {
-                root: 'gcodes',
-                path: received.name,
-                size: receivedBytes.length,
-              },
-              action: 'create_file',
-              print_started: false,
-              print_queued: false,
-            }))
+            .end(
+              JSON.stringify({
+                item: {
+                  root: 'gcodes',
+                  path: received.name,
+                  size: receivedBytes.length,
+                },
+                action: 'create_file',
+                print_started: false,
+                print_queued: false,
+              }),
+            )
           return
         }
         const next = states[executed.length]

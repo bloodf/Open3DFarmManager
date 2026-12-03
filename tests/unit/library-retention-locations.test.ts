@@ -162,8 +162,15 @@ describe('server orphan decisions under the blob lock', () => {
       let live = false
       let removed = false
       try {
-        await disk.put((async function* () { yield bytes })())
-        const query = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        await disk.put(
+          (async function* () {
+            yield bytes
+          })(),
+        )
+        const query = async (
+          strings: TemplateStringsArray,
+          ...values: unknown[]
+        ) => {
           const text = strings.join('?').replace(/\s+/g, ' ').trim()
           if (text.includes('pg_advisory_xact_lock')) {
             expect(values[0]).toBe('library-blob:' + sha256)
@@ -181,25 +188,35 @@ describe('server orphan decisions under the blob lock', () => {
         }
         const sql = Object.assign(query, {
           begin: async (work: (tx: typeof query) => Promise<unknown>) => {
-            try { return await work(query) } finally { locked = false }
+            try {
+              return await work(query)
+            } finally {
+              locked = false
+            }
           },
         }) as unknown as Sql
-        const result = await runLibraryRetention({
-          sql,
-          clock: () => now,
-          blobs: {
-            ...disk,
-            list: async () => [{
-              sha256, size: bytes.length,
-              mtimeMs: locked && scenario === 'fresh-file' ? now : 0,
-            }],
-            remove: async (hash) => {
-              expect(locked).toBe(true)
-              removed = true
-              return disk.remove(hash)
+        const result = await runLibraryRetention(
+          {
+            sql,
+            clock: () => now,
+            blobs: {
+              ...disk,
+              list: async () => [
+                {
+                  sha256,
+                  size: bytes.length,
+                  mtimeMs: locked && scenario === 'fresh-file' ? now : 0,
+                },
+              ],
+              remove: async (hash) => {
+                expect(locked).toBe(true)
+                removed = true
+                return disk.remove(hash)
+              },
             },
           },
-        }, { batchSize: 10 })
+          { batchSize: 10 },
+        )
         expect(result.failed).toBe(0)
         expect(result.serverFilesSwept).toBe(scenario === 'orphan' ? 1 : 0)
         expect(removed).toBe(scenario === 'orphan')

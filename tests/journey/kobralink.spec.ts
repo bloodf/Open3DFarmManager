@@ -450,22 +450,30 @@ if (journeyEnabled())
       // Newest first: the print started from the files page, then the one
       // cancelled earlier. Each end is recorded once.
       await expect(rows).toHaveCount(2)
-      await expect(rows.nth(0).locator('td')).toHaveText([
-        PRINTER_KEY,
-        'Concluído',
-        UPLOAD,
-        /^\d{2}\/\d{2}\/\d{4}/,
-        '0 h 30 min',
-        'Fora da biblioteca',
-      ])
-      await expect(rows.nth(1).locator('td')).toHaveText([
-        PRINTER_KEY,
-        'Cancelado',
-        'journey.gcode',
-        /^\d{2}\/\d{2}\/\d{4}/,
-        'Não informada',
-        'Fora da biblioteca',
-      ])
+      const expectedRows = [
+        [
+          PRINTER_KEY,
+          'Concluído',
+          UPLOAD,
+          /^\d{2}\/\d{2}\/\d{4}/,
+          '0 h 30 min',
+          'Fora da biblioteca',
+        ],
+        [
+          PRINTER_KEY,
+          'Cancelado',
+          'journey.gcode',
+          /^\d{2}\/\d{2}\/\d{4}/,
+          'Não informada',
+          'Fora da biblioteca',
+        ],
+      ]
+      for (const [rowIndex, expectedCells] of expectedRows.entries()) {
+        const cells = rows.nth(rowIndex).getByRole('cell')
+        await expect(cells).toHaveCount(expectedCells.length)
+        for (const [cellIndex, expectedValue] of expectedCells.entries())
+          await expect(cells.nth(cellIndex)).toHaveAccessibleName(expectedValue)
+      }
       await page.getByLabel('Impressora (opcional)').fill('another-printer')
       await page.getByRole('button', { name: 'Atualizar histórico' }).click()
       await expect(

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { build, type Plugin } from 'esbuild'
 
 const app = resolve(import.meta.dirname, '../../apps/farm')
@@ -71,7 +71,7 @@ function cancelPause(event: Event) { event.preventDefault(); closePause() }
       builder.onLoad({ filter: /\.vue$/ }, ({ path }) => ({
         contents: compile(readFileSync(path, 'utf8'), path),
         loader: 'ts',
-        resolveDir: components,
+        resolveDir: dirname(path),
       }))
     },
   }

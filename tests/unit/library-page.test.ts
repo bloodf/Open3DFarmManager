@@ -629,8 +629,12 @@ describe('library page in a browser', { timeout: 30_000 }, () => {
     const { page, close } = await open()
     let releaseFirst!: () => void
     let releaseSecond!: () => void
-    const first = new Promise<void>((resolve) => { releaseFirst = resolve })
-    const second = new Promise<void>((resolve) => { releaseSecond = resolve })
+    const first = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const second = new Promise<void>((resolve) => {
+      releaseSecond = resolve
+    })
     let requests = 0
     try {
       await ready(page)
@@ -638,25 +642,38 @@ describe('library page in a browser', { timeout: 30_000 }, () => {
         const number = ++requests
         if (number === 1) await first
         if (number === 2) await second
-        await route.fulfill({ json: number === 1
-          ? { items: [bracket], nextCursor: 'stale' }
-          : { items: [vase], nextCursor: 'current' } }).catch(() => undefined)
+        await route
+          .fulfill({
+            json:
+              number === 1
+                ? { items: [bracket], nextCursor: 'stale' }
+                : { items: [vase], nextCursor: 'current' },
+          })
+          .catch(() => undefined)
       })
       const search = page.getByRole('button', { name: 'Buscar' })
       await page.getByRole('search').locator('input').first().fill('primeiro')
-      const firstRequest = page.waitForRequest((request) => request.url().includes('title=primeiro'))
+      const firstRequest = page.waitForRequest((request) =>
+        request.url().includes('title=primeiro'),
+      )
       await search.click()
       await firstRequest
       await page.getByRole('search').locator('input').first().fill('segundo')
-      const secondRequest = page.waitForRequest((request) => request.url().includes('title=segundo'))
+      const secondRequest = page.waitForRequest((request) =>
+        request.url().includes('title=segundo'),
+      )
       await search.click()
       await secondRequest
       releaseFirst()
       await page.getByText('Carregando a biblioteca…').waitFor()
       releaseSecond()
       await page.getByRole('button', { name: 'Carregar mais' }).waitFor()
-      expect(await page.getByRole('heading', { name: 'Suporte grande' }).count()).toBe(0)
-      const nextRequest = page.waitForRequest((request) => request.url().includes('cursor=current'))
+      expect(
+        await page.getByRole('heading', { name: 'Suporte grande' }).count(),
+      ).toBe(0)
+      const nextRequest = page.waitForRequest((request) =>
+        request.url().includes('cursor=current'),
+      )
       await page.getByRole('button', { name: 'Carregar mais' }).click()
       await nextRequest
       expect(requests).toBe(3)
@@ -671,8 +688,12 @@ describe('library page in a browser', { timeout: 30_000 }, () => {
     const { page, close } = await open()
     let releasePut!: () => void
     let releaseGet!: () => void
-    const put = new Promise<void>((resolve) => { releasePut = resolve })
-    const get = new Promise<void>((resolve) => { releaseGet = resolve })
+    const put = new Promise<void>((resolve) => {
+      releasePut = resolve
+    })
+    const get = new Promise<void>((resolve) => {
+      releaseGet = resolve
+    })
     let puts = 0
     try {
       await ready(page)
@@ -698,7 +719,10 @@ describe('library page in a browser', { timeout: 30_000 }, () => {
       await storage.locator('form').evaluate((form) => form.requestSubmit())
       expect(puts).toBe(1)
       releasePut()
-      await page.getByRole('alert').getByText('Não foi possível alterar o modo de armazenamento.').waitFor()
+      await page
+        .getByRole('alert')
+        .getByText('Não foi possível alterar o modo de armazenamento.')
+        .waitFor()
       expect(await button.isDisabled()).toBe(false)
       await button.click()
       await storage.getByRole('status').waitFor()

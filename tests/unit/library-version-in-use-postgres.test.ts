@@ -720,7 +720,10 @@ describe.skipIf(!postgresReady)(
         '0136_library_replay_envelope_kind',
         '0135_library_version_client_references',
       ]) {
-        await runMigrations(admin, catalog, { kind: 'down', expectedLastId: id })
+        await runMigrations(admin, catalog, {
+          kind: 'down',
+          expectedLastId: id,
+        })
       }
       await runMigrations(admin, catalog, {
         kind: 'down',

@@ -284,7 +284,9 @@ describe('moonraker mock full control', () => {
         print_queued: false,
       })
       const location = response.headers.get('location')
-      expect(location).toBe(`/server/files/${root}/jobs/pe%C3%A7a%20%231%3F.gcode`)
+      expect(location).toBe(
+        `/server/files/${root}/jobs/pe%C3%A7a%20%231%3F.gcode`,
+      )
       const url = new URL(location ?? '', mock.origin)
       expect(url.origin).toBe(mock.origin)
       expect(url.search).toBe('')

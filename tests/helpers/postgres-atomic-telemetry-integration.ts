@@ -1349,8 +1349,7 @@ export async function testPostgresAtomicTelemetry(
     const lateSuccessor = new PostgresConnectorCredentialAcceptance(
       lateSql,
       acceptanceConfig,
-      () =>
-        transactionCommitted ? lateChallenge.expires_at : successorNormal,
+      () => (transactionCommitted ? lateChallenge.expires_at : successorNormal),
     )
     assert.deepEqual(
       await lateSuccessor.commitTelemetryWithProof(

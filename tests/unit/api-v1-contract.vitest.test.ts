@@ -1213,7 +1213,11 @@ it('does not start or retry a loopback job with an unverified upload receipt', a
   const delivery = vi
     .spyOn(world.envelopes, 'deliver')
     .mockImplementation(journey.deliver)
-  const client = new IntegrationClient(journey.apiOrigin, app.clientId, app.secret)
+  const client = new IntegrationClient(
+    journey.apiOrigin,
+    app.clientId,
+    app.secret,
+  )
 
   await client.authenticate([...scopes])
   await client.submitJob(ids.printerA1, journey.job, 'unverified-start')

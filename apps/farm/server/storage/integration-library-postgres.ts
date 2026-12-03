@@ -640,7 +640,9 @@ export class PostgresIntegrationLibrary implements IntegrationLibraryStore {
           const [settings] = await tx<{ storageMode: string }[]>`
             SELECT storage_mode AS "storageMode" FROM farm.library_settings
             WHERE farm_id=${candidate.farmId}::uuid`
-          if ((settings?.storageMode ?? 'connector') !== candidate.storageLocation)
+          if (
+            (settings?.storageMode ?? 'connector') !== candidate.storageLocation
+          )
             throw new Error('library storage mode changed')
           await this.keep(tx, fileOf(candidate), candidate.createdAt, rewrite)
           // Before the version row: its AFTER INSERT capture reads it.

@@ -71,26 +71,50 @@ test('refuses initial nonpublic literals and mixed DNS answers', async (t) => {
   const input = {
     job: {
       file_url: 'https://files.example/file',
-      sha256: '0'.repeat(64), size_bytes: 0, display_name: 'test.gcode',
+      sha256: '0'.repeat(64),
+      size_bytes: 0,
+      display_name: 'test.gcode',
     },
     target: { backend: 'moonraker' as const, origin: 'http://127.0.0.1:1' },
-    directory, signal: new AbortController().signal,
+    directory,
+    signal: new AbortController().signal,
     authorize: () => true,
-    async start() { assert.fail('refused downloads must not start') },
+    async start() {
+      assert.fail('refused downloads must not start')
+    },
   }
   const refused = (error: unknown) =>
     error instanceof JobFileError && error.reason === 'download-refused'
   try {
     for (const host of [
-      '127.0.0.1', '10.0.0.1', '169.254.169.254', '100.64.0.1',
-      '172.16.0.1', '192.168.0.1', '198.18.0.1', '0.0.0.0',
-      '[::]', '[::1]', '[0:0:0:0:0:0:0:1]', '[fc00::1]', '[fe80::1]',
-      '[::ffff:7f00:1]', '[::ffff:a00:1]', '[::ffff:192.168.1.1]',
-      '[64:ff9b::a9fe:a9fe]', '[64:ff9b:1::1]', '[2002:7f00:1::]',
+      '127.0.0.1',
+      '10.0.0.1',
+      '169.254.169.254',
+      '100.64.0.1',
+      '172.16.0.1',
+      '192.168.0.1',
+      '198.18.0.1',
+      '0.0.0.0',
+      '[::]',
+      '[::1]',
+      '[0:0:0:0:0:0:0:1]',
+      '[fc00::1]',
+      '[fe80::1]',
+      '[::ffff:7f00:1]',
+      '[::ffff:a00:1]',
+      '[::ffff:192.168.1.1]',
+      '[64:ff9b::a9fe:a9fe]',
+      '[64:ff9b:1::1]',
+      '[2002:7f00:1::]',
     ]) {
-      await assert.rejects(fetchJobFile({
-        ...input, job: { ...input.job, file_url: `https://${host}/file` },
-      }), refused, host)
+      await assert.rejects(
+        fetchJobFile({
+          ...input,
+          job: { ...input.job, file_url: `https://${host}/file` },
+        }),
+        refused,
+        host,
+      )
     }
     const resolver = t.mock.method(dns, 'lookup', async () => [
       { address: '93.184.216.34', family: 4 },

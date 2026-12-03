@@ -673,10 +673,13 @@ describe('upload storage mode ownership', () => {
     const store = storeWith('server')
     const candidate = version(Buffer.from('stale connector candidate'))
     const rewrite = vi.fn(async () => {})
-    await expect(store.uploads.findOrCreate({
-      candidate, rewrite,
-      client: { appId: principal.appId, reference: 'stale-mode' },
-    })).rejects.toThrow('library storage mode changed')
+    await expect(
+      store.uploads.findOrCreate({
+        candidate,
+        rewrite,
+        client: { appId: principal.appId, reference: 'stale-mode' },
+      }),
+    ).rejects.toThrow('library storage mode changed')
     expect(await store.list(FARM, null, 100)).toHaveLength(0)
     expect(rewrite).not.toHaveBeenCalled()
   })
@@ -689,7 +692,9 @@ describe('upload storage mode ownership', () => {
     await store.setMode(FARM, 'server')
     const outcome = await store.uploads.findOrCreate({
       candidate: version(bytes, { storageLocation: 'server', agentId: null }),
-      rewrite: async () => { throw new Error('existing Connector bytes must stay') },
+      rewrite: async () => {
+        throw new Error('existing Connector bytes must stay')
+      },
     })
     expect(outcome.deduplicated).toBe(true)
     expect(outcome.version.id).toBe(existing.id)

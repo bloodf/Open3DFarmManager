@@ -159,7 +159,9 @@ it.each([
             grant_epoch: scenario === 'signed-epoch-mismatch' ? wall - 1 : wall,
             ...(scenario === 'old-proof'
               ? {}
-              : { grant_proof: { v: 1, scopes: ['jobs:write', 'jobs:start'] } }),
+              : {
+                  grant_proof: { v: 1, scopes: ['jobs:write', 'jobs:start'] },
+                }),
             kind: 'action',
             action: {
               action: 'start_library_print',
@@ -211,7 +213,8 @@ it.each([
               signal: new AbortController().signal,
               report,
               freshness: {
-                freshAt: (sample) => fresh && authority.freshness.freshAt(sample),
+                freshAt: (sample) =>
+                  fresh && authority.freshness.freshAt(sample),
               },
             },
           ),
@@ -281,7 +284,9 @@ it.each([
       } else {
         expect(duplicate.kind).toBe('refused')
       }
-      expect(physicalStart).toHaveBeenCalledTimes(scenario === 'qualified' ? 1 : 0)
+      expect(physicalStart).toHaveBeenCalledTimes(
+        scenario === 'qualified' ? 1 : 0,
+      )
     } finally {
       closeCommandJournal(journal)
       await rm(directory, { recursive: true, force: true })

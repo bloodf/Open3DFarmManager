@@ -1,4 +1,5 @@
 import { record } from './discovery.ts'
+import { isKobraXJobAction } from './job-actions.ts'
 import { reportRefusal, type KobraXReport } from './requests.ts'
 
 const preparing = new Set([
@@ -177,7 +178,7 @@ export function createKobraXFacts() {
       const boxes = parseBoxes(data.multi_color_box)
       if (boxes) next.boxes = boxes
     }
-    if (input.type === 'print') {
+    if (input.type === 'print' && isKobraXJobAction(input.action)) {
       const phase = input.state
       if (typeof data.filename === 'string')
         next.filename = data.filename.slice(0, 255)

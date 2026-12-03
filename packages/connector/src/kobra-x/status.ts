@@ -7,6 +7,7 @@ import {
 } from '../anycubic/ace.ts'
 import type { PrinterState } from '../../../farm-protocol/src/state.ts'
 import { record } from './discovery.ts'
+import { isKobraXJobAction } from './job-actions.ts'
 import { anycubicAlert, isAnycubicFaultCode } from '../anycubic/alerts.ts'
 
 const preparing = new Set([
@@ -133,7 +134,8 @@ export function createKobraXStatus(printerKey: string, address: string) {
       if (tool !== undefined) next.toolTemperatureCelsius = tool
       if (bed !== undefined) next.bedTemperatureCelsius = bed
     }
-    if (type === 'print') {
+    // Temperatures and fans above stay: only job fields need a job action.
+    if (type === 'print' && isKobraXJobAction(message.action)) {
       const phase = message.state
       if (typeof data.filename === 'string')
         next.filename = boundPrinterString(data.filename)

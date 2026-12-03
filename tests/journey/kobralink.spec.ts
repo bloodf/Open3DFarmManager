@@ -165,7 +165,9 @@ if (journeyEnabled())
           await expect(printerLink).toBeVisible({ timeout: 15_000 })
           const assignmentRow = assignments
             .getByRole('row')
-            .filter({ has: printerLink })
+            .filter({
+              has: page.getByRole('link', { name: printerKey, exact: true }),
+            })
           await expect(
             assignmentRow.getByRole('cell', { name: 'Ativa', exact: true }),
           ).toBeVisible()

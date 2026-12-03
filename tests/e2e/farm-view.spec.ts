@@ -369,6 +369,8 @@ test('stale, empty, truncated and unavailable inventories are distinguished', as
     observation({ ...base, stale: true, total: 0, spools: [] }),
   ])
   await expect(page.getByText('Desatualizado.')).toBeVisible()
+  await expect(page.getByText('Nenhuma bobina cadastrada')).toHaveCount(0)
+  await showInventory(page, [observation({ ...base, total: 0, spools: [] })])
   await expect(page.getByText('Nenhuma bobina cadastrada')).toBeVisible()
   await showInventory(page, [observation({ ...base, total: 5, spools: [] })])
   await expect(page.getByText('Exibindo 0 de 5 bobinas')).toBeVisible()

@@ -384,6 +384,7 @@ export class PostgresLibrary {
     }>(input, async (tx, member, accountId, now) => {
       if (!managers.includes(member.role))
         return { ok: false as const, reason: 'denied' as const }
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${'library:' + input.farmId}, 0))`
       const next = { ...(await this.settingsOf(tx, input.farmId)) }
       if (storageMode !== undefined) next.storageMode = storageMode
       if (quotaBytes !== undefined) next.quotaBytes = quotaBytes
@@ -492,6 +493,8 @@ export class PostgresLibrary {
         if (!writers.includes(member.role))
           return { ok: false as const, reason: 'denied' as const }
         const farm = input.farmId
+        // Mode, item numbers and quota share the farm lock with settings writes.
+        await tx`SELECT pg_advisory_xact_lock(hashtextextended(${'library:' + farm}, 0))`
         const settings = await this.settingsOf(tx, farm)
         if (settings.storageMode !== v.location)
           return { ok: false as const, reason: 'mode-mismatch' as const }
@@ -501,8 +504,6 @@ export class PostgresLibrary {
           if (!enrolled[0])
             return { ok: false as const, reason: 'forbidden' as const }
         }
-        // Serialise concurrent uploads of one farm so item numbers and the quota stay exact.
-        await tx`SELECT pg_advisory_xact_lock(hashtextextended(${'library:' + farm}, 0))`
         await lockLibraryBlob(tx as unknown as Sql, v.sha256)
 
         let item: LibraryItem | undefined
@@ -536,11 +537,21 @@ export class PostgresLibrary {
             b.storageLocation === v.location &&
             b.agentId === (v.agentId ?? null),
         )
-        // Server uploads reuse an existing live Connector copy so no duplicate server copy is kept.
+        // Keep enrollment ownership stable until this transaction commits.
+        const activeAgents =
+          v.location === 'server' && !atTarget
+            ? await tx<{ agentId: string }[]>`
+              SELECT agent_id AS "agentId" FROM farm.connector_enrollments
+              WHERE farm_id=${farm}::uuid AND status='approved' FOR SHARE`
+            : []
+        // A revoked or foreign Connector cannot replace the fresh server bytes.
         const reusableConnector =
           v.location === 'server' && !atTarget
             ? existingBlobs.find(
-                (b) => b.storageLocation === 'connector' && b.purgedAt == null,
+                (b) =>
+                  b.storageLocation === 'connector' &&
+                  b.purgedAt == null &&
+                  activeAgents.some((agent) => agent.agentId === b.agentId),
               )
             : undefined
         const matched = atTarget ?? reusableConnector

@@ -2,6 +2,7 @@ import { ApiQueryReply, ApiQueryRequest } from './api-query.ts'
 import { z } from 'zod'
 import {
   ApiEnvelopeScope,
+  ApiReplayGrantConfirmation,
   MAX_API_ENVELOPE_WIRE_BYTES,
 } from './api-envelope.ts'
 import { parseBoundedJson } from './json.ts'
@@ -112,6 +113,7 @@ export const SignallingServerControl = z
       wire: envelopeWire,
       scope: ApiInboxScope,
       confirmed_at: timestamp,
+      grant_confirmation: ApiReplayGrantConfirmation.optional(),
       // Sent only to a Connector that asked: this server accepts a refusal `message`.
       refusal_message: z.literal(true).optional(),
     }),

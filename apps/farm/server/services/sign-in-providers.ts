@@ -6,6 +6,7 @@ import {
 } from './authenticated-session.ts'
 import { authRuntime } from '../utils/auth/runtime.ts'
 import { checkMutationOrigin } from '../utils/auth/boundary.ts'
+import { resetOidcConfiguration } from '../utils/oidc-client.ts'
 import { parseGoogleProviderWrite } from '../utils/google-provider-preset.ts'
 
 const notFound = () =>
@@ -77,5 +78,6 @@ export async function signInProvidersGooglePut(event: RequestEvent) {
     update,
   )
   if (!provider) throw invalid()
+  resetOidcConfiguration()
   return { provider }
 }

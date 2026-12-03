@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import {
   API_ENVELOPE_ISSUER,
+  ApiResinReplay,
+  decodeApiEnvelopeFrame,
+  type ApiReplayGrantConfirmation,
   type ApiEnvelopeJob,
   MAX_API_ENVELOPE_TTL_MS,
   MIN_API_ENVELOPE_TTL_MS,
@@ -143,7 +146,11 @@ export interface EnvelopeInbox {
     farmId: string,
     agentId: string,
     wire: string,
-    authority: { scope: RequiredScope; confirmedAt: number },
+    authority: {
+      scope: RequiredScope
+      confirmedAt: number
+      grantConfirmation?: ApiReplayGrantConfirmation
+    },
   ): 'sent' | 'no-inbox'
 }
 export interface IssueEnvelope {
@@ -285,6 +292,10 @@ export class IntegrationDeliveryService {
           expires_at: issuedAt + ttl,
           scope: requiredScopeFor(input.command),
           grant_epoch: issuedAt,
+          ...(input.command.kind === 'action' &&
+          ApiResinReplay.safeParse(input.command.action).success
+            ? { grant_proof: { v: 1, scopes: ['jobs:write', 'jobs:start'] } }
+            : {}),
           kind: input.command.kind,
           ...(input.command.kind === 'job'
             ? { job: input.command.job }
@@ -340,11 +351,42 @@ export class IntegrationDeliveryService {
     }
     let sent: 'sent' | 'no-inbox'
     try {
+      const { envelope } = decodeApiEnvelopeFrame(claimed.wire)
+      // claim() has just rechecked both scopes on this exact current grant.
+      // Old commands lack this proof and remain fail-closed at the Connector.
+      const grantConfirmation: ApiReplayGrantConfirmation | undefined =
+        ApiResinReplay.safeParse(envelope.action).success &&
+        envelope.grant_proof !== undefined &&
+        envelope.scope === claimed.requiredScope &&
+        envelope.grant_epoch === claimed.issuedAt &&
+        envelope.cmd_id === claimed.cmdId &&
+        envelope.nonce === claimed.nonce &&
+        envelope.app_id === claimed.appId &&
+        envelope.grant_id === claimed.grantId &&
+        envelope.farm_id === claimed.farmId &&
+        envelope.agent_id === claimed.agentId &&
+        envelope.assignment_id === claimed.printerAssignmentId
+          ? {
+              ...envelope.grant_proof,
+              app_id: envelope.app_id,
+              grant_id: envelope.grant_id,
+              farm_id: envelope.farm_id,
+              agent_id: envelope.agent_id,
+              assignment_id: envelope.assignment_id,
+              cmd_id: envelope.cmd_id,
+              nonce: envelope.nonce,
+              grant_epoch: envelope.grant_epoch,
+            }
+          : undefined
       sent = this.o.inbox.sendToAgentInbox(
         claimed.farmId,
         claimed.agentId,
         claimed.wire,
-        { scope: claimed.requiredScope, confirmedAt: now },
+        {
+          scope: claimed.requiredScope,
+          confirmedAt: now,
+          ...(grantConfirmation ? { grantConfirmation } : {}),
+        },
       )
     } catch {
       // The write may have reached the Connector: never resend.

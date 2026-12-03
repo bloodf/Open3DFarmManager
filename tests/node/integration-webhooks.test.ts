@@ -33,7 +33,7 @@ test('webhook signatures cover the attempt timestamp and exact body with stable 
   }
 })
 
-test('production targets refuse nonpublic literals and mixed DNS answers', async () => {
+test('production and sandbox targets refuse nonpublic literals and mixed DNS answers', async () => {
   for (const host of [
     '127.0.0.1',
     '2130706433',
@@ -50,7 +50,7 @@ test('production targets refuse nonpublic literals and mixed DNS answers', async
     const url = parseWebhookUrl('https://' + host)
     assert.ok(url)
     assert.equal(await resolveWebhookTarget(url, false), null, host)
-    assert.ok(await resolveWebhookTarget(url, true), host)
+    assert.equal(await resolveWebhookTarget(url, true), null, host)
   }
   const url = new URL('https://webhook.example.invalid')
   const resolve = async () => [
@@ -58,16 +58,23 @@ test('production targets refuse nonpublic literals and mixed DNS answers', async
     { address: '192.168.0.1', family: 4 },
   ]
   assert.equal(await resolveWebhookTarget(url, false, resolve), null)
-  assert.equal(
-    (await resolveWebhookTarget(url, true, resolve))?.address,
-    '8.8.8.8',
-  )
+  assert.equal(await resolveWebhookTarget(url, true, resolve), null)
+  for (const sandbox of [false, true]) {
+    assert.equal(
+      (
+        await resolveWebhookTarget(url, sandbox, async () => [
+          { address: '8.8.8.8', family: 4 },
+        ])
+      )?.address,
+      '8.8.8.8',
+    )
+  }
   assert.equal(parseWebhookUrl('http://8.8.8.8'), null)
   assert.equal(parseWebhookUrl('https://username:password@8.8.8.8'), null)
 })
 
-test('creation requires an event grant and sandbox status controls private destinations', async () => {
-  const url = 'https://127.0.0.1:8123/receive'
+test('creation requires an event grant and rejects private destinations even in sandbox', async () => {
+  let url = 'https://127.0.0.1:8123/receive'
   const request = () =>
     new Request('https://farm.example/api/integrations/v1/webhooks', {
       method: 'POST',
@@ -124,6 +131,10 @@ test('creation requires an event grant and sandbox status controls private desti
   assert.equal(unsafe.status, 422)
   assert.equal((await unsafe.json()).code, 'unsafe-target')
   sandbox = true
+  const unsafeSandbox = await webhookRequest(request(), principal, store, {})
+  assert.equal(unsafeSandbox.status, 422)
+  assert.equal((await unsafeSandbox.json()).code, 'unsafe-target')
+  url = 'https://8.8.8.8/receive'
   const created = await webhookRequest(request(), principal, store, {
     'RateLimit-Limit': '10',
   })

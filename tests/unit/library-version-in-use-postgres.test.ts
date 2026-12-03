@@ -1,4 +1,4 @@
-// PostgreSQL proof of migration 0134 (#994): the in-use predicate, the delete
+// PostgreSQL proof of migrations 0134 and 0136 (#994): the in-use predicate, the delete
 // and job-insert guards, retention skips, rollback and the down migration.
 // Runs against the existing disposable PostgreSQL fixture with the full
 // migration catalog. Importing vitest-postgres marks it a PostgreSQL suite, so
@@ -139,17 +139,58 @@ async function addEnvelope(
     status: string
     resultDetail?: string | null
     printer?: string
+    replay?: { sha256: string } & (
+      | { versionId?: never; profile?: never }
+      | { versionId: string; profile: string }
+    )
+    wire?: string
+    transformWire?: (wire: string) => string
   },
 ) {
   const kind = options.kind ?? 'job'
   const cmd = randomUUID()
+  const wire =
+    options.wire ??
+    (options.replay
+      ? JSON.stringify({
+          v: 1,
+          t: 'api-envelope.command',
+          envelope: {
+            v: 1,
+            purpose: 'api-envelope',
+            issuer: 'open3dfarm:api-envelope-issuer',
+            kind: 'action',
+            cmd_id: cmd,
+            resource_id: resource,
+            app_id: f.app,
+            farm_id: f.farm,
+            assignment_id: f.printer,
+            grant_id: f.grant,
+            agent_id: f.agent,
+            action: {
+              action: 'start_library_print',
+              args: {
+                sha256: options.replay.sha256,
+                ...(options.replay.versionId === undefined
+                  ? {}
+                  : {
+                      versionId: options.replay.versionId,
+                      filename: 'bracket.gcode',
+                      profile: options.replay.profile,
+                      plate: 1,
+                    }),
+              },
+            },
+          },
+        })
+      : 'synthetic fixture')
   await asReplica(
     sql,
     (tx) => tx`
     INSERT INTO farm.integration_envelopes (cmd_id, app_id, grant_id, farm_id, agent_id, printer_assignment_id, kind, resource_id, required_scope, nonce, wire, issued_at, expires_at, status, refusal_code, result_detail, created_at, updated_at)
     VALUES (${cmd}::uuid, ${f.app}::uuid, ${f.grant}::uuid, ${f.farm}::uuid, ${f.agent}::uuid,
       ${options.printer ?? f.printer}::uuid, ${kind}, ${resource}::uuid,
-      ${kind === 'job' ? 'jobs:start' : 'control:basic'}, ${hex(22)}, 'synthetic fixture', 12, 1012,
+      ${kind === 'job' ? 'jobs:start' : options.replay ? 'jobs:write' : 'control:basic'}, ${hex(22)}, ${options.transformWire?.(wire) ?? wire}, 12, 1012,
       ${options.status}, ${options.status === 'refused' ? 'printer-busy' : null},
       ${options.resultDetail ?? null}, 12, 12)`,
   )
@@ -258,6 +299,168 @@ describe.skipIf(!postgresReady)(
         await addEnvelope(admin, f, job.id, { status, resultDetail: detail })
         expect(await inUse(admin, v, f), `${status} ${detail}`).toBe(false)
       }
+    })
+
+    it('0136 releases actual FDM and resin replay actions only at known terminal outcomes', async () => {
+      const f = await seedFarm(admin)
+      for (const resin of [false, true]) {
+        for (const status of [
+          'completed',
+          'refused',
+          'rejected',
+          'expired',
+          'failed',
+        ]) {
+          const v = await seedVersion(admin, f)
+          if (resin)
+            await asReplica(
+              admin,
+              (tx) => tx`UPDATE farm.library_versions
+            SET metadata = jsonb_build_object('resinProfile', 'fixture-resin') WHERE id = ${v.id}::uuid`,
+            )
+          const job = await insertJob(admin, f, v)
+          await addEnvelope(admin, f, job.id, {
+            kind: 'action',
+            status,
+            replay: {
+              sha256: v.sha256,
+              ...(resin ? { versionId: v.id, profile: 'fixture-resin' } : {}),
+            },
+          })
+          expect(await inUse(admin, v, f), `${resin} ${status}`).toBe(false)
+          expect(await softDelete(admin, v.id)).toBeNull()
+        }
+      }
+    })
+
+    it('0136 protects missing, uncertain, malformed and foreign replay actions', async () => {
+      const f = await seedFarm(admin)
+      for (const status of [
+        'pending',
+        'sending',
+        'sent',
+        'delivered',
+        'outcome-unknown',
+        'failed',
+      ]) {
+        const v = await seedVersion(admin, f)
+        const job = await insertJob(admin, f, v)
+        await addEnvelope(admin, f, job.id, {
+          kind: 'action',
+          status,
+          resultDetail: 'outcome-unknown',
+          replay: { sha256: v.sha256 },
+        })
+        expect(await inUse(admin, v, f), status).toBe(true)
+        expect(isLibraryVersionInUse(await softDelete(admin, v.id))).toBe(true)
+      }
+      for (const wire of [
+        'not JSON',
+        '{}',
+        '{"v":2,"t":"api-envelope.command"}',
+        '{"v":1,"t":"api-envelope.result"}',
+        '{"envelope":{"action":{"action":"pause"}}}',
+        '{"envelope":{"action":{"action":"cancel"}}}',
+      ]) {
+        const v = await seedVersion(admin, f)
+        const job = await insertJob(admin, f, v)
+        await addEnvelope(admin, f, job.id, {
+          kind: 'action',
+          status: 'completed',
+          replay: { sha256: v.sha256 },
+          wire,
+        })
+        expect(await inUse(admin, v, f), wire).toBe(true)
+      }
+      for (const [before, after] of [
+        ['"v":1', '"v":2'],
+        ['"v":1,"purpose"', '"v":2,"purpose"'],
+        ['"kind":"action"', '"job":{},"kind":"action"'],
+        ['api-envelope.command', 'api-envelope.result'],
+        ['start_library_print', 'pause'],
+        ['start_library_print', 'cancel'],
+        ['"kind":"action"', '"kind":"job"'],
+        ['"purpose":"api-envelope"', '"purpose":"other"'],
+        [f.app, randomUUID()],
+        [f.farm, randomUUID()],
+        [f.printer, randomUUID()],
+      ] as const) {
+        const v = await seedVersion(admin, f)
+        const job = await insertJob(admin, f, v)
+        await addEnvelope(admin, f, job.id, {
+          kind: 'action',
+          status: 'completed',
+          replay: { sha256: v.sha256 },
+          transformWire: (wire) => wire.replace(before, after),
+        })
+        expect(await inUse(admin, v, f), before).toBe(true)
+      }
+      for (const mismatch of [
+        'hash',
+        'version',
+        'printer',
+        'resource',
+        'app',
+        'farm',
+      ]) {
+        const v = await seedVersion(admin, f)
+        const job = await insertJob(admin, f, v)
+        const foreign =
+          mismatch === 'app' || mismatch === 'farm' ? await seedFarm(admin) : f
+        await addEnvelope(
+          admin,
+          {
+            ...f,
+            app: mismatch === 'app' ? foreign.app : f.app,
+            farm: mismatch === 'farm' ? foreign.farm : f.farm,
+          },
+          mismatch === 'resource' ? randomUUID() : job.id,
+          {
+            kind: 'action',
+            status: 'completed',
+            printer: mismatch === 'printer' ? f.otherPrinter : f.printer,
+            replay: {
+              sha256: mismatch === 'hash' ? hex(64) : v.sha256,
+              ...(mismatch === 'version'
+                ? { versionId: randomUUID(), profile: 'fixture-resin' }
+                : {}),
+            },
+          },
+        )
+        expect(await inUse(admin, v, f), mismatch).toBe(true)
+      }
+    })
+
+    it('0136 down restores legacy protection and preserves replay rows', async () => {
+      const f = await seedFarm(admin)
+      const v = await seedVersion(admin, f)
+      const job = await insertJob(admin, f, v)
+      const cmd = await addEnvelope(admin, f, job.id, {
+        kind: 'action',
+        status: 'completed',
+        replay: { sha256: v.sha256 },
+      })
+      expect(await inUse(admin, v, f)).toBe(false)
+      const catalog = await loadMigrationCatalog()
+      await runMigrations(admin, catalog, {
+        kind: 'down',
+        expectedLastId: '0136_library_replay_envelope_kind',
+      })
+      try {
+        expect(await inUse(admin, v, f)).toBe(true)
+        expect(
+          await admin`SELECT 1 FROM farm.integration_envelopes WHERE cmd_id = ${cmd}::uuid`,
+        ).toHaveLength(1)
+        expect(
+          await admin`SELECT 1 FROM farm.integration_jobs WHERE id = ${job.id}::uuid`,
+        ).toHaveLength(1)
+        expect(
+          await admin`SELECT 1 FROM farm.library_versions WHERE id = ${v.id}::uuid`,
+        ).toHaveLength(1)
+      } finally {
+        await runMigrations(admin, catalog, { kind: 'up' })
+      }
+      expect(await inUse(admin, v, f)).toBe(false)
     })
 
     it('an action acknowledgement or a mismatched envelope never releases a job', async () => {
@@ -393,24 +596,31 @@ describe.skipIf(!postgresReady)(
       const store = new PostgresIntegrationLibraryDeletion(
         asRole(admin, 'farm_integration_jobs'),
       )
+      const [clock] = await admin<{ now: number }[]>`
+        SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now`
+      expect(Number.isFinite(clock!.now)).toBe(true)
       const input = {
         farmId: f.farm,
         itemId: v.item,
         versionId: v.id,
         appId: f.app,
-        now: 9,
+        now: clock!.now,
       }
       expect(await store.softDelete(input)).toBe('in-use')
       const audits = () =>
-        admin`SELECT outcome, resource_id, details FROM farm.integration_audit
+        admin`SELECT outcome, resource_id, occurred_at, details FROM farm.integration_audit
         WHERE app_id = ${f.app}::uuid AND action = 'library.changed'`
       expect(await audits()).toHaveLength(0)
       await addEnvelope(admin, f, job.id, { status: 'completed' })
       expect(await store.softDelete(input)).toBe('deleted')
+      const [deleted] = await admin<{ deleted_at: string }[]>`
+        SELECT deleted_at FROM farm.library_versions WHERE id = ${v.id}::uuid`
+      expect(Number(deleted!.deleted_at)).toBe(clock!.now)
       expect(await audits()).toEqual([
         {
           outcome: 'succeeded',
           resource_id: v.id,
+          occurred_at: String(clock!.now),
           details: {
             operation: 'version.deleted',
             versionId: v.id,
@@ -513,6 +723,15 @@ describe.skipIf(!postgresReady)(
       const v = await seedVersion(admin, f)
       const job = await insertJob(admin, f, v)
       const catalog = await loadMigrationCatalog()
+      for (const id of [
+        '0136_library_replay_envelope_kind',
+        '0135_library_version_client_references',
+      ]) {
+        await runMigrations(admin, catalog, {
+          kind: 'down',
+          expectedLastId: id,
+        })
+      }
       await runMigrations(admin, catalog, {
         kind: 'down',
         expectedLastId: LAST,

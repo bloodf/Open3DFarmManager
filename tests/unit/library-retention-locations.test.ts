@@ -148,3 +148,85 @@ describe('retention by location', () => {
     await rmdir(dir)
   })
 })
+
+// Mock SQL ordering proof only; this does not prove PostgreSQL advisory locking.
+describe('server orphan decisions under the blob lock', () => {
+  test.each(['committed-reference', 'fresh-file', 'orphan'] as const)(
+    '%s is rechecked after acquiring the lock',
+    async (scenario) => {
+      const dir = await mkdtemp(join(tmpdir(), 'retention-orphan-lock-'))
+      const disk = await createBlobStore(dir)
+      const bytes = Buffer.from('orphan race bytes')
+      const sha256 = createHash('sha256').update(bytes).digest('hex')
+      let locked = false
+      let live = false
+      let removed = false
+      try {
+        await disk.put(
+          (async function* () {
+            yield bytes
+          })(),
+        )
+        const query = async (
+          strings: TemplateStringsArray,
+          ...values: unknown[]
+        ) => {
+          const text = strings.join('?').replace(/\s+/g, ' ').trim()
+          if (text.includes('pg_advisory_xact_lock')) {
+            expect(values[0]).toBe('library-blob:' + sha256)
+            // Simulate a different farm committing while the sweep waits.
+            live = scenario === 'committed-reference'
+            locked = true
+          }
+          if (text.startsWith('SELECT 1 FROM farm.library_blobs')) {
+            expect(locked).toBe(true)
+            expect(values[0]).toBe(sha256)
+            expect(text).not.toContain('farm_id=')
+            return live ? [{}] : []
+          }
+          return []
+        }
+        const sql = Object.assign(query, {
+          begin: async (work: (tx: typeof query) => Promise<unknown>) => {
+            try {
+              return await work(query)
+            } finally {
+              locked = false
+            }
+          },
+        }) as unknown as Sql
+        const result = await runLibraryRetention(
+          {
+            sql,
+            clock: () => now,
+            blobs: {
+              ...disk,
+              list: async () => [
+                {
+                  sha256,
+                  size: bytes.length,
+                  mtimeMs: locked && scenario === 'fresh-file' ? now : 0,
+                },
+              ],
+              remove: async (hash) => {
+                expect(locked).toBe(true)
+                removed = true
+                return disk.remove(hash)
+              },
+            },
+          },
+          { batchSize: 10 },
+        )
+        expect(result.failed).toBe(0)
+        expect(result.serverFilesSwept).toBe(scenario === 'orphan' ? 1 : 0)
+        expect(removed).toBe(scenario === 'orphan')
+        expect(await disk.has(sha256)).toBe(scenario !== 'orphan')
+        expect(locked).toBe(false)
+      } finally {
+        await disk.remove(sha256)
+        await rmdir(join(dir, '.tmp'))
+        await rmdir(dir)
+      }
+    },
+  )
+})

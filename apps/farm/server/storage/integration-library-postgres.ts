@@ -256,10 +256,13 @@ export class PostgresIntegrationLibrary implements IntegrationLibraryStore {
   }
 
   async setMode(farmId: string, mode: StorageMode, now: number) {
-    await this.sql`
-      INSERT INTO farm.library_settings (farm_id, storage_mode, quota_bytes, retention_days, updated_by, updated_at)
-      VALUES (${farmId}::uuid, ${mode}, ${defaultQuotaBytes()}, 30, 'integration', ${now})
-      ON CONFLICT (farm_id) DO UPDATE SET storage_mode = EXCLUDED.storage_mode, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`
+    await this.sql.begin(async (tx) => {
+      await lockLibraryFarm(tx as unknown as Sql, farmId)
+      await tx`
+        INSERT INTO farm.library_settings (farm_id, storage_mode, quota_bytes, retention_days, updated_by, updated_at)
+        VALUES (${farmId}::uuid, ${mode}, ${defaultQuotaBytes()}, 30, 'integration', ${now})
+        ON CONFLICT (farm_id) DO UPDATE SET storage_mode = EXCLUDED.storage_mode, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`
+    })
   }
 
   async agentFor(farmId: string) {
@@ -634,6 +637,13 @@ export class PostgresIntegrationLibrary implements IntegrationLibraryStore {
             )
             return { row, deduplicated: true, reference }
           }
+          const [settings] = await tx<{ storageMode: string }[]>`
+            SELECT storage_mode AS "storageMode" FROM farm.library_settings
+            WHERE farm_id=${candidate.farmId}::uuid`
+          if (
+            (settings?.storageMode ?? 'connector') !== candidate.storageLocation
+          )
+            throw new Error('library storage mode changed')
           await this.keep(tx, fileOf(candidate), candidate.createdAt, rewrite)
           // Before the version row: its AFTER INSERT capture reads it.
           const reference = await associateReference(

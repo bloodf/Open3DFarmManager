@@ -1328,12 +1328,28 @@ export async function testPostgresAtomicTelemetry(
     const successorNormal = now,
       selectedSlot = await successorSlot()
     assert.ok(selectedSlot)
-    // Successor routing adds two clock reads before the legacy seven reads.
-    let clockReads = 0
+    // Advance only after the real transaction commits, so locked observations
+    // cannot expire the proof before the event and consumption become durable.
+    let transactionCommitted = false
+    const lateSql = new Proxy(sql, {
+      get(target, property, receiver) {
+        if (property === 'begin')
+          return async (...args: unknown[]) => {
+            const result: unknown = await Reflect.apply(
+              target.begin,
+              target,
+              args,
+            )
+            transactionCommitted = true
+            return result
+          }
+        return Reflect.get(target, property, receiver)
+      },
+    })
     const lateSuccessor = new PostgresConnectorCredentialAcceptance(
-      sql,
+      lateSql,
       acceptanceConfig,
-      () => (++clockReads >= 9 ? lateChallenge.expires_at : successorNormal),
+      () => (transactionCommitted ? lateChallenge.expires_at : successorNormal),
     )
     assert.deepEqual(
       await lateSuccessor.commitTelemetryWithProof(
@@ -1345,6 +1361,10 @@ export async function testPostgresAtomicTelemetry(
     assert.equal(await count(successor), 3)
     assert.equal((await successorSlot())?.status, 'consumed')
     assert.equal((await successorSlot())?.credential_expired_at, null)
+    assert.equal(
+      Number((await successorSlot())?.observed_at),
+      lateChallenge.expires_at,
+    )
     assert.deepEqual(await slot(successorJti), collisionSlot)
     assert.deepEqual(
       [

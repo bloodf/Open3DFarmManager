@@ -1197,7 +1197,9 @@ export class MemoryLibraryStore implements IntegrationLibraryStore {
     return this.modes.get(farmId) ?? 'connector'
   }
   async setMode(farmId: string, mode: StorageMode) {
-    this.modes.set(farmId, mode)
+    await this.serialized(farmId, async () => {
+      this.modes.set(farmId, mode)
+    })
   }
   async agentFor(farmId: string) {
     return this.agents.get(farmId) ?? null
@@ -1405,6 +1407,11 @@ export class MemoryLibraryStore implements IntegrationLibraryStore {
     findOrCreate: ({ candidate, rewrite, client }) =>
       this.serialized(candidate.farmId, async () => {
         const match = await this.match(libraryContentIdentity(candidate))
+        if (
+          !match &&
+          (await this.getMode(candidate.farmId)) !== candidate.storageLocation
+        )
+          throw new Error('library storage mode changed')
         const file: LibraryFile = match?.file ?? {
           farmId: candidate.farmId,
           sha256: candidate.sha256,

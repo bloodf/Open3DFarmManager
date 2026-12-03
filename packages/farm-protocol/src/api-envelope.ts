@@ -214,6 +214,26 @@ export const ApiEnvelopeJob = z.strictObject({
 })
 export type ApiEnvelopeJob = z.infer<typeof ApiEnvelopeJob>
 
+/** Exact replay authority, signed as part of the command, never a scope union. */
+export const ApiReplayGrantProof = z.strictObject({
+  v: z.literal(1),
+  scopes: z.tuple([z.literal('jobs:write'), z.literal('jobs:start')]),
+})
+/** Authenticated inbox confirmation of the same grant and signed command. */
+export const ApiReplayGrantConfirmation = ApiReplayGrantProof.extend({
+  app_id: uuid,
+  grant_id: uuid,
+  farm_id: uuid,
+  agent_id: uuid,
+  assignment_id: uuid,
+  cmd_id: uuid,
+  nonce,
+  grant_epoch: time,
+})
+export type ApiReplayGrantConfirmation = z.infer<
+  typeof ApiReplayGrantConfirmation
+>
+
 const common = {
   v: z.literal(1),
   purpose: z.literal('api-envelope'),
@@ -237,6 +257,7 @@ const common = {
   scope: ApiEnvelopeScope.optional(),
   /** Issuance-time authority epoch, revalidated by the delivery claim. */
   grant_epoch: time.optional(),
+  grant_proof: ApiReplayGrantProof.optional(),
 }
 const expiryBounds = (value: { issued_at: number; expires_at: number }) =>
   value.expires_at - value.issued_at >= MIN_API_ENVELOPE_TTL_MS &&

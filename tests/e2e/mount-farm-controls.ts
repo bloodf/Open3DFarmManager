@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { build, type Plugin } from 'esbuild'
 
 const app = resolve(import.meta.dirname, '../../apps/farm')
@@ -19,8 +19,12 @@ export async function farmControlsBundle() {
 import { nextTick, ref } from 'vue'
 import PrinterControls from './PrinterControls.vue'
 import FarmExtendedControls from './FarmExtendedControls.vue'
+import ExtendedControlStatus from './farm/ExtendedControlStatus.vue'
+import ToolTemperatureConfirmation from './farm/ToolTemperatureConfirmation.vue'
+import { COLLECTION_DIALOG_DESCRIPTION } from './farm/collection-hold-view.ts'
+import type { FarmPauseControlState } from '../utils/webrtc/farm-pause-control.ts'
 import { actionDialogTitle, actionDialogDescription, actionButtonConfirmationLabel, type ControlAction } from '../utils/farm-control.ts'
-import { extendedLabel } from '../utils/farm-control-extended.ts'
+import { extendedLabel, writeDialogDescription } from '../utils/farm-control-extended.ts'
 const now = { wall: Date.now(), mono: performance.now() }
 const keys = { kind: 'available', selected: 'synthetic-key', choices: [] }
 // A spec may mount its own printers (name, state, controls) before the bundle runs.
@@ -34,7 +38,9 @@ const rows = printers.map(({name, controls, state}) => ({ assignment: { assignme
 const pauseDialog = ref<HTMLDialogElement | null>(null)
 const pauseCancel = ref<HTMLButtonElement | null>(null)
 const pauseTarget = ref<any>(null)
-const pauseState = ref({ kind: 'ready' })
+// Synthetic ready state for this standalone mocked UI, without a live capability.
+const pauseState = ref<FarmPauseControlState>({ kind: 'ready', expiresAt: now.wall + 60_000 })
+const pauseLost = ref(false)
 const pauseRemaining = 60
 const pauseStatus = ''
 const issued: unknown[] = []
@@ -65,7 +71,7 @@ function cancelPause(event: Event) { event.preventDefault(); closePause() }
       builder.onLoad({ filter: /\.vue$/ }, ({ path }) => ({
         contents: compile(readFileSync(path, 'utf8'), path),
         loader: 'ts',
-        resolveDir: components,
+        resolveDir: dirname(path),
       }))
     },
   }

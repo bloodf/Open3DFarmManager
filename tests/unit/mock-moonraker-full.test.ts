@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { uploadMoonrakerFile } from '../../packages/connector/src/moonraker/upload.ts'
 import type { Duplex } from 'node:stream'
 import {
   startMoonrakerMock,
@@ -209,6 +213,92 @@ async function openWs(origin: string): Promise<{
 }
 
 describe('moonraker mock full control', () => {
+  it('accepts the real Connector upload receipt without starting or queuing a print', async () => {
+    const mock = await start()
+    const directory = await mkdtemp(join(tmpdir(), 'moonraker-upload-receipt-'))
+    const filePath = join(directory, 'source.gcode')
+    const content = Buffer.from('; impressão de teste\nG28\n')
+    const name = 'jobs/peça #1?.gcode'
+    try {
+      await writeFile(filePath, content)
+      await expect(
+        uploadMoonrakerFile({
+          origin: mock.origin,
+          filePath,
+          name,
+          signal: new AbortController().signal,
+        }),
+      ).resolves.toBeUndefined()
+      expect(mock.control.files.get(`gcodes:${name}`)).toMatchObject({
+        root: 'gcodes',
+        path: name,
+        size: content.length,
+        content,
+      })
+      const metadata = await httpJson(
+        mock.origin,
+        `/server/files/metadata?filename=${encodeURIComponent(name)}`,
+      )
+      expect(metadata.status).toBe(200)
+      expect(metadata.body.result).toMatchObject({
+        filename: name,
+        size: content.length,
+      })
+      expect(mock.control.model()).toMatchObject({
+        state: 'standby',
+        filename: '',
+      })
+      expect(mock.control.jobQueue.jobs).toEqual([])
+      expect(mock.control.gcodeScripts).toEqual([])
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    { root: 'gcodes', ready: true, requested: false, started: false },
+    { root: 'gcodes', ready: true, requested: true, started: true },
+    { root: 'gcodes', ready: false, requested: true, started: false },
+    { root: 'config', ready: true, requested: true, started: false },
+  ])(
+    'returns a bare HTTP upload receipt with truthful print flags: %j',
+    async ({ root, ready, requested, started }) => {
+      const mock = await start({
+        initial: { klippyState: ready ? 'ready' : 'startup' },
+      })
+      const content = Buffer.from('G28\n')
+      const name = 'jobs/peça #1?.gcode'
+      const form = new FormData()
+      form.set('root', root)
+      form.set('print', String(requested))
+      form.set('file', new Blob([content]), name)
+      const response = await fetch(`${mock.origin}/server/files/upload`, {
+        method: 'POST',
+        body: form,
+      })
+      expect(response.status).toBe(201)
+      expect(await response.json()).toEqual({
+        item: { root, path: name, size: content.length },
+        action: 'create_file',
+        print_started: started,
+        print_queued: false,
+      })
+      const location = response.headers.get('location')
+      expect(location).toBe(
+        `/server/files/${root}/jobs/pe%C3%A7a%20%231%3F.gcode`,
+      )
+      const url = new URL(location ?? '', mock.origin)
+      expect(url.origin).toBe(mock.origin)
+      expect(url.search).toBe('')
+      expect(url.hash).toBe('')
+      const download = await fetch(url)
+      expect(download.status).toBe(200)
+      expect(Buffer.from(await download.arrayBuffer())).toEqual(content)
+      expect(mock.control.model().state).toBe(started ? 'printing' : 'standby')
+      expect(mock.control.jobQueue.jobs).toEqual([])
+    },
+  )
+
   it('exposes toolhead homing/limits, heaters, fans, leds, pins, exclude_object and bed_mesh', async () => {
     const mock = await start({
       objects: [

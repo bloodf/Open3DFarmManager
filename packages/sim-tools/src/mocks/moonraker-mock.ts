@@ -2588,7 +2588,9 @@ export async function startMoonrakerMock(
           thumbnails: new Map(),
         }
         filesMap.set(fileKey(root, safe), entry)
-        if (parsed.startPrint && isKlippyReady() && root === 'gcodes') {
+        const printStarted =
+          parsed.startPrint && isKlippyReady() && root === 'gcodes'
+        if (printStarted) {
           updateModel({
             state: 'printing',
             filename: safe,
@@ -2596,11 +2598,15 @@ export async function startMoonrakerMock(
             errorMessage: '',
           })
         }
+        res.setHeader(
+          'Location',
+          `/server/files/${entry.root}/${entry.path.split('/').map(encodeURIComponent).join('/')}`,
+        )
         sendJson(res, 201, {
-          result: {
-            item: { path: safe, root },
-            action: 'create_file',
-          },
+          item: { path: entry.path, root: entry.root, size: entry.size },
+          action: 'create_file',
+          print_started: printStarted,
+          print_queued: false,
         })
       } catch {
         sendJson(res, 400, {

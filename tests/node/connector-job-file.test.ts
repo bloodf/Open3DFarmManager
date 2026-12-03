@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import dns from 'node:dns/promises'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFile, mkdtemp, readdir, rmdir } from 'node:fs/promises'
@@ -19,7 +20,7 @@ const key = await readFile(
   new URL('../fixtures/bambu-ftps/key.pem', import.meta.url),
 )
 
-test('verifies before upload, starts after upload, and removes staged files', async () => {
+test('verifies before upload, starts after upload, and removes staged files', async (t) => {
   const data = Buffer.from('G28\n')
   let body = data
   let uploads = 0
@@ -42,11 +43,51 @@ test('verifies before upload, starts after upload, and removes staged files', as
   })
   const printer = createHttpServer((req, res) => {
     uploads++
-    req.resume()
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
     req.on('end', () => {
+      const requestBody = Buffer.concat(chunks)
+      const fileHeader = requestBody.indexOf(
+        'Content-Type: application/octet-stream\r\n\r\n',
+      )
+      assert.notEqual(fileHeader, -1)
+      const fileStart =
+        fileHeader +
+        Buffer.byteLength('Content-Type: application/octet-stream\r\n\r\n')
+      const boundary = req.headers['content-type']?.split('boundary=')[1]
+      assert.ok(boundary)
+      const fileEnd = requestBody.indexOf(`\r\n--${boundary}`, fileStart)
+      assert.notEqual(fileEnd, -1)
+      const uploaded = requestBody.subarray(fileStart, fileEnd)
+      assert.deepEqual(uploaded, data)
+      const checksum = createHash('sha256').update(uploaded).digest('hex')
+      assert.ok(
+        requestBody.includes(
+          `name="checksum"\r\n\r\n${checksum}\r\n--${boundary}--\r\n`,
+        ),
+      )
       events.push('upload')
-      res.statusCode = rejectUpload ? 500 : 200
-      res.end()
+      if (rejectUpload) {
+        res.writeHead(500)
+        res.end()
+        return
+      }
+      res.writeHead(201, {
+        'content-type': 'application/json',
+        location: `/server/files/gcodes/${encodeURIComponent('test.gcode')}`,
+      })
+      res.end(
+        JSON.stringify({
+          item: {
+            root: 'gcodes',
+            path: 'test.gcode',
+            size: uploaded.byteLength,
+          },
+          action: 'create_file',
+          print_started: false,
+          print_queued: false,
+        }),
+      )
     })
   })
   source.listen(0, '127.0.0.1')
@@ -69,6 +110,7 @@ test('verifies before upload, starts after upload, and removes staged files', as
       origin: `http://127.0.0.1:${printerAddress.port}`,
     },
     directory,
+    trustedControlPlaneOrigin: `https://localhost:${sourceAddress.port}`,
     ca: cert,
     signal: new AbortController().signal,
     authorize: () => true,
@@ -77,7 +119,17 @@ test('verifies before upload, starts after upload, and removes staged files', as
     },
   }
   try {
+    // The second DNS answer must never be consulted by HTTPS after validation.
+    let resolutions = 0
+    const resolver = t.mock.method(dns, 'lookup', async () => {
+      if (++resolutions > 1) throw new Error('DNS rebound')
+      return [{ address: '127.0.0.1', family: 4 }]
+    })
     await fetchJobFile(input)
+    assert.equal(resolver.mock.callCount(), 1)
+    resolver.mock.mockImplementation(async () => [
+      { address: '127.0.0.1', family: 4 },
+    ])
     assert.deepEqual(events, ['upload', 'start'])
     assert.deepEqual(await readdir(directory), [])
     body = Buffer.from('bad!')
@@ -119,6 +171,7 @@ test('verifies before upload, starts after upload, and removes staged files', as
     assert.deepEqual(events, ['upload', 'start', 'upload'])
     assert.deepEqual(await readdir(directory), [])
   } finally {
+    t.mock.restoreAll()
     source.closeAllConnections()
     printer.closeAllConnections()
     await Promise.all([

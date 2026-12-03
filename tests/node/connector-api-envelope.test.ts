@@ -562,6 +562,38 @@ test('the authenticated inbox claim binds scope and its own offline lifetime', a
   assert.equal(f.sent.length, 1)
 })
 
+test('signed single-scope inbox controls remain compatible without replay proof', async (t) => {
+  const f = await fixture()
+  t.after(f.cleanup)
+  const authority = createOfflineAuthority()
+  authority.confirm(
+    { wall: f.now(), mono: f.runnerConfig.clock.monotonicNow() },
+    1,
+  )
+  const wire = await f.envelope(
+    { action: 'pause', args: {} },
+    { scope: 'control:basic', grant_epoch: f.now() },
+  )
+  const result = await receiveApiCommand(
+    f.runnerConfig,
+    {
+      v: 1,
+      t: 'connector.api-command',
+      wire,
+      scope: 'control:basic',
+      confirmed_at: f.now(),
+    },
+    {
+      signal: new AbortController().signal,
+      report: f.runnerConfig.report,
+      freshness: authority.freshness,
+    },
+  )
+  assert.equal(result.kind, 'completed')
+  assert.equal(f.sent.length, 1)
+  assert.equal(f.sent[0]?.action, 'pause')
+})
+
 test('signed jobs verify HTTPS files before upload and start once', async (t) => {
   const { createServer: httpsServer } = await import('node:https')
   const { createServer: httpServer } = await import('node:http')
@@ -586,11 +618,51 @@ test('signed jobs verify HTTPS files before upload and start once', async (t) =>
   const source = httpsServer({ cert, key }, (_req, res) => res.end(content))
   const printer = httpServer((req, res) => {
     uploads++
-    req.resume()
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
     req.on('end', () => {
+      const requestBody = Buffer.concat(chunks)
+      const fileHeader = requestBody.indexOf(
+        'Content-Type: application/octet-stream\r\n\r\n',
+      )
+      assert.notEqual(fileHeader, -1)
+      const fileStart =
+        fileHeader +
+        Buffer.byteLength('Content-Type: application/octet-stream\r\n\r\n')
+      const boundary = req.headers['content-type']?.split('boundary=')[1]
+      assert.ok(boundary)
+      const fileEnd = requestBody.indexOf(`\r\n--${boundary}`, fileStart)
+      assert.notEqual(fileEnd, -1)
+      const uploaded = requestBody.subarray(fileStart, fileEnd)
+      assert.deepEqual(uploaded, data)
+      const checksum = createHash('sha256').update(uploaded).digest('hex')
+      assert.ok(
+        requestBody.includes(
+          `name="checksum"\r\n\r\n${checksum}\r\n--${boundary}--\r\n`,
+        ),
+      )
       if (revokeOnUpload) f.state.grant = { ...f.state.grant, revoked: true }
-      res.statusCode = failUpload ? 500 : 200
-      res.end()
+      if (failUpload) {
+        res.writeHead(500)
+        res.end()
+        return
+      }
+      res.writeHead(201, {
+        'content-type': 'application/json',
+        location: `/server/files/gcodes/${encodeURIComponent('part.gcode')}`,
+      })
+      res.end(
+        JSON.stringify({
+          item: {
+            root: 'gcodes',
+            path: 'part.gcode',
+            size: uploaded.byteLength,
+          },
+          action: 'create_file',
+          print_started: false,
+          print_queued: false,
+        }),
+      )
     })
   })
   source.listen(0, '127.0.0.1')
@@ -614,6 +686,7 @@ test('signed jobs verify HTTPS files before upload and start once', async (t) =>
     ...f.runnerConfig,
     jobFiles: {
       directory,
+      trustedControlPlaneOrigin: `https://localhost:${sourceAddress.port}`,
       ca: cert,
       targetFor: () => ({
         backend: 'moonraker',

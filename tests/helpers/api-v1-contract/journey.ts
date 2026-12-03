@@ -6,7 +6,7 @@ import { createServer, type Server } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { text } from 'node:stream/consumers'
+import { buffer, text } from 'node:stream/consumers'
 import {
   API_ENVELOPE_ISSUER,
   decodeApiEnvelopeResultFrame,
@@ -33,6 +33,7 @@ import { ids, type freshWorld } from './world.ts'
 export async function openJourney(
   world: ReturnType<typeof freshWorld>,
   onCleanup: (cleanup: () => void | Promise<void>) => void,
+  uploadReceipt: 'verified' | 'unverified' = 'verified',
 ) {
   async function listen(server: Server, host = '127.0.0.1') {
     server.listen(0, '127.0.0.1')
@@ -71,10 +72,44 @@ export async function openJourney(
     'http://' +
     (await listen(
       createServer(async (req, res) => {
-        const body = await text(req)
+        const bytes = await buffer(req)
+        const body = bytes.toString()
         if (req.method === 'POST' && req.url === '/server/files/upload') {
           uploaded.push(body)
-          res.end()
+          const form = await new Response(new Uint8Array(bytes), {
+            headers: { 'content-type': req.headers['content-type'] ?? '' },
+          }).formData()
+          const received = form.get('file')
+          assert(received && typeof received !== 'string')
+          const receivedBytes = Buffer.from(await received.arrayBuffer())
+          assert.equal(form.get('root'), 'gcodes')
+          assert.equal(
+            form.get('checksum'),
+            createHash('sha256').update(receivedBytes).digest('hex'),
+          )
+          if (uploadReceipt === 'unverified') {
+            res.end()
+            return
+          }
+          res
+            .writeHead(201, {
+              'content-type': 'application/json',
+              location:
+                '/server/files/gcodes/' +
+                received.name.split('/').map(encodeURIComponent).join('/'),
+            })
+            .end(
+              JSON.stringify({
+                item: {
+                  root: 'gcodes',
+                  path: received.name,
+                  size: receivedBytes.length,
+                },
+                action: 'create_file',
+                print_started: false,
+                print_queued: false,
+              }),
+            )
           return
         }
         const next = states[executed.length]
@@ -143,6 +178,7 @@ export async function openJourney(
               jobFiles: {
                 directory,
                 ca: cert,
+                trustedControlPlaneOrigin: `https://${source}`,
                 targetFor: () => ({
                   backend: 'moonraker',
                   origin: printerOrigin,

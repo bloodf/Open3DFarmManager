@@ -74,3 +74,35 @@ test('0090 retains its shipped catalog checksum and declares network_deleted onl
     /Shipped 0090_review_601_retention down SQL changed/,
   )
 })
+
+test('0056 retains shipped SQL and refuses rollback of retained client references', async () => {
+  const library = (await loadMigrationCatalog()).find(
+    ({ id }) => id === '0056_print_library',
+  )
+  assert.ok(library)
+  assert.equal(
+    library.checksum,
+    '05a7769928f3fc8f47c25da0814d80e427d126cc65874fb78a9ffed449ff4082',
+  )
+  const original = { ...library }
+  const guard = `DO $$
+BEGIN
+  IF to_regclass('farm.library_version_client_references') IS NOT NULL THEN
+    LOCK TABLE farm.library_version_client_references IN ACCESS EXCLUSIVE MODE;
+    IF EXISTS (SELECT 1 FROM farm.library_version_client_references) THEN
+      RAISE EXCEPTION 'Print library rollback refused: client references retained';
+    END IF;
+    DROP TABLE farm.library_version_client_references;
+  END IF;
+END
+$$;
+`
+  assert.equal(executableMigrationSql(library, 'down'), guard + original.down)
+  assert.equal(executableMigrationSql(library, 'up'), original.up)
+  assert.deepEqual(library, original)
+  assert.throws(
+    () =>
+      executableMigrationSql({ ...library, down: library.down + '\n' }, 'down'),
+    /Shipped 0056_print_library down SQL changed/,
+  )
+})

@@ -27,6 +27,11 @@ vi.mock('nuxt/server', async () => {
   }
   return {
     createError: h3.createError,
+    deleteCookie: (
+      event: object,
+      name: string,
+      options: Parameters<typeof h3.deleteCookie>[2],
+    ) => h3.deleteCookie(nativeEvent(event), name, options),
     getCookie: (event: object, name: string) =>
       h3.getCookie(nativeEvent(event), name),
     getRequestIP: (event: object) => h3.getRequestIP(nativeEvent(event)),
@@ -176,6 +181,48 @@ test('Google link flow verifies email through the mock provider', async () => {
   })
 })
 
+test.each([undefined, '', 'too-short'])(
+  'HTTP Google callback fails closed with an invalid transaction password: %s',
+  async (password) => {
+    const link = vi.fn()
+    boundary.runtime.mockReturnValue({
+      origin: 'https://farm.example.test',
+      cookie: { password },
+      signInProviders: {
+        runtimeCredentials: async () => ({
+          issuer: GOOGLE_PROVIDER_PRESET.issuer,
+          clientId: 'google-client',
+          clientSecret: 'test-secret',
+        }),
+      },
+      identities: { link },
+    })
+    boundary.configuration.mockClear()
+    boundary.finish.mockClear()
+    const app = createApp()
+    app.use(
+      defineEventHandler(async (event) => {
+        const portable = {
+          req: toWebRequest(event),
+          res: { headers: new Headers(), status: 200 },
+        }
+        boundary.events.set(portable, event)
+        await googleCallback(portable)
+      }),
+    )
+    const response = await toWebHandler(app)(
+      new Request(
+        'https://farm.example.test/api/auth/google/callback?state=state&code=code',
+      ),
+    )
+    expect(response.status).toBe(503)
+    expect(response.headers.getSetCookie()).toEqual([])
+    expect(boundary.configuration).not.toHaveBeenCalled()
+    expect(boundary.finish).not.toHaveBeenCalled()
+    expect(link).not.toHaveBeenCalled()
+  },
+)
+
 test.each(['missing', 'revoked', 'different', 'current', 'already'] as const)(
   'HTTP Google callback binds linking to the current session: %s',
   async (session) => {
@@ -280,6 +327,11 @@ test.each(['missing', 'revoked', 'different', 'current', 'already'] as const)(
       .find((value) => value.startsWith('__Host-open3dfarmmanager-google='))
     expect(cleared).toContain('__Host-open3dfarmmanager-google=;')
     expect(cleared).toContain('Max-Age=0')
+    expect(cleared).toContain('Path=/')
+    expect(cleared).toContain('HttpOnly')
+    expect(cleared).toContain('Secure')
+    expect(cleared).toContain('SameSite=Lax')
+    expect(cleared).not.toMatch(/Domain=/i)
     expect(boundary.finish).toHaveBeenCalledTimes(valid ? 1 : 0)
     expect(link).toHaveBeenCalledTimes(session === 'current' ? 1 : 0)
     if (session !== 'missing')

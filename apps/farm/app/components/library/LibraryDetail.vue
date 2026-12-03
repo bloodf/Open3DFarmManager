@@ -206,13 +206,24 @@ async function remove(id: string) {
   const farmId = props.farmId
   const context = detailContext
   const key = JSON.stringify([farmId, itemId, id])
-  if (!open.value || !itemId || !props.canManage || deleteOutcomeUnknown.value || pendingDelete.value !== id || activeDeletes.has(key)) return
+  if (
+    !open.value ||
+    !itemId ||
+    !props.canManage ||
+    deleteOutcomeUnknown.value ||
+    pendingDelete.value !== id ||
+    activeDeletes.has(key)
+  )
+    return
   activeDeletes.add(key)
   deleting.value = true
   error.value = ''
   status.value = 'Excluindo versão…'
   const isCurrent = () =>
-    open.value && detailContext === context && props.farmId === farmId && props.item?.id === itemId
+    open.value &&
+    detailContext === context &&
+    props.farmId === farmId &&
+    props.item?.id === itemId
   try {
     await $fetch(`/api/farms/${farmId}/library/versions/${id}`, {
       method: 'DELETE',
@@ -233,7 +244,8 @@ async function remove(id: string) {
     if (!isCurrent()) return
     status.value = ''
     deleteOutcomeUnknown.value = true
-    error.value = 'Não foi possível confirmar a exclusão. Atualize o histórico para verificar a situação da versão.'
+    error.value =
+      'Não foi possível confirmar a exclusão. Atualize o histórico para verificar a situação da versão.'
     pendingDelete.value = ''
   } finally {
     activeDeletes.delete(key)
@@ -257,11 +269,15 @@ async function uploaded() {
       :can-manage="canManage"
       @changed="metadataSaved"
     />
-    <p v-if="status" ref="deleteStatus" role="status" tabindex="-1">{{ status }}</p>
+    <p v-if="status" ref="deleteStatus" role="status" tabindex="-1">
+      {{ status }}
+    </p>
     <p v-if="error && !loading && versions.length" role="alert" class="error">
       {{ error }}
     </p>
-    <Button v-if="deleteOutcomeUnknown && !loading" @click="load">Atualizar histórico</Button>
+    <Button v-if="deleteOutcomeUnknown && !loading" @click="load"
+      >Atualizar histórico</Button
+    >
     <div v-if="loading" aria-busy="true"><Skeleton /><Skeleton /></div>
     <ErrorState
       v-else-if="error && !versions.length"
@@ -326,10 +342,15 @@ async function uploaded() {
             "
           >
             <template v-if="pendingDelete === row.id">
-              <Button class="ops-danger" :disabled="deleting" @click="remove(row.id)"
+              <Button
+                class="ops-danger"
+                :disabled="deleting"
+                @click="remove(row.id)"
                 >Confirmar exclusão</Button
               >
-              <Button :disabled="deleting" @click="pendingDelete = ''">Cancelar</Button>
+              <Button :disabled="deleting" @click="pendingDelete = ''"
+                >Cancelar</Button
+              >
             </template>
             <Button
               v-else

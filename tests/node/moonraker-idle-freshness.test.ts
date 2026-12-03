@@ -66,7 +66,10 @@ async function fixture(t: TestContext) {
   })
   const controller = new AbortController()
   const subscription = createMoonrakerSubscription({
-    assignment: { printerKey: 'idle', origin: `http://127.0.0.1:${server.port}` },
+    assignment: {
+      printerKey: 'idle',
+      origin: `http://127.0.0.1:${server.port}`,
+    },
     allowedOrigins: [`http://127.0.0.1:${server.port}`],
     limits: {
       maxMessageBytes: 8192,
@@ -156,7 +159,11 @@ test('elapsed time, unchanged deltas and disconnect cannot refresh without new c
   const first = runtime.snapshots()[0]!
   runtime.advance(61_000)
   await delay(10)
-  assert.equal(runtime.snapshots().length, 1, 'No timer-only cached publication')
+  assert.equal(
+    runtime.snapshots().length,
+    1,
+    'No timer-only cached publication',
+  )
   await runtime.delta(131_000)
   assert.equal(
     runtime.snapshots().length,

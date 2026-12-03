@@ -257,9 +257,12 @@ async function withJourney(
         telemetryDelivered: seen.telemetryDelivered,
         terminalReason:
           seen.terminalReason === null ||
-          ['deadline', 'auth-deadline', 'context-expired', 'lease-expired'].includes(
-            seen.terminalReason,
-          )
+          [
+            'deadline',
+            'auth-deadline',
+            'context-expired',
+            'lease-expired',
+          ].includes(seen.terminalReason)
             ? seen.terminalReason
             : 'other',
         settled: seen.settled,

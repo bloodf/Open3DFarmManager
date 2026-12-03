@@ -154,11 +154,16 @@ export async function googleCallback(event: AuthEvent): Promise<void> {
       'google:' +
         (getRequestIP(event, { xForwardedFor: false }) ?? 'unknown-source'),
     )
-    const config = await oidcConfiguration(settings)
     const incoming = new URL(event.req.url, settings.redirectUri)
     const callback = oidcCallbackUrl(settings.redirectUri, incoming)
     if (linkAccountId) {
+      const current = await authenticatedSession(event, runtime)
+      if (current.accountId !== linkAccountId) {
+        redirect(event, linkFail)
+        return
+      }
       if (!runtime.oidc || !runtime.identities) throw unavailable()
+      const config = await oidcConfiguration(settings)
       const identity = await finishGoogleAuthorization(config, callback, {
         state,
         nonce,
@@ -176,6 +181,7 @@ export async function googleCallback(event: AuthEvent): Promise<void> {
       redirect(event, runtime.origin + '/conta#google=vinculado')
       return
     }
+    const config = await oidcConfiguration(settings)
     const decision = await completeGoogleSignIn(
       config,
       callback,

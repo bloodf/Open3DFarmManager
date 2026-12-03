@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { discovery, None, type Configuration } from 'openid-client'
 import type { OidcSettings } from './oidc-config.ts'
 
@@ -9,8 +10,13 @@ export function oidcConfiguration(
   settings: OidcSettings,
 ): Promise<Configuration> {
   const secret = settings.clientSecret
-  const key =
-    settings.issuer + '\n' + settings.clientId + '\n' + (secret ? '1' : '0')
+  const key = JSON.stringify([
+    settings.issuer,
+    settings.clientId,
+    secret === undefined
+      ? null
+      : createHash('sha256').update(secret).digest('hex'),
+  ])
   if (pending && pendingKey === key) return pending
   pendingKey = key
   const next = discovery(

@@ -562,6 +562,38 @@ test('the authenticated inbox claim binds scope and its own offline lifetime', a
   assert.equal(f.sent.length, 1)
 })
 
+test('signed single-scope inbox controls remain compatible without replay proof', async (t) => {
+  const f = await fixture()
+  t.after(f.cleanup)
+  const authority = createOfflineAuthority()
+  authority.confirm(
+    { wall: f.now(), mono: f.runnerConfig.clock.monotonicNow() },
+    1,
+  )
+  const wire = await f.envelope(
+    { action: 'pause', args: {} },
+    { scope: 'control:basic', grant_epoch: f.now() },
+  )
+  const result = await receiveApiCommand(
+    f.runnerConfig,
+    {
+      v: 1,
+      t: 'connector.api-command',
+      wire,
+      scope: 'control:basic',
+      confirmed_at: f.now(),
+    },
+    {
+      signal: new AbortController().signal,
+      report: f.runnerConfig.report,
+      freshness: authority.freshness,
+    },
+  )
+  assert.equal(result.kind, 'completed')
+  assert.equal(f.sent.length, 1)
+  assert.equal(f.sent[0]?.action, 'pause')
+})
+
 test('signed jobs verify HTTPS files before upload and start once', async (t) => {
   const { createServer: httpsServer } = await import('node:https')
   const { createServer: httpServer } = await import('node:http')

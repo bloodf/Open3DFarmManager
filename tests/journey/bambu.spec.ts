@@ -356,7 +356,7 @@ if (journeyEnabled())
         await page.getByRole('tab', { name: 'Timelapse' }).click()
         await expect(alerts).toBeVisible()
         const commandCount = simulator().requests.length
-        const running = page.getByText('Imprimindo', { exact: true }).first()
+        const running = page.getByText(/^Imprimindo(?: — .+)?$/).first()
         await expect(running).toBeVisible()
 
         simulator().control.setAlarmReport({

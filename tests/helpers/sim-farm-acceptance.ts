@@ -165,8 +165,7 @@ async function writePrinterCountDiagnostic(
   scope: { farmId: string; agentId: string },
   workDir: string,
 ): Promise<void> {
-  const rows =
-    await admin`WITH events AS (
+  const rows = await admin`WITH events AS (
       SELECT event_id, payload,
         COALESCE((payload#>>'{state,observedAt}')::numeric, (payload#>>'{transition,observedAt}')::numeric, (payload#>>'{inventory,observedAt}')::numeric, (payload->>'queuedAt')::numeric) AS event_time
       FROM farm.telemetry_events WHERE agent_id=${scope.agentId}::uuid AND farm_id=${scope.farmId}::uuid

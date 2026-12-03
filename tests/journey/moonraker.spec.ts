@@ -6,6 +6,7 @@ import {
   startJourneyHarness,
   type JourneyHarness,
 } from './harness.ts'
+import { recordJourneyDiagnostics } from './journey-diagnostics.ts'
 
 const FILE = 'journey.gcode'
 
@@ -314,6 +315,226 @@ const PRINT_CALLS = [
   'printer.gcode.script',
 ] as const
 
+// Failure correlation only: it reads observations and never drives the page,
+// the fixture or the Connector. The attachment holds fixed names, booleans and
+// counts; every value outside these lists is dropped or reported as `other`.
+const STAGE_LIMIT = 64
+const PATHNAMES = new Set(['/', '/login', '/farm', '/arquivos', '/historico'])
+const DIAGNOSTIC_KINDS = new Set([
+  'credential-expired',
+  'delivery',
+  'drain-loss',
+  'file-list-failed',
+  'pause-admitted',
+  'pause-audit-failed',
+  'pause-authority-confirm-refused',
+  'pause-authority-stale',
+  'pause-close-stalled',
+  'pause-denied',
+  'pause-failed',
+  'pause-listening',
+  'pause-outcome',
+  'pause-terminal',
+  'readonly-admitted',
+  'readonly-listening',
+  'readonly-terminal',
+  'storage-degraded',
+  'storage-recovered',
+  'telemetry-batch-refused',
+  'telemetry-entry-dropped',
+  'unavailable',
+])
+const DIAGNOSTIC_REASONS = new Set([
+  // Relay admission and dispatch.
+  'aborted',
+  'applied',
+  'busy',
+  'closed',
+  'deadline',
+  'driver-contract',
+  'error',
+  'expired',
+  'expired-or-inactive',
+  'guard-denied',
+  'invalid-admission',
+  'invalid-authority',
+  'invalid-command',
+  'invalid-proof',
+  'replay',
+  'revoked',
+  'rpc-unknown',
+  'scope',
+  'scope-mismatch',
+  'signature',
+  'signature-rejected',
+  'state',
+  'state-unconfirmed',
+  'storage',
+  'unknown-peer',
+  'unsupported-action',
+  'untrusted-issuer',
+  // Inbox and signalling termination.
+  'admission-callback',
+  'context-expired',
+  'disposed',
+  'invalid-data-send',
+  'invalid-phase-send',
+  'invalid-server-frame',
+  'late-peer',
+  'lease-expired',
+  'open-failed',
+  'proofs-ready-callback',
+  'receive-capacity',
+  'runtime-stopped',
+  'runtime-terminal',
+  'send-failed',
+  'socket-closed',
+  'socket-error',
+  'socket-start',
+  'socket-write',
+  'unclassified',
+  'unexpected-admission',
+  // Pause failure, stale authority and collection.
+  'clock',
+  'connecting',
+  'credential',
+  'invalid-response',
+  'journal',
+  'not-ready',
+  'offline',
+  'runtime',
+  'stale',
+  'unsupported-protocol',
+])
+const CONTROL_COUNTERS = [
+  ...PRINT_CALLS,
+  'HTTP GET /server/files/list',
+  'HTTP POST /server/files/upload',
+] as const
+
+type CorrelationStage =
+  | 'navigation'
+  | 'printing-start'
+  | 'printing-reported'
+  | `${keyof typeof RESULT}-${'start' | 'not-sent' | 'confirm' | 'result'}`
+  | 'inbox-wait'
+  | 'inbox-ready'
+  | 'upload-start'
+  | 'upload-telemetry'
+  | 'files-open'
+  | 'files-ready'
+  | 'list-click'
+  | 'list-ok'
+  | 'list-undone'
+  | 'upload-click'
+  | 'upload-result'
+  | 'upload-stored'
+  | 'failure'
+
+function failureCorrelation() {
+  const browser = recordJourneyDiagnostics()
+  const stages: object[] = []
+  let sequence = 0
+  let journey: JourneyHarness | undefined
+
+  const flag = (value: unknown) => (typeof value === 'boolean' ? value : null)
+  const count = (value: unknown) =>
+    Number.isSafeInteger(value) ? (value as number) : null
+  const listed = (values: ReadonlySet<string>, value: string) =>
+    values.has(value) ? value : 'other'
+  const pathname = () => {
+    try {
+      return journey
+        ? listed(PATHNAMES, new URL(journey.ownerPage.url()).pathname)
+        : null
+    } catch {
+      return 'other'
+    }
+  }
+  const counters = () => {
+    try {
+      if (!journey) return null
+      const seen = journey.simulatorObservation()
+      const calls = journey.printer.calls()
+      return {
+        inbox: {
+          ready: flag(seen.pauseInboxReady),
+          listened: count(seen.pauseInboxes),
+        },
+        admission: {
+          admitted: count(seen.admitted),
+          listening: count(seen.listening),
+          terminalReason:
+            seen.terminalReason === null
+              ? null
+              : listed(DIAGNOSTIC_REASONS, seen.terminalReason),
+        },
+        telemetry: {
+          queued: count(seen.queued),
+          delivered: count(seen.telemetryDelivered),
+          retained: count(seen.telemetryRetained),
+        },
+        control: Object.fromEntries(
+          CONTROL_COUNTERS.map((name) => [name, count(calls[name] ?? 0)]),
+        ),
+        runtime: { failure: flag(seen.failure), settled: flag(seen.settled) },
+      }
+    } catch {
+      return null
+    }
+  }
+  const recent = () => {
+    try {
+      return (journey?.simulatorObservation().recent ?? []).map((entry) => {
+        const split = entry.indexOf(':')
+        if (split < 0) return { kind: listed(DIAGNOSTIC_KINDS, entry) }
+        return {
+          kind: listed(DIAGNOSTIC_KINDS, entry.slice(0, split)),
+          reason: listed(DIAGNOSTIC_REASONS, entry.slice(split + 1)),
+        }
+      })
+    } catch {
+      return null
+    }
+  }
+  const mark = (stage: CorrelationStage) => {
+    stages.push({
+      sequence: ++sequence,
+      atMs: Math.round(performance.now()),
+      stage,
+      pathname: pathname(),
+      counters: counters(),
+    })
+    if (stages.length > STAGE_LIMIT) stages.shift()
+  }
+
+  return {
+    mark,
+    watch(harness: JourneyHarness) {
+      journey = harness
+      const page = harness.ownerPage
+      browser.watch('owner', page)
+      page.on('framenavigated', (frame) => {
+        if (frame === page.mainFrame()) mark('navigation')
+      })
+    },
+    /** Never throws: the caller rethrows the journey's own error. */
+    async attach(): Promise<void> {
+      try {
+        const testInfo = test.info()
+        mark('failure')
+        await testInfo.attach('moonraker-correlation.json', {
+          body: JSON.stringify({ stages, recent: recent() }, null, 2),
+          contentType: 'application/json',
+        })
+        await browser.attach(testInfo)
+      } catch {
+        // Diagnostic failure must not mask the journey failure.
+      }
+    },
+  }
+}
+
 const lifecycleProfiles = [
   { name: 'journey: Moonraker lifecycle controls' },
   {
@@ -326,6 +547,7 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
   test.describe(profile.name, () => {
     test.describe.configure({ mode: 'serial' })
     let harness: JourneyHarness | undefined
+    const correlation = failureCorrelation()
 
     const started = () => {
       if (!harness) throw new Error('Harness did not start')
@@ -358,6 +580,7 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
     let inboxesUsed = 0
     async function controlInbox() {
       const observe = () => started().simulatorObservation()
+      correlation.mark('inbox-wait')
       await expect
         .poll(
           () => {
@@ -368,6 +591,7 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
         )
         .toBe(true)
       inboxesUsed = observe().pauseInboxes
+      correlation.mark('inbox-ready')
     }
 
     async function lifecycle(
@@ -385,6 +609,7 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
         name: confirm,
         exact: true,
       })
+      correlation.mark(`${action}-start`)
       for (let attempt = 1; ; attempt++) {
         await controlInbox()
         await expect(button(page, label)).toHaveAttribute(
@@ -402,14 +627,17 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
         }).toPass({ timeout: 45_000 })
         if (await confirmation.isEnabled()) break
         // Fail-closed before any send: nothing reached the printer.
+        correlation.mark(`${action}-not-sent`)
         expect(attempt, (await status.textContent()) ?? '').toBeLessThan(4)
         await dialog
           .getByRole('button', { name: 'Fechar', exact: true })
           .click()
         await expect(dialog).toBeHidden()
       }
+      correlation.mark(`${action}-confirm`)
       await confirmation.click()
       await expect(status).toHaveText(RESULT[action], { timeout: 45_000 })
+      correlation.mark(`${action}-result`)
       await dialog.getByRole('button', { name: 'Fechar', exact: true }).click()
       await expect(dialog).toBeHidden()
     }
@@ -423,6 +651,7 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
         signedControl: true,
         ...('moonraker' in profile ? { moonraker: profile.moonraker } : {}),
       })
+      correlation.watch(harness)
     })
 
     test.afterAll(async () => {
@@ -462,43 +691,50 @@ for (const profile of journeyEnabled() ? lifecycleProfiles : [])
       const journey = started()
       const page = journey.ownerPage
       const row = printerRow(page)
-      journey.printer.update({ state: 'printing', progress: 0.25 })
-      await reportedState(row, 'Imprimindo')
-      await expect(button(page, 'Pausar')).toHaveAttribute(
-        'aria-disabled',
-        'false',
-        { timeout: 30_000 },
-      )
-      await expect(button(page, 'Retomar')).toHaveAttribute(
-        'aria-disabled',
-        'true',
-      )
-      await expect(button(page, 'Cancelar')).toHaveAttribute(
-        'aria-disabled',
-        'false',
-      )
+      try {
+        correlation.mark('printing-start')
+        journey.printer.update({ state: 'printing', progress: 0.25 })
+        await reportedState(row, 'Imprimindo')
+        correlation.mark('printing-reported')
+        await expect(button(page, 'Pausar')).toHaveAttribute(
+          'aria-disabled',
+          'false',
+          { timeout: 30_000 },
+        )
+        await expect(button(page, 'Retomar')).toHaveAttribute(
+          'aria-disabled',
+          'true',
+        )
+        await expect(button(page, 'Cancelar')).toHaveAttribute(
+          'aria-disabled',
+          'false',
+        )
 
-      await lifecycle(page, 'pause', 'Pausar', 'Confirmar pausa')
-      expect(journey.printer.model().state).toBe('paused')
-      expect(written()).toMatchObject({
-        'printer.print.pause': 1,
-        'printer.print.resume': 0,
-        'printer.print.cancel': 0,
-      })
-      await reportedState(row, 'Pausada')
-      await expect(button(page, 'Pausar')).toHaveAttribute(
-        'aria-disabled',
-        'true',
-      )
+        await lifecycle(page, 'pause', 'Pausar', 'Confirmar pausa')
+        expect(journey.printer.model().state).toBe('paused')
+        expect(written()).toMatchObject({
+          'printer.print.pause': 1,
+          'printer.print.resume': 0,
+          'printer.print.cancel': 0,
+        })
+        await reportedState(row, 'Pausada')
+        await expect(button(page, 'Pausar')).toHaveAttribute(
+          'aria-disabled',
+          'true',
+        )
 
-      await lifecycle(page, 'resume', 'Retomar', 'Confirmar retomada')
-      expect(journey.printer.model().state).toBe('printing')
-      expect(written()).toMatchObject({
-        'printer.print.pause': 1,
-        'printer.print.resume': 1,
-        'printer.print.cancel': 0,
-      })
-      await reportedState(row, 'Imprimindo')
+        await lifecycle(page, 'resume', 'Retomar', 'Confirmar retomada')
+        expect(journey.printer.model().state).toBe('printing')
+        expect(written()).toMatchObject({
+          'printer.print.pause': 1,
+          'printer.print.resume': 1,
+          'printer.print.cancel': 0,
+        })
+        await reportedState(row, 'Imprimindo')
+      } catch (error) {
+        await correlation.attach()
+        throw error
+      }
     })
 
     test('cancel ends the job and nothing else is written', async () => {
@@ -555,6 +791,7 @@ if (journeyEnabled())
   test.describe('journey: Moonraker file upload', () => {
     test.describe.configure({ mode: 'serial' })
     let harness: JourneyHarness | undefined
+    const correlation = failureCorrelation()
 
     const started = () => {
       if (!harness) throw new Error('Harness did not start')
@@ -574,6 +811,7 @@ if (journeyEnabled())
     let inboxesUsed = 0
     async function controlInbox() {
       const observe = () => started().simulatorObservation()
+      correlation.mark('inbox-wait')
       await expect
         .poll(
           () => {
@@ -584,11 +822,13 @@ if (journeyEnabled())
         )
         .toBe(true)
       inboxesUsed = observe().pauseInboxes
+      correlation.mark('inbox-ready')
     }
 
     /** Opens the files page with the journey printer selected. */
     async function openFiles(page: Page) {
       const journey = started()
+      correlation.mark('files-open')
       await page.goto(journey.origin + '/arquivos', {
         waitUntil: 'domcontentloaded',
       })
@@ -603,6 +843,7 @@ if (journeyEnabled())
       await expect(page.locator('#files-upload')).toBeEnabled({
         timeout: 45_000,
       })
+      correlation.mark('files-ready')
     }
 
     // Listing is read-only and can be retried on a fresh control session.
@@ -620,9 +861,11 @@ if (journeyEnabled())
         await expect(page.locator('#files-upload')).toBeEnabled({
           timeout: 45_000,
         })
+        correlation.mark('list-click')
         await page.getByRole('button', { name: label, exact: true }).click()
         await expect(status).toHaveText(settled, { timeout: 60_000 })
         const text = (await status.textContent()) ?? ''
+        correlation.mark(text === result ? 'list-ok' : 'list-undone')
         if (text === result) return
         expect(attempt, text).toBeLessThan(5)
       }
@@ -636,6 +879,7 @@ if (journeyEnabled())
         openFarmInspector: true,
         signedControl: true,
       })
+      correlation.watch(harness)
     })
 
     test.afterAll(async () => {
@@ -649,7 +893,9 @@ if (journeyEnabled())
       const journey = started()
       const page = journey.ownerPage
       try {
+        correlation.mark('upload-start')
         await journey.expectLiveTelemetry()
+        correlation.mark('upload-telemetry')
         // Safe idle: uploading needs no running job, and none is touched.
         journey.printer.update({ state: 'standby', progress: 0 })
         await openFiles(page)
@@ -670,12 +916,14 @@ if (journeyEnabled())
         await expect(page.locator('#files-upload')).toBeEnabled({
           timeout: 45_000,
         })
+        correlation.mark('upload-click')
         await page
           .getByRole('button', { name: 'Enviar arquivo', exact: true })
           .click()
         await expect(page.getByRole('status').last()).toHaveText(UPLOADED, {
           timeout: 60_000,
         })
+        correlation.mark('upload-result')
 
         // The fixture's own upload endpoint stored exactly what the browser
         // sent, under the name it sent.
@@ -692,6 +940,7 @@ if (journeyEnabled())
           size: UPLOAD_BYTES.length,
         })
         expect(stored?.content.equals(UPLOAD_BYTES)).toBe(true)
+        correlation.mark('upload-stored')
 
         // A fresh page forgets the local post-upload entry, so the listing
         // below can only come from the printer.
@@ -731,6 +980,7 @@ if (journeyEnabled())
           JSON.stringify(journey.simulatorObservation()),
           journey.appLog(),
         )
+        await correlation.attach()
         throw error
       }
     })

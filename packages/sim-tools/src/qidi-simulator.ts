@@ -1,5 +1,63 @@
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+
+type Upload =
+  | { ok: true; key: string; path: string; size: number; content: Buffer }
+  | { ok: false; status: number; body?: string }
+
+/**
+ * Reads Moonraker's upload form: a file part plus the optional root, path and
+ * checksum fields. The checksum carries the SHA256 of the file bytes and is
+ * verified before the file is committed.
+ * https://moonraker.readthedocs.io/en/latest/external_api/file_manager/
+ */
+async function readUpload(contentType: string, bytes: Buffer): Promise<Upload> {
+  const form = await new Response(new Uint8Array(bytes), {
+    headers: { 'content-type': contentType },
+  })
+    .formData()
+    .catch(() => undefined)
+  if (!form) return { ok: false, status: 400 }
+  const file = form.get('file')
+  if (
+    form.get('root') !== 'gcodes' ||
+    form.has('print') ||
+    !(file instanceof File)
+  ) {
+    return { ok: false, status: 400 }
+  }
+  const content = Buffer.from(await file.arrayBuffer())
+  const directory = form.get('path')
+  const path =
+    typeof directory === 'string' && directory
+      ? `${directory.replace(/^\/+/, '')}/${file.name}`
+      : file.name
+  const parts = path.split('/')
+  // A path that walks out of the root is refused before anything is stored.
+  if (parts.some((part) => part === '' || part === '.' || part === '..'))
+    return { ok: false, status: 400 }
+  const checksum = form.get('checksum')
+  if (typeof checksum === 'string' && checksum) {
+    const digest = createHash('sha256').update(content).digest('hex')
+    if (checksum.toLowerCase() !== digest)
+      return {
+        ok: false,
+        status: 422,
+        body: JSON.stringify({
+          code: 422,
+          message: 'File checksum mismatch',
+        }),
+      }
+  }
+  return {
+    ok: true,
+    key: parts.map((part) => encodeURIComponent(part)).join('/'),
+    path,
+    size: content.byteLength,
+    content,
+  }
+}
 
 /** Moonraker HTTP simulator. Its ephemeral listener is loopback-only. */
 export async function startQidiSimulator(fixtures: {
@@ -8,10 +66,14 @@ export async function startQidiSimulator(fixtures: {
   history: unknown
   snapshot: Uint8Array
 }) {
-  let fault: 'disconnect' | 'timeout' | 'malformed' | undefined
+  // 'incomplete-receipt' only affects the upload response: the file is
+  // stored, but its confirmation never arrives intact.
+  let fault:
+    'disconnect' | 'timeout' | 'malformed' | 'incomplete-receipt' | undefined
   const requests: string[] = []
   const uploads: string[] = []
   const files = new Map<string, Buffer>()
+  let origin = ''
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     requests.push(`${request.method} ${request.url}`)
@@ -36,31 +98,41 @@ export async function startQidiSimulator(fixtures: {
       const chunks: Buffer[] = []
       for await (const chunk of request) chunks.push(chunk)
       const bytes = Buffer.concat(chunks)
-      try {
-        const form = await new Response(new Uint8Array(bytes), {
-          headers: { 'content-type': request.headers['content-type'] ?? '' },
-        }).formData()
-        const file = form.get('file')
-        if (
-          form.get('root') !== 'gcodes' ||
-          form.has('print') ||
-          !(file instanceof File)
-        ) {
-          response.writeHead(400).end()
-          return
-        }
-        files.set(
-          encodeURIComponent(file.name),
-          Buffer.from(await file.arrayBuffer()),
-        )
-      } catch {
-        response.writeHead(400).end()
+      const upload = await readUpload(
+        request.headers['content-type'] ?? '',
+        bytes,
+      )
+      if (!upload.ok) {
+        if (upload.body)
+          response
+            .writeHead(upload.status, { 'content-type': 'application/json' })
+            .end(upload.body)
+        else response.writeHead(upload.status).end()
         return
       }
+      files.set(upload.key, upload.content)
       uploads.push(bytes.toString())
+      if (fault === 'incomplete-receipt') {
+        response
+          .writeHead(201, { 'content-type': 'application/json; charset=UTF-8' })
+          .end('{"item":{"root":"gcodes"')
+        return
+      }
+      // Moonraker answers a stored upload with 201 and the bare result, plus a
+      // Location header that points at the stored file.
       response
-        .writeHead(201, { 'content-type': 'application/json' })
-        .end(JSON.stringify({ result: { print_started: false } }))
+        .writeHead(201, {
+          'content-type': 'application/json; charset=UTF-8',
+          location: `${origin}/server/files/gcodes/${upload.key}`,
+        })
+        .end(
+          JSON.stringify({
+            item: { root: 'gcodes', path: upload.path, size: upload.size },
+            action: 'create_file',
+            print_started: false,
+            print_queued: false,
+          }),
+        )
       return
     }
     if (request.method !== 'GET') {
@@ -132,8 +204,9 @@ export async function startQidiSimulator(fixtures: {
   const address = server.address()
   if (!address || typeof address === 'string')
     throw new Error('Expected TCP listener')
+  origin = `http://127.0.0.1:${address.port}`
   return {
-    origin: `http://127.0.0.1:${address.port}`,
+    origin,
     requests,
     uploads,
     setFault(value: typeof fault) {

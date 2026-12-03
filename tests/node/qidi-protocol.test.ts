@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +10,7 @@ import fixture from '../fixtures/qidi/moonraker.json' with { type: 'json' }
 
 // Marker-only payload exercises the adapter's framing check, not JPEG decoding.
 const snapshot = Buffer.from([0xff, 0xd8, 0xff, 0xd9])
+const apiKey = 'fixture-key'
 
 test('Qidi Moonraker reads and upload over loopback', async (t) => {
   const simulator = await startQidiSimulator({ ...fixture, snapshot })
@@ -111,4 +113,114 @@ test('Qidi read failures and absent objects are surfaced', async (t) => {
     createQidiAdapter({ ...options, timeoutMs: 150 }).discover(),
     { reason: 'timeout' },
   )
+})
+
+test('Qidi upload answers with the canonical Moonraker receipt', async (t) => {
+  const simulator = await startQidiSimulator({ ...fixture, snapshot })
+  t.after(() => simulator.close())
+  const { origin } = simulator
+  const content = Buffer.from('; receipt fixture\n')
+  const digest = createHash('sha256').update(content).digest('hex')
+  const upload = (name: string, fields: Record<string, string> = {}) => {
+    const form = new FormData()
+    form.set('root', 'gcodes')
+    form.set(
+      'file',
+      new Blob([content], { type: 'application/octet-stream' }),
+      name,
+    )
+    for (const [key, value] of Object.entries(fields)) form.set(key, value)
+    return fetch(`${origin}/server/files/upload`, {
+      method: 'POST',
+      headers: { 'X-Api-Key': apiKey },
+      body: form,
+    })
+  }
+  const stored = async (name: string) => {
+    const response = await fetch(
+      `${origin}/server/files/gcodes/${encodeURIComponent(name)}`,
+      { headers: { 'X-Api-Key': apiKey } },
+    )
+    return { status: response.status, body: await response.text() }
+  }
+
+  const receipt = await upload('receipt.gcode')
+  assert.equal(receipt.status, 201)
+  assert.equal(
+    receipt.headers.get('content-type'),
+    'application/json; charset=UTF-8',
+  )
+  assert.equal(
+    receipt.headers.get('location'),
+    `${origin}/server/files/gcodes/receipt.gcode`,
+  )
+  // Moonraker answers with the bare result, not a wrapper.
+  assert.deepEqual(await receipt.json(), {
+    item: { root: 'gcodes', path: 'receipt.gcode', size: content.byteLength },
+    action: 'create_file',
+    print_started: false,
+    print_queued: false,
+  })
+  assert.deepEqual(await stored('receipt.gcode'), {
+    status: 200,
+    body: content.toString(),
+  })
+
+  const verified = await upload('verified.gcode', { checksum: digest })
+  assert.equal(verified.status, 201)
+  assert.deepEqual(await verified.json(), {
+    item: { root: 'gcodes', path: 'verified.gcode', size: content.byteLength },
+    action: 'create_file',
+    print_started: false,
+    print_queued: false,
+  })
+  assert.deepEqual(await stored('verified.gcode'), {
+    status: 200,
+    body: content.toString(),
+  })
+
+  const mismatch = await upload('rejected.gcode', { checksum: '0'.repeat(64) })
+  assert.equal(mismatch.status, 422)
+  await mismatch.text()
+  // A mismatched checksum is refused before the file is committed.
+  assert.deepEqual(await stored('rejected.gcode'), {
+    status: 404,
+    body: '',
+  })
+})
+
+test('Qidi upload receipt loss is offline and leaves the file stored', async (t) => {
+  const simulator = await startQidiSimulator({ ...fixture, snapshot })
+  t.after(() => simulator.close())
+  const directory = await mkdtemp(join(tmpdir(), 'openfarm-qidi-receipt-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const filePath = join(directory, 'lost.gcode')
+  const content = '; receipt lost\n'
+  await writeFile(filePath, content)
+  const adapter = createQidiAdapter({
+    origin: simulator.origin,
+    auth: { apiKey },
+  })
+  const postCount = () =>
+    simulator.requests.filter((request) => request.startsWith('POST ')).length
+
+  simulator.setFault('incomplete-receipt')
+  const before = postCount()
+  await assert.rejects(
+    adapter.upload({
+      filePath,
+      name: 'lost.gcode',
+      signal: new AbortController().signal,
+    }),
+    { reason: 'offline' },
+  )
+  // The confirmation was lost, not the upload: one request, no retry.
+  assert.equal(postCount(), before + 1)
+  const stored = await fetch(
+    `${simulator.origin}/server/files/gcodes/lost.gcode`,
+    { headers: { 'X-Api-Key': apiKey } },
+  )
+  assert.equal(stored.status, 200)
+  assert.equal(await stored.text(), content)
+  simulator.setFault(undefined)
 })

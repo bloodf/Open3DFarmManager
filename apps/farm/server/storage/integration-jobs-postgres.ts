@@ -37,6 +37,22 @@ export class PostgresIntegrationJobs implements IntegrationJobsStore {
   constructor(sql: Sql) {
     this.sql = sql
   }
+  async existing(appId: string, key: string) {
+    if (!uuid.test(appId)) return null
+    const rows = await this.sql<JobRecord[]>`
+      SELECT ${columns(this.sql)} FROM farm.integration_jobs j
+      ${versionJoin(this.sql)}
+      WHERE j.app_id = ${appId}::uuid AND j.idempotency_key = ${key}
+      LIMIT 1`
+    if (!rows[0]) return null
+    const record = present(rows[0])
+    const envelopes = await this.sql<EnvelopeRecord[]>`
+      SELECT ${envelopeColumns(this.sql)} FROM farm.integration_envelopes e
+      WHERE e.resource_id = ${record.id}::uuid AND e.app_id = ${appId}::uuid
+        AND e.kind IN ('job', 'action')
+      ORDER BY CASE e.kind WHEN 'job' THEN 0 ELSE 1 END LIMIT 1`
+    return { record, envelope: envelopes[0] ? { ...envelopes[0] } : null }
+  }
   async get(id: string, appId: string) {
     if (!uuid.test(id) || !uuid.test(appId)) return null
     const rows = await this.sql<

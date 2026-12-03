@@ -290,6 +290,9 @@ export class SignallingRuntime {
       wire,
       scope: authority.scope,
       confirmed_at: authority.confirmedAt,
+      ...(authority.grantConfirmation
+        ? { grant_confirmation: authority.grantConfirmation }
+        : {}),
       ...(connection.acceptsRefusalMessage ? { refusal_message: true } : {}),
     })
     return 'sent'

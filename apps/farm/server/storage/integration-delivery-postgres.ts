@@ -21,6 +21,8 @@ const returning = (sql: Sql) =>
  * True while the envelope's app, grant and assignment still allow delivery.
  * The stored scope is not trusted for emergency stop: the action in the signed
  * frame (canonical JSON) decides, so one stored as `control:extended` is dead.
+ * Resin replay is the strict profile-bearing action; its same grant must still
+ * hold both scopes on every claim, including a retry after a missing inbox.
  */
 const authorityActive = (sql: Sql) => sql`
   EXISTS (
@@ -31,6 +33,9 @@ const authorityActive = (sql: Sql) => sql`
     WHERE g.id = e.grant_id AND g.app_id = e.app_id AND g.farm_id = e.farm_id
     AND (g.printer_assignment_id IS NULL OR g.printer_assignment_id = p.id)
     AND e.required_scope = ANY(g.scopes)
+    AND ((e.wire::jsonb #>> '{envelope,action,action}') IS DISTINCT FROM 'start_library_print'
+      OR (e.wire::jsonb #>> '{envelope,action,args,profile}') IS NULL
+      OR ('jobs:write' = ANY(g.scopes) AND 'jobs:start' = ANY(g.scopes)))
     AND (e.required_scope = 'control:emergency' OR strpos(e.wire, '"action":"emergency_stop"') = 0)
     AND (NOT a.sandbox OR f.sandbox)
     AND g.disabled_at IS NULL AND a.revoked_at IS NULL

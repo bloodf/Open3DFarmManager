@@ -43,11 +43,51 @@ test('verifies before upload, starts after upload, and removes staged files', as
   })
   const printer = createHttpServer((req, res) => {
     uploads++
-    req.resume()
+    const chunks: Buffer[] = []
+    req.on('data', (chunk: Buffer) => chunks.push(chunk))
     req.on('end', () => {
+      const requestBody = Buffer.concat(chunks)
+      const fileHeader = requestBody.indexOf(
+        'Content-Type: application/octet-stream\r\n\r\n',
+      )
+      assert.notEqual(fileHeader, -1)
+      const fileStart =
+        fileHeader +
+        Buffer.byteLength('Content-Type: application/octet-stream\r\n\r\n')
+      const boundary = req.headers['content-type']?.split('boundary=')[1]
+      assert.ok(boundary)
+      const fileEnd = requestBody.indexOf(`\r\n--${boundary}`, fileStart)
+      assert.notEqual(fileEnd, -1)
+      const uploaded = requestBody.subarray(fileStart, fileEnd)
+      assert.deepEqual(uploaded, data)
+      const checksum = createHash('sha256').update(uploaded).digest('hex')
+      assert.ok(
+        requestBody.includes(
+          `name="checksum"\r\n\r\n${checksum}\r\n--${boundary}--\r\n`,
+        ),
+      )
       events.push('upload')
-      res.statusCode = rejectUpload ? 500 : 200
-      res.end()
+      if (rejectUpload) {
+        res.writeHead(500)
+        res.end()
+        return
+      }
+      res.writeHead(201, {
+        'content-type': 'application/json',
+        location: `/server/files/gcodes/${encodeURIComponent('test.gcode')}`,
+      })
+      res.end(
+        JSON.stringify({
+          item: {
+            root: 'gcodes',
+            path: 'test.gcode',
+            size: uploaded.byteLength,
+          },
+          action: 'create_file',
+          print_started: false,
+          print_queued: false,
+        }),
+      )
     })
   })
   source.listen(0, '127.0.0.1')

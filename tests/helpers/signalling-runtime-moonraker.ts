@@ -21,6 +21,294 @@ import { readPackagedConnectorManifest } from './packaged-connector-bounds.ts'
 
 export { startMoonrakerMock }
 
+/**
+ * Fixed diagnostic reasons of the maintained Connector paths. Evidence reports
+ * every other value as `other`; free text is never retained.
+ */
+export const RUNTIME_DIAGNOSTIC_REASONS: ReadonlySet<string> = new Set([
+  // Relay admission and dispatch.
+  'aborted',
+  'applied',
+  'busy',
+  'closed',
+  'deadline',
+  'driver-contract',
+  'error',
+  'expired',
+  'expired-or-inactive',
+  'guard-denied',
+  'invalid-admission',
+  'invalid-authority',
+  'invalid-command',
+  'invalid-proof',
+  'replay',
+  'revoked',
+  'rpc-unknown',
+  'scope',
+  'scope-mismatch',
+  'signature',
+  'signature-rejected',
+  'state',
+  'state-unconfirmed',
+  'storage',
+  'unknown-peer',
+  'unsupported-action',
+  'untrusted-issuer',
+  // Inbox and signalling termination.
+  'admission-callback',
+  'context-expired',
+  'disposed',
+  'invalid-data-send',
+  'invalid-phase-send',
+  'invalid-server-frame',
+  'late-peer',
+  'lease-expired',
+  'open-failed',
+  'proofs-ready-callback',
+  'receive-capacity',
+  'runtime-stopped',
+  'runtime-terminal',
+  'send-failed',
+  'socket-closed',
+  'socket-error',
+  'socket-start',
+  'socket-write',
+  'unclassified',
+  'unexpected-admission',
+  // Direct session and peer termination.
+  'admission-rejected',
+  'admission-replacement',
+  'answer-failed',
+  'answer-state',
+  'api-job-report-write',
+  'application-before-proof',
+  'application-closed',
+  'application-error',
+  'application-frame',
+  'auth-deadline',
+  'auth-failed',
+  'binding-expired',
+  'binding-or-certificate',
+  'binding-rejected',
+  'capacity',
+  'certificate-or-binding',
+  'channel-closed',
+  'channel-error',
+  'construction-failed',
+  'data-callback',
+  'description-changed',
+  'description-replacement',
+  'duplicate-activation',
+  'duplicate-or-expired-proof',
+  'effective-description-changed',
+  'identity-or-binding',
+  'invalid-frame',
+  'invalid-send',
+  'local-proof',
+  'offer-failed',
+  'proof-closed',
+  'proof-error',
+  'proof-inbox',
+  'prototype-lifetime',
+  'remote-proof',
+  'runtime-setup-failed',
+  'send-state',
+  'session-readonly',
+  'session-unavailable',
+  'source-expired',
+  'source-invalid',
+  'source-reentrancy',
+  'source-unavailable',
+  'status-backpressure',
+  'status-buffer-invalid',
+  'status-channel-closed',
+  'status-frame',
+  'subscription-failed',
+  'transport-closed',
+  'transport-disconnected',
+  'transport-failed',
+  'unexpected-channel',
+  'unexpected-media',
+  // Pause failure, stale authority and collection.
+  'clock',
+  'connecting',
+  'credential',
+  'invalid-response',
+  'journal',
+  'not-ready',
+  'offline',
+  'runtime',
+  'stale',
+  'unsupported-protocol',
+])
+/** Milestones kept as first events. Delivery and queue noise is not listed. */
+const MILESTONE_KINDS: ReadonlySet<string> = new Set([
+  'credential-expired',
+  'file-list-failed',
+  'pause-admitted',
+  'pause-audit-failed',
+  'pause-authority-confirm-refused',
+  'pause-authority-stale',
+  'pause-close-stalled',
+  'pause-denied',
+  'pause-failed',
+  'pause-listening',
+  'pause-outcome',
+  'pause-terminal',
+  'readonly-admitted',
+  'readonly-listening',
+  'readonly-terminal',
+])
+const COMMAND_OUTCOMES: ReadonlySet<string> = new Set([
+  'applied',
+  'not-sent',
+  'outcome-unknown',
+  'rejected',
+])
+const MAX_EVIDENCE_WINDOWS = 16
+const MAX_WINDOW_EVENTS = 32
+
+const fixed = (values: ReadonlySet<string>, value: string) =>
+  values.has(value) ? value : 'other'
+
+type FirstEvent = Readonly<{
+  sequence: number
+  /** `performance.now()` of this process when the diagnostic line was read. */
+  atMs: number
+  kind: string
+  reason?: string
+  outcome?: string
+  /** Control inbox ordinal at that time (`pause-listening` count). */
+  inbox: number
+}>
+type EvidenceWindow = {
+  id: number
+  openedAtMs: number
+  dropped: number
+  seen: Set<string>
+  events: FirstEvent[]
+}
+
+/**
+ * Bounded evidence of one fixture. Each window keeps the first occurrence of
+ * every (kind, reason, outcome), so later delivery traffic cannot evict it.
+ * The startup window is never dropped.
+ */
+function createControlEvidence() {
+  const readonly = {
+    listening: 0,
+    admitted: 0,
+    terminals: 0,
+    terminalReason: null as string | null,
+  }
+  const control = {
+    listening: 0,
+    admitted: 0,
+    denied: 0,
+    outcomes: 0,
+    terminals: 0,
+    terminalReason: null as string | null,
+  }
+  let sequence = 0,
+    windowId = 0,
+    droppedWindows = 0
+  const windows: EvidenceWindow[] = []
+  function open() {
+    windows.push({
+      id: windowId,
+      openedAtMs: Math.round(performance.now()),
+      dropped: 0,
+      seen: new Set(),
+      events: [],
+    })
+    if (windows.length > MAX_EVIDENCE_WINDOWS) {
+      windows.splice(1, 1)
+      droppedWindows++
+    }
+    return windowId++
+  }
+  open()
+  return {
+    open,
+    record(input: {
+      kind: string
+      reason?: string | undefined
+      outcome?: unknown
+    }) {
+      const { kind } = input
+      if (!MILESTONE_KINDS.has(kind)) return
+      const reason =
+        input.reason === undefined
+          ? undefined
+          : fixed(RUNTIME_DIAGNOSTIC_REASONS, input.reason)
+      const outcome =
+        typeof input.outcome === 'string'
+          ? fixed(COMMAND_OUTCOMES, input.outcome)
+          : undefined
+      if (kind === 'readonly-listening') readonly.listening++
+      if (kind === 'readonly-admitted') readonly.admitted++
+      if (kind === 'readonly-terminal') {
+        readonly.terminals++
+        readonly.terminalReason = reason ?? 'unclassified'
+      }
+      if (kind === 'pause-listening') control.listening++
+      if (kind === 'pause-admitted') control.admitted++
+      if (kind === 'pause-denied') control.denied++
+      if (kind === 'pause-outcome') control.outcomes++
+      if (kind === 'pause-terminal') {
+        control.terminals++
+        control.terminalReason = reason ?? 'unclassified'
+      }
+      const current = windows[windows.length - 1]!
+      const key = [kind, reason, outcome].join(':')
+      sequence++
+      if (current.seen.has(key)) return
+      if (current.events.length >= MAX_WINDOW_EVENTS) {
+        current.dropped++
+        return
+      }
+      current.seen.add(key)
+      current.events.push({
+        sequence,
+        atMs: Math.round(performance.now()),
+        kind,
+        ...(reason === undefined ? {} : { reason }),
+        ...(outcome === undefined ? {} : { outcome }),
+        inbox: control.listening,
+      })
+    },
+    snapshot() {
+      return {
+        readonly: { ...readonly },
+        control: { ...control },
+        droppedWindows,
+        windows: windows.map((entry) => ({
+          id: entry.id,
+          openedAtMs: entry.openedAtMs,
+          dropped: entry.dropped,
+          events: [...entry.events],
+        })),
+      }
+    },
+  }
+}
+
+// Kept outside `observe()`: its shape is the strict child IPC contract.
+const controlEvidence = new Map<
+  string,
+  ReturnType<typeof createControlEvidence>
+>()
+
+/** Evidence of a live fixture, addressed by its observed `directory`. */
+export function readRuntimeControlEvidence(directory: string) {
+  return controlEvidence.get(directory)?.snapshot() ?? null
+}
+
+/** Starts a new first-event window; returns its id. */
+export function openRuntimeEvidenceWindow(directory: string) {
+  return controlEvidence.get(directory)?.open() ?? null
+}
+
 /** Explicit finite loopback fixture. Importing does not allocate resources. */
 export async function createRuntimeMoonrakerFixture() {
   if (
@@ -85,6 +373,8 @@ export async function createRuntimeMoonrakerFixture() {
     packagedFiles = 0
   // Bounded tail of Connector diagnostic kinds, for failure reports.
   let recent: readonly string[] = []
+  const evidence = createControlEvidence()
+  controlEvidence.set(directory, evidence)
   function diagnostic(value: unknown) {
     const parsed = z
       .object({
@@ -92,8 +382,11 @@ export async function createRuntimeMoonrakerFixture() {
         reason: z.string().max(80).optional(),
         status: z.string().max(32).optional(),
         count: z.number().optional(),
+        // Evidence only; any other shape is ignored there.
+        outcome: z.unknown().optional(),
       })
       .parse(value)
+    evidence.record(parsed)
     if (parsed.kind === 'delivery') {
       if (parsed.status === 'delivered') telemetryDelivered += parsed.count ?? 0
       else telemetryRetained++
@@ -487,6 +780,7 @@ export async function createRuntimeMoonrakerFixture() {
     },
     close() {
       disposal ??= (async () => {
+        controlEvidence.delete(directory)
         controller.abort()
         const errors: unknown[] = []
         try {

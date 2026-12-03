@@ -1,5 +1,6 @@
 import {
   createError,
+  deleteCookie,
   getRequestIP,
   useSession,
   type RequestEvent,
@@ -62,9 +63,11 @@ function redirect(event: AuthEvent, location: string): void {
 }
 
 async function transactionCookie(event: AuthEvent, runtime: AuthRuntime) {
+  const password = runtime.cookie.password
+  if (typeof password !== 'string' || password.length < 32) throw unavailable()
   return await useSession(event, {
     name: GOOGLE_COOKIE,
-    password: runtime.cookie.password,
+    password,
     maxAge: TRANSACTION_MS / 1000,
     cookie: { ...SESSION_COOKIE_ATTRIBUTES },
   })
@@ -142,6 +145,7 @@ export async function googleCallback(event: AuthEvent): Promise<void> {
   const linkAccountId =
     typeof data.linkAccountId === 'string' ? data.linkAccountId : undefined
   await cookie.clear()
+  deleteCookie(event, GOOGLE_COOKIE, { ...SESSION_COOKIE_ATTRIBUTES })
   if (!state || !nonce || !codeVerifier || expiresAt < Date.now()) {
     redirect(event, fail)
     return

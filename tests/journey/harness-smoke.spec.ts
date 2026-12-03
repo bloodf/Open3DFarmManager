@@ -20,6 +20,7 @@ if (journeyEnabled())
       harness = await startJourneyHarness({
         browser,
         simulator: 'moonraker-fixture',
+        openFarmInspector: true,
       })
     })
 

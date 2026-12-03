@@ -137,6 +137,7 @@ if (journeyEnabled())
         printerKey: PRINTER_KEY,
         signedControl: true,
         history: true,
+        openFarmInspector: true,
         // Find the bridge with the Connector's own probe, then set the
         // printer up in the browser on the printers page.
         async setup({ page, origin, farmId, agentId, printerKey, vendor }) {
@@ -158,7 +159,7 @@ if (journeyEnabled())
             .click()
           const assignments = page.getByRole('region', { name: 'Atribuições' })
           await expect(
-            assignments.getByText(printerKey, { exact: true }),
+            assignments.getByRole('link', { name: printerKey, exact: true }),
           ).toBeVisible({ timeout: 15_000 })
           await expect(
             assignments.getByText('Ativa', { exact: true }),

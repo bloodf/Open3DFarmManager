@@ -86,6 +86,9 @@ const CHAMBER_TEMPERATURE_THRESHOLD_CELSIUS = 1
  * interval, however often the sensor jitters.
  */
 const CHAMBER_TEMPERATURE_MIN_INTERVAL_MS = 60_000
+// Leave room inside the 120s advertised-control authority window. Only a new
+// validated complete read can earn this periodic durable record.
+const COMPLETE_OBSERVATION_REFRESH_INTERVAL_MS = 60_000
 const printState = z.enum([
   'standby',
   'printing',
@@ -272,6 +275,7 @@ export function createMoonrakerSubscription(input: {
       let stale = false
       let baseline: z.infer<typeof Snapshot> | undefined
       let fingerprint: string | undefined
+      let lastDurableAtMonoMs: number | undefined
       // Last chamber reading carried by a durable record, and when it was
       // recorded. The raw reading jitters; it must not drive a record alone.
       let lastChamberReading: number | undefined
@@ -307,6 +311,7 @@ export function createMoonrakerSubscription(input: {
         temperatureObservation?: RawMoonrakerObservation['temperatureObservation'],
         durationSourceTime?: number,
         collectionReleaseAtMonoMs?: number,
+        completeObservedAtMonoMs?: number,
       ) {
         if (signal.aborted) return
         const firstObservation = !hasObservedStatus
@@ -486,7 +491,18 @@ export function createMoonrakerSubscription(input: {
             now - lastChamberAtMonoMs >= CHAMBER_TEMPERATURE_MIN_INTERVAL_MS
           changed = significant || due
         }
-        if (!changed && collectionReleaseAtMonoMs === undefined) return
+        const completeRefreshDue =
+          completeObservedAtMonoMs !== undefined &&
+          lastDurableAtMonoMs !== undefined &&
+          completeObservedAtMonoMs - lastDurableAtMonoMs >=
+            COMPLETE_OBSERVATION_REFRESH_INTERVAL_MS
+        if (
+          !changed &&
+          !completeRefreshDue &&
+          collectionReleaseAtMonoMs === undefined
+        )
+          return
+        lastDurableAtMonoMs = now
         fingerprint = nextFingerprint
         if (durableChamber !== undefined) {
           lastChamberReading = durableChamber
@@ -612,6 +628,7 @@ export function createMoonrakerSubscription(input: {
                       !observation.hasNewerBufferedStatus
                       ? release
                       : undefined,
+                    observation.hasNewerBufferedStatus ? undefined : stamp,
                   )
                 },
               }

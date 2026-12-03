@@ -278,7 +278,8 @@ test('no tracked file reaches into package-local node_modules', () => {
     filter,
     `for (const name of ${removal}) removePath(join(root, name))`,
   ]
-  const owned = 'const ownedGenerated = generatedNames.filter((name) => !existsSync(join(root, name)))'
+  const owned =
+    'const ownedGenerated = generatedNames.filter((name) => !existsSync(join(root, name)))'
   // Explanations, scratch fixtures and owned generated paths are not access.
   assert.deepEqual(
     hits([

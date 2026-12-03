@@ -64,6 +64,7 @@ import {
 } from '../tests/helpers/pause-authority-https-audit.ts'
 import { runSignallingHttpsAcceptance } from '../tests/helpers/signalling-https-acceptance.ts'
 import { loadMigrationCatalog } from './db/migrations.ts'
+import { createBrowserTempDirectory } from './browser-temp-directory.ts'
 
 const checkout = await realpath(new URL('..', import.meta.url))
 function outside(path: string) {
@@ -530,6 +531,7 @@ if (mode === '--prepare-layer') {
     admin = 'admin_' + randomBytes(8).toString('hex')
   const created: string[] = []
   let directory: string | undefined,
+    browserTemp: string | undefined,
     app: ChildProcess | undefined,
     child: ChildProcess | undefined
   let closePauseAudit: (() => Promise<void>) | undefined
@@ -674,6 +676,12 @@ if (mode === '--prepare-layer') {
     directory = await mkdtemp(join(tmpdir(), 'o3dfarm-signal-https-'))
     await chmod(directory, 0o700)
     await note(`Owned private fixture directory ${directory}`)
+    // The browser's Unix socket cannot fit under a nested work root. A runner
+    // passes its own short base so it can remove what a killed fixture leaves.
+    browserTemp = await createBrowserTempDirectory(
+      process.env.SIGNALLING_HTTPS_BROWSER_TEMP_BASE,
+    )
+    await note(`Owned private browser temporary directory ${browserTemp}`)
     const cert = join(directory, 'cert.pem'),
       tlsKey = join(directory, 'tls-key.pem')
     execFileSync(
@@ -878,6 +886,7 @@ if (mode === '--prepare-layer') {
             : ['ignore', 'pipe', 'pipe'],
         env: {
           ...env,
+          TMPDIR: browserTemp,
           NODE_EXTRA_CA_CERTS: cert,
           WS_NO_BUFFER_UTIL: '1',
           WS_NO_UTF_8_VALIDATE: '1',
@@ -1037,6 +1046,10 @@ if (mode === '--prepare-layer') {
     if (directory)
       await cleanup('private fixture directory', () =>
         rm(directory!, { recursive: true, force: true }),
+      )
+    if (browserTemp)
+      await cleanup('private browser temporary directory', () =>
+        rm(browserTemp!, { recursive: true, force: true, maxRetries: 5 }),
       )
     if (captured.entries().length)
       await cleanup('sanitized app log', () =>

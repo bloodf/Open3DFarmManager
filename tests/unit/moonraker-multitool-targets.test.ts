@@ -106,8 +106,7 @@ async function moonraker() {
     rpcs,
     httpRequests,
     targets,
-    queries: () =>
-      rpcs.filter((rpc) => rpc.method === 'printer.objects.query'),
+    queries: () => rpcs.filter((rpc) => rpc.method === 'printer.objects.query'),
     origin: `http://127.0.0.1:${server.port}`,
     stop: () => server.stop(),
   }

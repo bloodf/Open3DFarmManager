@@ -27,6 +27,8 @@ classify_test() {
   case "$path" in
     scripts/test-local-ci.sh) printf selftest; return ;;
     scripts/test-local-ci-regression.mjs) printf node; return ;;
+    tests/node/pause-control-rtc.test.ts)
+      printf 'deferred:DEFERRED/NOT_RUN actual RTC integration, owner-held acceptance'; return ;;
     tests/unit/api-v1-contract.test.ts)
       printf 'deferred:runs under the Postgres suite'; return ;;
     *_test.go)

@@ -20,7 +20,13 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24.22.3'
+          node-version: '24.23.0'
+      - name: Select verified npm 11.19.1
+        run: |
+          node --input-type=module -e "const r = await fetch('https://registry.npmjs.org/npm/-/npm-11.19.1.tgz'); if (!r.ok) throw Error('npm download failed'); const b = Buffer.from(await r.arrayBuffer()); const { createHash } = await import('node:crypto'); if (createHash('sha512').update(b).digest('base64') !== 'ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==') throw Error('npm integrity mismatch'); const { writeFileSync } = await import('node:fs'); writeFileSync('/tmp/openfarm-npm-11.19.1.tgz', b, { flag: 'wx', mode: 0o600 });"
+          npm install --global --ignore-scripts /tmp/openfarm-npm-11.19.1.tgz
+          test "$(npm --version)" = 11.19.1
+          rm /tmp/openfarm-npm-11.19.1.tgz
       - run: npm ci --ignore-scripts
       - run: npm run lint
       - run: npm run typecheck
@@ -37,8 +43,6 @@ jobs:
         env:
           CHANGED_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           CHANGED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          PAUSE_CONTROL_RTC: yes
-          PAUSE_CONTROL_RTC_CASE: valid
       - run: npm run build
       - run: node packages/connector/dist/cli.js --version
       # Non-unit acceptance stays defined, not waived. It runs only after the owner
@@ -60,6 +64,13 @@ jobs:
           PAUSE_CONTROL_RTC_CASE: valid
       - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
         run: npm run test:rtsp-framing
+      # Actual RTC acceptance: the exact gate always defers this file, so only
+      # this owner-held step opts in. Requires the pinned Node of this job.
+      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
+        run: node --test --test-concurrency=1 --test-timeout=120000 --test-force-exit tests/node/pause-control-rtc.test.ts
+        env:
+          PAUSE_CONTROL_RTC: yes
+          PAUSE_CONTROL_RTC_CASE: valid
   code-node22:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -116,7 +127,13 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24.22.3'
+          node-version: '24.23.0'
+      - name: Select verified npm 11.19.1
+        run: |
+          node --input-type=module -e "const r = await fetch('https://registry.npmjs.org/npm/-/npm-11.19.1.tgz'); if (!r.ok) throw Error('npm download failed'); const b = Buffer.from(await r.arrayBuffer()); const { createHash } = await import('node:crypto'); if (createHash('sha512').update(b).digest('base64') !== 'ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==') throw Error('npm integrity mismatch'); const { writeFileSync } = await import('node:fs'); writeFileSync('/tmp/openfarm-npm-11.19.1.tgz', b, { flag: 'wx', mode: 0o600 });"
+          npm install --global --ignore-scripts /tmp/openfarm-npm-11.19.1.tgz
+          test "$(npm --version)" = 11.19.1
+          rm /tmp/openfarm-npm-11.19.1.tgz
       - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
       - run: npm ci --ignore-scripts
       # Only the camera test files the dispatched commit adds or modifies run,
@@ -137,7 +154,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24.22.3'
+          node-version: '24.23.0'
+      - name: Select verified npm 11.19.1
+        run: |
+          node --input-type=module -e "const r = await fetch('https://registry.npmjs.org/npm/-/npm-11.19.1.tgz'); if (!r.ok) throw Error('npm download failed'); const b = Buffer.from(await r.arrayBuffer()); const { createHash } = await import('node:crypto'); if (createHash('sha512').update(b).digest('base64') !== 'ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==') throw Error('npm integrity mismatch'); const { writeFileSync } = await import('node:fs'); writeFileSync('/tmp/openfarm-npm-11.19.1.tgz', b, { flag: 'wx', mode: 0o600 });"
+          npm install --global --ignore-scripts /tmp/openfarm-npm-11.19.1.tgz
+          test "$(npm --version)" = 11.19.1
+          rm /tmp/openfarm-npm-11.19.1.tgz
       - run: npm ci --ignore-scripts
       - run: npx playwright install --with-deps chromium
       - run: |
@@ -162,7 +185,13 @@ jobs:
       - run: docker build -f packages/connector/Dockerfile -t open3dfarmmanager-connector-test .
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24.22.3'
+          node-version: '24.23.0'
+      - name: Select verified npm 11.19.1
+        run: |
+          node --input-type=module -e "const r = await fetch('https://registry.npmjs.org/npm/-/npm-11.19.1.tgz'); if (!r.ok) throw Error('npm download failed'); const b = Buffer.from(await r.arrayBuffer()); const { createHash } = await import('node:crypto'); if (createHash('sha512').update(b).digest('base64') !== 'ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==') throw Error('npm integrity mismatch'); const { writeFileSync } = await import('node:fs'); writeFileSync('/tmp/openfarm-npm-11.19.1.tgz', b, { flag: 'wx', mode: 0o600 });"
+          npm install --global --ignore-scripts /tmp/openfarm-npm-11.19.1.tgz
+          test "$(npm --version)" = 11.19.1
+          rm /tmp/openfarm-npm-11.19.1.tgz
       - run: node --test tests/docker/connector-image.test.ts
         env:
           CONNECTOR_TEST_IMAGE: open3dfarmmanager-connector-test
@@ -185,7 +214,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24.22.3'
+          node-version: '24.23.0'
+      - name: Select verified npm 11.19.1
+        run: |
+          node --input-type=module -e "const r = await fetch('https://registry.npmjs.org/npm/-/npm-11.19.1.tgz'); if (!r.ok) throw Error('npm download failed'); const b = Buffer.from(await r.arrayBuffer()); const { createHash } = await import('node:crypto'); if (createHash('sha512').update(b).digest('base64') !== 'ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==') throw Error('npm integrity mismatch'); const { writeFileSync } = await import('node:fs'); writeFileSync('/tmp/openfarm-npm-11.19.1.tgz', b, { flag: 'wx', mode: 0o600 });"
+          npm install --global --ignore-scripts /tmp/openfarm-npm-11.19.1.tgz
+          test "$(npm --version)" = 11.19.1
+          rm /tmp/openfarm-npm-11.19.1.tgz
       - run: npm ci --ignore-scripts
       - name: Install PostgreSQL 17 binaries
         run: |
@@ -208,7 +243,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24.22.3'
+          node-version: '24.23.0'
+      - name: Select verified npm 11.19.1
+        run: |
+          node --input-type=module -e "const r = await fetch('https://registry.npmjs.org/npm/-/npm-11.19.1.tgz'); if (!r.ok) throw Error('npm download failed'); const b = Buffer.from(await r.arrayBuffer()); const { createHash } = await import('node:crypto'); if (createHash('sha512').update(b).digest('base64') !== 'ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==') throw Error('npm integrity mismatch'); const { writeFileSync } = await import('node:fs'); writeFileSync('/tmp/openfarm-npm-11.19.1.tgz', b, { flag: 'wx', mode: 0o600 });"
+          npm install --global --ignore-scripts /tmp/openfarm-npm-11.19.1.tgz
+          test "$(npm --version)" = 11.19.1
+          rm /tmp/openfarm-npm-11.19.1.tgz
       - run: npm ci --ignore-scripts
       - name: Install PostgreSQL 17 and Chromium dependencies
         run: |

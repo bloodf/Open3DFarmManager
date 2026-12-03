@@ -25,7 +25,11 @@ test(
     concurrency: false,
   },
   async () => {
-    assert.equal(process.version, 'v24.22.3', 'Pinned Node24 runtime required')
+    assert.equal(
+      process.version,
+      'v24.23.0',
+      'Pinned Node 24.23.0 runtime required',
+    )
     const { runPauseControlRtc } =
       await import('../helpers/pause-control-rtc.ts')
     // A rejected case stops this sequence; never automatically retry or continue.

@@ -32,11 +32,11 @@ export async function startBuiltTelemetryFixture(input: {
     !nodeIdentity ||
     typeof nodeIdentity !== 'object' ||
     !('version' in nodeIdentity) ||
-    nodeIdentity.version !== 'v24.22.3' ||
+    nodeIdentity.version !== 'v24.23.0' ||
     !('execPath' in nodeIdentity) ||
     typeof nodeIdentity.execPath !== 'string'
   )
-    throw new Error('Node 24.22.3 is required')
+    throw new Error('Node 24.23.0 is required')
   const nodePath = nodeIdentity.execPath
   await appendFile(
     input.ledgerPath,

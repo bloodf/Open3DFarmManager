@@ -96,7 +96,52 @@ test('typescript stays hoisted with its JavaScript API so vue-tsc resolves it, a
   }
 })
 
+// Only this verified, exact npm self-selection may precede project installs.
+const npmSelection = [
+  "node --input-type=module -e \"const r = await fetch('https://registry.npmjs.org/npm/-/npm-11.19.1.tgz'); if (!r.ok) throw Error('npm download failed'); const b = Buffer.from(await r.arrayBuffer()); const { createHash } = await import('node:crypto'); if (createHash('sha512').update(b).digest('base64') !== 'ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==') throw Error('npm integrity mismatch'); const { writeFileSync } = await import('node:fs'); writeFileSync('/tmp/openfarm-npm-11.19.1.tgz', b, { flag: 'wx', mode: 0o600 });\"",
+  'npm install --global --ignore-scripts /tmp/openfarm-npm-11.19.1.tgz',
+  'test "$(npm --version)" = 11.19.1',
+]
+const withoutNpmSelection = (text) => {
+  const lines = text.split('\n')
+  return lines
+    .filter((line, index) => {
+      if (line.trim() !== npmSelection[1]) return true
+      return !(
+        lines[index - 1]?.trim() === npmSelection[0] &&
+        lines[index + 1]?.trim() === npmSelection[2]
+      )
+    })
+    .join('\n')
+}
+
 test('install is script-free and CI installs from the lockfile with npm', () => {
+  const canonical = npmSelection.join('\n')
+  assert.doesNotMatch(withoutNpmSelection(canonical), /npm (?:install|i)\b/)
+  for (const invalid of [
+    canonical.replace('--ignore-scripts ', ''),
+    canonical.replace('npm install --global', 'npm install'),
+    canonical.replace('openfarm-npm-11.19.1.tgz', 'openfarm-npm-11.21.3.tgz'),
+    canonical.replace(npmSelection[0], 'true'),
+    canonical.replace('sha512', 'sha256'),
+    canonical.replace('ztsxKxt/', 'incorrect/'),
+    canonical.replace(npmSelection[2], 'true'),
+    canonical.replace(npmSelection[1], npmSelection[1] + ' --force'),
+    canonical.replace(npmSelection[1], npmSelection[1] + ' && echo extra'),
+    canonical.replace(
+      npmSelection[1],
+      'npm install --global --ignore-scripts npm@11.19.1',
+    ),
+    canonical.replace(npmSelection[1], 'npm install --ignore-scripts'),
+    canonical.replace(npmSelection[1], 'npm install --global --ignore-scripts npm'),
+    canonical.replace(
+      npmSelection[1],
+      'npm install --global --ignore-scripts npm@11.21.3',
+    ),
+    canonical.replace('npm install', 'npm i'),
+  ]) {
+    assert.match(withoutNpmSelection(invalid), /npm (?:install|i)\b/, invalid)
+  }
   assert.equal(read('.npmrc').trim(), 'ignore-scripts=true')
   const config = spawnSync('npm', ['config', 'get', 'ignore-scripts'], {
     cwd: root,
@@ -107,7 +152,7 @@ test('install is script-free and CI installs from the lockfile with npm', () => 
     const text = read(`.github/workflows/${workflow}`)
     assert.equal(text.includes(legacy), false)
     assert.match(text, /npm ci --ignore-scripts/)
-    assert.doesNotMatch(text, /npm install\b/)
+    assert.doesNotMatch(withoutNpmSelection(text), /npm (?:install|i)\b/)
   }
   const dockerfile = read('apps/farm/Dockerfile')
   assert.match(dockerfile, /COPY package\.json package-lock\.json \.npmrc/)

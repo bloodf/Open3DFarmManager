@@ -158,11 +158,16 @@ if (journeyEnabled())
             .getByRole('button', { name: 'Cadastrar atribuição' })
             .click()
           const assignments = page.getByRole('region', { name: 'Atribuições' })
+          const printerLink = assignments.getByRole('link', {
+            name: printerKey,
+            exact: true,
+          })
+          await expect(printerLink).toBeVisible({ timeout: 15_000 })
+          const assignmentRow = assignments
+            .getByRole('row')
+            .filter({ has: printerLink })
           await expect(
-            assignments.getByRole('link', { name: printerKey, exact: true }),
-          ).toBeVisible({ timeout: 15_000 })
-          await expect(
-            assignments.getByText('Ativa', { exact: true }),
+            assignmentRow.getByRole('cell', { name: 'Ativa', exact: true }),
           ).toBeVisible()
         },
       })

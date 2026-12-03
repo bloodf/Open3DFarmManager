@@ -165,6 +165,10 @@ function commit(root, message) {
   return git(root, 'rev-parse', 'HEAD')
 }
 
+const rtcFile = 'tests/node/pause-control-rtc.test.ts'
+const rtcDeferred =
+  'deferred:DEFERRED/NOT_RUN actual RTC integration, owner-held acceptance'
+
 // A base commit, a later main-only change, and a branch that adds, modifies,
 // renames and deletes tests of every class.
 function selectionFixture(t) {
@@ -198,6 +202,7 @@ function selectionFixture(t) {
     "import '../helpers/vitest-postgres.ts'\n",
   )
   write(root, 'tests/node/pg-bin.test.ts', 'process.env.OPENFARM_PG_BIN\n')
+  write(root, rtcFile, '// inert stand-in for actual RTC\n')
   write(root, 'tests/node/nested/deep.test.ts', '// not in test:node\n')
   write(root, 'tests/e2e/flow.spec.ts', '// browser\n')
   write(root, 'scripts/test-postgres-extra.ts', '// postgres suite\n')
@@ -219,6 +224,7 @@ const expectedSelection = {
   'tests/e2e/flow.spec.ts': outside,
   'tests/node/modified.test.ts': 'node',
   'tests/node/nested/deep.test.ts': outside,
+  [rtcFile]: rtcDeferred,
   'tests/node/pg-bin.test.ts': 'deferred:Postgres-dependent',
   'tests/node/renamed-to.test.ts': 'node',
   'tests/unit/added.test.ts': 'vitest',
@@ -415,11 +421,14 @@ const heldCommand =
 // selftest never run from a workflow, owner-declared completion included.
 const wholeUnitSuite =
   /check:all|npm (?:run )?test(?:\s|$)|test:node|test:rtsp-supervisor|test:go|go test|vitest run|bash scripts\/test-local-ci\.sh\s*$/m
+const rtcAcceptance =
+  'node --test --test-concurrency=1 --test-timeout=120000 --test-force-exit tests/node/pause-control-rtc.test.ts'
 // The only direct test runs a workflow names: genuine non-unit integration and
 // acceptance commands. Unit files run solely through the exact changed gate.
 const integrationRuns = [
   'node --test tests/node/e16-358.test.mjs',
   'node --test tests/docker/connector-image.test.ts',
+  rtcAcceptance,
   'npm run test:postgres:security',
   'npm run test:rtsp-framing',
   'npm run test:postgres',
@@ -475,7 +484,7 @@ test('workflows hold acceptance behind the default-closed owner declaration', ()
 test('code jobs keep lint, typecheck, build, CLI and exact tests on both pins', () => {
   const ci = jobs('ci.yml')
   for (const [name, pin] of [
-    ['code', '24.22.3'],
+    ['code', '24.23.0'],
     ['code-node22', '22.23.5'],
   ]) {
     const { if: condition, steps } = ci[name]
@@ -489,6 +498,8 @@ test('code jobs keep lint, typecheck, build, CLI and exact tests on both pins', 
         .filter((step) => step.run && step.if === undefined)
         .map((step) => (step === exact ? 'exact gate' : step.run)),
       [
+        // The verified npm bootstrap block exists only on the primary pin.
+        ...(name === 'code' ? ['|'] : []),
         'npm ci --ignore-scripts',
         'npm run lint',
         'npm run typecheck',
@@ -509,7 +520,12 @@ test('code jobs keep lint, typecheck, build, CLI and exact tests on both pins', 
     // After completion, only named non-unit acceptance commands run.
     assert.deepEqual(
       steps.filter((step) => step.if === guard).map((step) => step.run),
-      ['|', 'npm run test:postgres:security', 'npm run test:rtsp-framing'],
+      [
+        '|',
+        'npm run test:postgres:security',
+        'npm run test:rtsp-framing',
+        ...(name === 'code' ? [rtcAcceptance] : []),
+      ],
     )
     assert.deepEqual(
       steps.filter((step) => step.if !== undefined && step.if !== guard),
@@ -606,6 +622,41 @@ test('no changed test file is an explicit skip that runs nothing', (t) => {
     assert.doesNotMatch(result.stdout, /^(node|vitest|selftest) /m)
     assert.deepEqual(result.calls, [])
   }
+})
+
+test('automatic runs never opt into or execute actual RTC, even when changed', (t) => {
+  const { root, head } = selectionFixture(t)
+  write(root, rtcFile, '// changed stand-in\n')
+  const next = commit(root, 'rtc only')
+  const optIn = { PAUSE_CONTROL_RTC: 'yes', PAUSE_CONTROL_RTC_CASE: 'valid' }
+  for (const event of ['pull_request', 'push']) {
+    const result = gate(root, {
+      ...optIn,
+      GITHUB_EVENT_NAME: event,
+      CHANGED_BASE: head,
+      CHANGED_HEAD: next,
+    })
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    assert.deepEqual(selection(result.stdout), { [rtcFile]: rtcDeferred })
+    assert.deepEqual(result.calls, [], event)
+  }
+  const scoped = changed(root, ['--only', rtcFile, head, next], optIn)
+  assert.equal(scoped.status, 0, scoped.stdout + scoped.stderr)
+  assert.deepEqual(scoped.calls, [])
+
+  // Only owner-held steps may set the opt-in or name the file; no workflow or
+  // job env can supply it to the exact gate.
+  const text = readFileSync(join(source, '.github/workflows/ci.yml'), 'utf8')
+  assert.doesNotMatch(text, /^(?: {2}| {6})PAUSE_CONTROL_RTC/m)
+  assert.doesNotMatch(text, /GITHUB_ENV/)
+  const mentions = Object.values(jobs('ci.yml'))
+    .flatMap((job) => job.steps)
+    .filter((step) => /PAUSE_CONTROL_RTC|pause-control-rtc/.test(step.text))
+  for (const step of mentions) assert.equal(step.if, guard, step.text)
+  const acceptance = mentions.filter((step) => step.run === rtcAcceptance)
+  assert.equal(acceptance.length, 1)
+  assert.match(acceptance[0].text, /PAUSE_CONTROL_RTC: yes\n/)
+  assert.match(acceptance[0].text, /PAUSE_CONTROL_RTC_CASE: valid\n/)
 })
 
 const camera = 'camera-ffmpeg-qualification'

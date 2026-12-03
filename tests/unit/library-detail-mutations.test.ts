@@ -143,7 +143,10 @@ describe('library detail deletion contexts', { timeout: 30_000 }, () => {
       await page.evaluate(() =>
         (globalThis as any).control.deferred[0].reject(new Error('timeout')),
       )
-      await page.getByRole('alert').getByText(/verificar a situação/).waitFor()
+      await page
+        .getByRole('alert')
+        .getByText(/verificar a situação/)
+        .waitFor()
       expect(
         await page.evaluate(
           () =>
@@ -168,14 +171,19 @@ describe('library detail deletion contexts', { timeout: 30_000 }, () => {
           await page.evaluate((change) => {
             const c = (globalThis as any).control
             if (change === 'item')
-              c.item.value = { id: 'b', title: 'Item B', tags: [], archived: false }
+              c.item.value = {
+                id: 'b',
+                title: 'Item B',
+                tags: [],
+                archived: false,
+              }
             else if (change === 'farm') c.farm.value = 'farm-b'
             else c.opened.value = false
           }, change)
           if (change === 'close') {
             await page.getByRole('dialog').waitFor({ state: 'hidden' })
             await page.evaluate(() => {
-              (globalThis as any).control.opened.value = true
+              ;(globalThis as any).control.opened.value = true
             })
           }
           await page
@@ -198,10 +206,14 @@ describe('library detail deletion contexts', { timeout: 30_000 }, () => {
             await page.evaluate(() => (globalThis as any).control.calls.length),
           ).toBe(before)
           expect(
-            await page.evaluate(() => (globalThis as any).control.changes.value),
+            await page.evaluate(
+              () => (globalThis as any).control.changes.value,
+            ),
           ).toBe(0)
           expect(
-            await page.getByText(/Versão excluída|confirmar a exclusão/).count(),
+            await page
+              .getByText(/Versão excluída|confirmar a exclusão/)
+              .count(),
           ).toBe(0)
         } finally {
           await page.close()

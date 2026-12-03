@@ -697,18 +697,21 @@ describe('library page in a browser', { timeout: 30_000 }, () => {
     let puts = 0
     try {
       await ready(page)
-      await page.route(`**/api/farms/${FARM}/library/settings`, async (route) => {
-        if (route.request().method() === 'PUT') {
-          puts++
-          if (puts === 1) {
-            await put
-            return route.fulfill({ status: 503, json: {} })
+      await page.route(
+        `**/api/farms/${FARM}/library/settings`,
+        async (route) => {
+          if (route.request().method() === 'PUT') {
+            puts++
+            if (puts === 1) {
+              await put
+              return route.fulfill({ status: 503, json: {} })
+            }
+            return route.fulfill({ json: {} })
           }
-          return route.fulfill({ json: {} })
-        }
-        await get
-        return route.continue()
-      })
+          await get
+          return route.continue()
+        },
+      )
       const storage = page.getByRole('region', { name: 'Armazenamento' })
       const select = storage.getByLabel('Modo para novos envios')
       const button = storage.getByRole('button', { name: 'Alterar modo' })
@@ -716,7 +719,9 @@ describe('library page in a browser', { timeout: 30_000 }, () => {
       await button.click()
       expect(await select.isDisabled()).toBe(true)
       expect(await button.isDisabled()).toBe(true)
-      await storage.locator('form').evaluate((form) => form.requestSubmit())
+      await storage
+        .locator('form')
+        .evaluate((form: HTMLFormElement) => form.requestSubmit())
       expect(puts).toBe(1)
       releasePut()
       await page
@@ -727,7 +732,9 @@ describe('library page in a browser', { timeout: 30_000 }, () => {
       await button.click()
       await storage.getByRole('status').waitFor()
       expect(await button.isDisabled()).toBe(true)
-      await storage.locator('form').evaluate((form) => form.requestSubmit())
+      await storage
+        .locator('form')
+        .evaluate((form: HTMLFormElement) => form.requestSubmit())
       expect(puts).toBe(2)
       releaseGet()
       await page.getByText(/Modo de armazenamento alterado/).waitFor()

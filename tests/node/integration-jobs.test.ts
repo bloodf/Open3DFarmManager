@@ -187,8 +187,10 @@ class MemoryEnvelopes implements IntegrationDeliveryStore {
 }
 
 async function fixture(
-  options: { signer?: boolean; maxFileBytes?: number } &
-    Pick<IntegrationJobsOptions, 'library' | 'fleetMode'> = {},
+  options: { signer?: boolean; maxFileBytes?: number } & Pick<
+    IntegrationJobsOptions,
+    'library' | 'fleetMode'
+  > = {},
 ) {
   const jobs = new MemoryJobs()
   const envelopes = new MemoryEnvelopes()
@@ -221,8 +223,10 @@ async function fixture(
   })
   const service = new IntegrationJobsService({
     store: jobs,
-    library: options.library,
-    fleetMode: options.fleetMode,
+    ...(options.library !== undefined ? { library: options.library } : {}),
+    ...(options.fleetMode !== undefined
+      ? { fleetMode: options.fleetMode }
+      : {}),
     ...(options.signer === false
       ? {}
       : {
@@ -849,7 +853,12 @@ test('stored jobs replay through maintenance without issuing or delivering again
   assert.equal(f.envelopes.rows.size, 1)
   assert.equal(f.sent.length, 1)
   assert.deepEqual(
-    await f.service.submit(principalOf([]), printer, 'maintenance-retry', goodBody),
+    await f.service.submit(
+      principalOf([]),
+      printer,
+      'maintenance-retry',
+      goodBody,
+    ),
     { ok: false, problem: 'not-found' },
   )
   assert.deepEqual(
@@ -898,10 +907,20 @@ test('library retries use immutable identity after version deletion and placemen
     ['jobs:start', 'jobs:write'],
   )
   const body = { libraryVersionId: versionId, plate: 2 }
-  const first = await f.service.submit(principal, printer, 'library-retry', body)
+  const first = await f.service.submit(
+    principal,
+    printer,
+    'library-retry',
+    body,
+  )
   assert.ok(first.ok)
   unavailable = true
-  const replay = await f.service.submit(principal, printer, 'library-retry', body)
+  const replay = await f.service.submit(
+    principal,
+    printer,
+    'library-retry',
+    body,
+  )
   assert.ok(replay.ok)
   assert.deepEqual(replay.job, first.job)
   assert.equal(replay.created, false)
@@ -931,7 +950,12 @@ test('library retries use immutable identity after version deletion and placemen
   )
   const [row] = [...f.envelopes.rows.values()]
   f.envelopes.rows.set(row!.cmdId, { ...row!, status: 'outcome-unknown' })
-  const uncertain = await f.service.submit(principal, printer, 'library-retry', body)
+  const uncertain = await f.service.submit(
+    principal,
+    printer,
+    'library-retry',
+    body,
+  )
   assert.ok(uncertain.ok)
   assert.equal(uncertain.job.status, 'outcome-unknown')
   assert.equal(f.sent.length, 1)
@@ -945,7 +969,12 @@ test('unfinished originals still require readiness and original issuance authori
   })
   const originalGrant = grant({ requiresApproval: true })
   const principal = principalOf([originalGrant])
-  const first = await f.service.submit(principal, printer, 'unfinished', goodBody)
+  const first = await f.service.submit(
+    principal,
+    printer,
+    'unfinished',
+    goodBody,
+  )
   assert.ok(first.ok)
   f.jobs.jobs[0] = { ...f.jobs.jobs[0]!, status: 'submitted' }
   maintenance = true
@@ -983,7 +1012,12 @@ test('held and terminal stored decisions need no current readiness or signer', a
   })
   for (const status of ['held', 'rejected', 'expired'] as const) {
     f.jobs.jobs[0] = { ...f.jobs.jobs[0]!, status }
-    const replay = await service.submit(principal, printer, 'decision', goodBody)
+    const replay = await service.submit(
+      principal,
+      printer,
+      'decision',
+      goodBody,
+    )
     assert.ok(replay.ok)
     assert.equal(replay.job.status, status)
     assert.equal(replay.created, false)

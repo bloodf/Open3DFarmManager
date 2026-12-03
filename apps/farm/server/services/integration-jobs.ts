@@ -432,13 +432,18 @@ export class IntegrationJobsService {
             candidate.printerAssignmentId === original.printerAssignmentId),
       )
       if (!authorized) return { ok: false, problem: 'not-found' }
+      const comparisonFile = { ...original }
+      delete comparisonFile.plate
+      const requestedPlate =
+        libraryRequest?.plate ??
+        (original.resinProfile !== undefined ? 1 : undefined)
       const requested = libraryRequest
         ? original.libraryVersionId === libraryRequest.libraryVersionId
           ? {
-              ...original,
-              plate:
-                libraryRequest.plate ??
-                (original.resinProfile !== undefined ? 1 : undefined),
+              ...comparisonFile,
+              ...(requestedPlate !== undefined
+                ? { plate: requestedPlate }
+                : {}),
             }
           : null
         : parsed
@@ -622,7 +627,8 @@ export class IntegrationJobsService {
             !candidate.requiresApproval &&
             candidate.farmId === record.farmId &&
             candidate.scopes.includes('jobs:start') &&
-            (!record.libraryVersionId || candidate.scopes.includes('jobs:write')) &&
+            (!record.libraryVersionId ||
+              candidate.scopes.includes('jobs:write')) &&
             (candidate.printerAssignmentId === null ||
               candidate.printerAssignmentId === record.printerAssignmentId),
         )

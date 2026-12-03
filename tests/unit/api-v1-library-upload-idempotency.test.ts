@@ -45,6 +45,7 @@ import {
   MemoryLibraryStore,
   type IntegrationLibraryStore,
   type IntegrationLibraryUploads,
+  type LibraryFile,
   type NewLibraryVersion,
 } from '../../apps/farm/server/services/integration-library.ts'
 import { PostgresIntegrationLibrary } from '../../apps/farm/server/storage/integration-library-postgres.ts'
@@ -690,15 +691,72 @@ describe('upload storage mode ownership', () => {
     const existing = version(bytes)
     store.seed(existing)
     await store.setMode(FARM, 'server')
-    const outcome = await store.uploads.findOrCreate({
-      candidate: version(bytes, { storageLocation: 'server', agentId: null }),
-      rewrite: async () => {
-        throw new Error('existing Connector bytes must stay')
-      },
+    const connectorRewrite = vi.fn(async (): Promise<void> => {
+      throw new Error('existing Connector bytes must stay')
     })
+    const outcome = await store.uploads.findOrCreate({
+      candidate: version(bytes),
+      rewrite: connectorRewrite,
+    })
+    expect(connectorRewrite).not.toHaveBeenCalled()
     expect(outcome.deduplicated).toBe(true)
+    expect(outcome.item.storageMode).toBe('server')
     expect(outcome.version.id).toBe(existing.id)
     expect(outcome.version.storageLocation).toBe('connector')
+    expect(outcome.version.sha256).toBe(sha(bytes))
+    expect(outcome.version.sizeBytes).toBe(bytes.length)
+    expect(store.bytes.has(sha(bytes))).toBe(false)
+    expect(await store.version(existing.id)).toMatchObject({
+      id: existing.id,
+      farmId: FARM,
+      sha256: sha(bytes),
+      sizeBytes: bytes.length,
+      storageMode: 'connector',
+      agentId: AGENT,
+    })
     expect(await store.list(FARM, null, 100)).toHaveLength(1)
+
+    const serverStore = storeWith('server')
+    const purgedBytes = Buffer.from('purged server location')
+    const existingServer = version(purgedBytes, {
+      storageLocation: 'server',
+      agentId: null,
+    })
+    serverStore.seed(existingServer)
+    await serverStore.setMode(FARM, 'connector')
+    const serverRewrite = vi.fn(async (file: LibraryFile) => {
+      await serverStore.retain(file.sha256, purgedBytes, file.mode)
+    })
+    const serverOutcome = await serverStore.uploads.findOrCreate({
+      candidate: version(purgedBytes, {
+        storageLocation: 'server',
+        agentId: null,
+      }),
+      rewrite: serverRewrite,
+    })
+    expect(serverRewrite.mock.calls).toEqual([
+      [
+        {
+          farmId: FARM,
+          sha256: sha(purgedBytes),
+          sizeBytes: purgedBytes.length,
+          mode: 'server',
+          agentId: null,
+        },
+      ],
+    ])
+    expect(serverOutcome.deduplicated).toBe(true)
+    expect(serverOutcome.item.storageMode).toBe('connector')
+    expect(serverOutcome.version.id).toBe(existingServer.id)
+    expect(serverOutcome.version.storageLocation).toBe('server')
+    expect(serverStore.bytes.get(sha(purgedBytes))).toEqual(purgedBytes)
+    expect(await serverStore.version(existingServer.id)).toMatchObject({
+      id: existingServer.id,
+      farmId: FARM,
+      sha256: sha(purgedBytes),
+      sizeBytes: purgedBytes.length,
+      storageMode: 'server',
+    })
+    expect(await serverStore.list(FARM, null, 100)).toHaveLength(1)
   })
 })

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startMqttBroker, type MqttMessage } from './mocks/mqtt-broker.ts'
 import { getSharedThrowawayTls } from './mocks/tls.ts'
+import { flvHeader, flvTag, loadFlvFixture } from './flv-fixture.ts'
 
 export async function startPhotonHandshakeSimulator({
   identity,
@@ -136,14 +137,6 @@ type PhotonJob = {
   layer: number
 }
 
-/** Synthetic FLV: the header, then one placeholder video tag per frame. */
-const flvHeader = Buffer.from([0x46, 0x4c, 0x56, 1, 1, 0, 0, 0, 9])
-const flvVideoTag = Buffer.from([
-  ...[9, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],
-  0x17,
-  ...[0, 0, 0, 12],
-])
-
 /**
  * Synthetic Photon P1 Max in LAN Mode. Report shapes follow the public captures
  * cited in packages/connector/src/anycubic-resin/models.ts. Values the captures
@@ -173,7 +166,7 @@ export async function startPhotonP1MaxSimulator({
   usbDisk?: boolean
   camera?: boolean
   weakCertificate?: boolean
-  /** Keep `/flv` open and send synthetic tags until capture stops. */
+  /** Keep `/flv` open and send the fixture's video tags until capture stops. */
   liveStream?: boolean
 }) {
   const root = 'anycubic/anycubicCloud/v1'
@@ -196,6 +189,7 @@ export async function startPhotonP1MaxSimulator({
     identity,
     credentials,
   })
+  const fixture = await loadFlvFixture()
   const video = createServer((request, response) => {
     if (request.url !== '/flv') {
       response.end('ok')
@@ -207,10 +201,19 @@ export async function startPhotonP1MaxSimulator({
       return
     }
     response.writeHead(200, { 'content-type': 'video/x-flv' })
-    response.write(Buffer.concat([flvHeader, Buffer.alloc(4)]))
+    response.write(Buffer.concat([fixture.header, flvTag(fixture.config, 0)]))
+    let time = 0
+    let unitIndex = 0
     const frames = setInterval(() => {
-      if (state.cameraStreaming) response.write(flvVideoTag)
-      else response.end()
+      if (!state.cameraStreaming) {
+        response.end()
+        return
+      }
+      const payload = fixture.frames[unitIndex]!
+      unitIndex = (unitIndex + 1) % fixture.frames.length
+      if (payload.length === 0) return
+      response.write(flvTag(payload, time))
+      time += 100
     }, 100)
     response.on('close', () => clearInterval(frames))
   })

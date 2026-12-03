@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createTcpServer, type Socket } from 'node:net'
-import { readFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { randomBytes } from 'node:crypto'
 import { createCameraServer } from '../../sim-cams/src/server.ts'
+import { flvTag, loadFlvFixture } from './flv-fixture.ts'
 
 export interface CameraFlvRequestRecord {
   method: string
@@ -22,37 +22,7 @@ export interface CameraFlvRequestRecord {
 export async function startCameraMock(
   options: { rtspPort?: number; token?: string; captureGated?: boolean } = {},
 ) {
-  const annex = await readFile(
-    new URL('../../sim-cams/fixtures/test-pattern.h264', import.meta.url),
-  )
-  const starts: { start: number; data: number }[] = []
-  for (let i = 0; i < annex.length - 3; i++) {
-    if (
-      annex[i] === 0 &&
-      annex[i + 1] === 0 &&
-      (annex[i + 2] === 1 || (annex[i + 2] === 0 && annex[i + 3] === 1))
-    ) {
-      const size = annex[i + 2] === 1 ? 3 : 4
-      starts.push({ start: i, data: i + size })
-      i += size - 1
-    }
-  }
-  const nals = starts.map((s, i) =>
-    annex.subarray(s.data, starts[i + 1]?.start ?? annex.length),
-  )
-  const sps = nals.find((n) => (n[0]! & 31) === 7)!
-  const pps = nals.find((n) => (n[0]! & 31) === 8)!
-  // The fixed Annex B clip has two slices per picture and no AUDs. A first
-  // slice encodes first_mb_in_slice = 0 as the first set bit after the header.
-  const accessUnits: Buffer[][] = [[]]
-  let hasSlice = false
-  for (const nal of nals) {
-    const type = nal[0]! & 31
-    const isSlice = type === 1 || type === 5
-    if (isSlice && hasSlice && nal[1]! & 0x80) accessUnits.push([])
-    accessUnits.at(-1)!.push(nal)
-    hasSlice ||= isSlice
-  }
+  const fixture = await loadFlvFixture()
   const token = options.token ?? 'camera-token'
   const state = { stall: false, disconnect: false }
   const captureGated = options.captureGated === true
@@ -120,7 +90,7 @@ export async function startCameraMock(
           headers =
             'Public: OPTIONS, DESCRIBE, SETUP, PLAY, GET_PARAMETER, TEARDOWN\r\n'
         } else if (method === 'DESCRIBE') {
-          body = `v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=Mock camera\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\na=control:*\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1;profile-level-id=${sps.subarray(1, 4).toString('hex')};sprop-parameter-sets=${sps.toString('base64')},${pps.toString('base64')}\r\na=control:trackID=0\r\n`
+          body = `v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=Mock camera\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\na=control:*\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1;profile-level-id=${fixture.sps.subarray(1, 4).toString('hex')};sprop-parameter-sets=${fixture.sps.toString('base64')},${fixture.pps.toString('base64')}\r\na=control:trackID=0\r\n`
           headers = `Content-Type: application/sdp\r\nContent-Length: ${Buffer.byteLength(body)}\r\n`
         } else if (method === 'SETUP')
           headers =
@@ -143,8 +113,8 @@ export async function startCameraMock(
               return
             }
             if (state.stall) return
-            const accessUnit = accessUnits[unitIndex]!
-            unitIndex = (unitIndex + 1) % accessUnits.length
+            const accessUnit = fixture.accessUnits[unitIndex]!
+            unitIndex = (unitIndex + 1) % fixture.accessUnits.length
             for (const [nalIndex, nal] of accessUnit.entries()) {
               const fragments: Buffer[] = []
               if (nal.length <= 1200) fragments.push(nal)
@@ -218,42 +188,7 @@ export async function startCameraMock(
       'Content-Type': 'video/x-flv',
       'Cache-Control': 'no-store',
     })
-    const tag = (payload: Buffer, time: number) => {
-      const h = Buffer.alloc(11)
-      h[0] = 9
-      h.writeUIntBE(payload.length, 1, 3)
-      h.writeUIntBE(time & 0xffffff, 4, 3)
-      h[7] = (time >>> 24) & 255
-      const prev = Buffer.alloc(4)
-      prev.writeUInt32BE(11 + payload.length)
-      return Buffer.concat([h, payload, prev])
-    }
-    const config = Buffer.concat([
-      Buffer.from([
-        0x17,
-        0,
-        0,
-        0,
-        0,
-        1,
-        sps[1]!,
-        sps[2]!,
-        sps[3]!,
-        0xff,
-        0xe1,
-        sps.length >> 8,
-        sps.length & 255,
-      ]),
-      sps,
-      Buffer.from([1, pps.length >> 8, pps.length & 255]),
-      pps,
-    ])
-    res.write(
-      Buffer.concat([
-        Buffer.from('464c5601010000000900000000', 'hex'),
-        tag(config, 0),
-      ]),
-    )
+    res.write(Buffer.concat([fixture.header, flvTag(fixture.config, 0)]))
     let time = 0
     let unitIndex = 0
     const send = () => {
@@ -262,20 +197,10 @@ export async function startCameraMock(
         return
       }
       if (state.stall) return
-      const slices = accessUnits[unitIndex]!.filter((nal) =>
-        [1, 5].includes(nal[0]! & 31),
-      )
-      unitIndex = (unitIndex + 1) % accessUnits.length
-      if (slices.length === 0) return
-      const key = slices.some((nal) => (nal[0]! & 31) === 5)
-      const payload: Buffer[] = [Buffer.from([key ? 0x17 : 0x27, 1, 0, 0, 0])]
-      for (const nal of slices) {
-        const length = Buffer.alloc(4)
-        length.writeUInt32BE(nal.length)
-        payload.push(length, nal)
-      }
-      // An AVC FLV tag carries the whole access unit, including both slices.
-      res.write(tag(Buffer.concat(payload), time))
+      const payload = fixture.frames[unitIndex]!
+      unitIndex = (unitIndex + 1) % fixture.frames.length
+      if (payload.length === 0) return
+      res.write(flvTag(payload, time))
       time += 100
     }
     const timer = setInterval(send, 100)

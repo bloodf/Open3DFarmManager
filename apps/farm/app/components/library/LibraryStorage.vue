@@ -15,6 +15,7 @@ defineProps<{
   locations: readonly LibraryLocation[]
   usedBytes?: number
   canManage: boolean
+  pending?: boolean
 }>()
 const emit = defineEmits<{ (e: 'change-mode', mode: StorageMode): void }>()
 const next = ref<StorageMode | ''>('')
@@ -47,17 +48,19 @@ const next = ref<StorageMode | ''>('')
     <form
       v-if="canManage"
       class="mode"
-      @submit.prevent="next && emit('change-mode', next)"
+      :aria-busy="pending || undefined"
+      @submit.prevent="!pending && next && emit('change-mode', next)"
     >
       <label for="library-mode">Modo para novos envios</label>
-      <select id="library-mode" v-model="next">
+      <select id="library-mode" v-model="next" :disabled="pending">
         <option value="">Escolha um modo</option>
         <option value="connector">Connector (padrão)</option>
         <option value="server">Servidor</option>
       </select>
-      <Button type="submit" :disabled="!next || next === mode"
+      <Button type="submit" :disabled="pending || !next || next === mode"
         >Alterar modo</Button
       >
+      <p v-if="pending" role="status">Alterando modo de armazenamento…</p>
       <p>
         A mudança vale só para envios futuros. Os arquivos atuais ficam onde
         estão, sem migração.

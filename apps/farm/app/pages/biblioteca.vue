@@ -82,6 +82,7 @@ const loading = ref(true)
 const loadingMore = ref(false)
 const error = ref('')
 const modeError = ref('')
+const modePending = ref(false)
 const noFarm = ref(false)
 const hasMemberships = ref(false)
 const status = ref('')
@@ -89,6 +90,7 @@ const detailOpen = ref(false)
 const detailItem = ref<LibraryItem | null>(null)
 const showUpload = ref(false)
 let controller: AbortController | undefined
+let unmounted = false
 // A failed load moves focus to the alert so it is announced and reachable.
 const errorSummary = ref<HTMLElement | null>(null)
 watch(
@@ -119,10 +121,12 @@ const thumbnail = (item: LibraryItem) =>
 async function search(more = false) {
   if (!farmId.value || nozzleProblem.value) return
   controller?.abort()
-  const signal = (controller = new AbortController()).signal
+  const request = (controller = new AbortController())
+  const signal = request.signal
+  const active = () => !unmounted && controller === request && !signal.aborted
   error.value = ''
-  if (more) loadingMore.value = true
-  else loading.value = true
+  loadingMore.value = more
+  loading.value = !more
   try {
     const query = filterQuery(
       {
@@ -140,15 +144,18 @@ async function search(more = false) {
       timeout: 15_000,
       signal,
     })
+    if (!active()) return
     items.value = more ? [...items.value, ...page.items] : page.items
     nextCursor.value = page.nextCursor
   } catch {
-    if (signal.aborted) return
+    if (!active()) return
     // Fixed copy only: server messages never reach the user.
     error.value = 'Não foi possível carregar a biblioteca. Tente novamente.'
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (active()) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
@@ -162,6 +169,7 @@ async function loadSettings() {
     retry: 0,
     timeout: 15_000,
   })
+  if (unmounted) return
   settings.value = body.settings
   locations.value = body.locations
   usedBytes.value = body.usage?.usedBytes
@@ -214,6 +222,8 @@ async function start() {
 }
 
 async function changeMode(storageMode: StorageMode) {
+  if (modePending.value || unmounted) return
+  modePending.value = true
   status.value = ''
   modeError.value = ''
   try {
@@ -224,10 +234,14 @@ async function changeMode(storageMode: StorageMode) {
       timeout: 15_000,
     })
     await loadSettings()
-    status.value =
-      'Modo de armazenamento alterado. Vale para os próximos envios.'
+    if (!unmounted)
+      status.value =
+        'Modo de armazenamento alterado. Vale para os próximos envios.'
   } catch {
-    modeError.value = 'Não foi possível alterar o modo de armazenamento.'
+    if (!unmounted)
+      modeError.value = 'Não foi possível alterar o modo de armazenamento.'
+  } finally {
+    if (!unmounted) modePending.value = false
   }
 }
 
@@ -245,7 +259,10 @@ function openItem(item: LibraryItem) {
 }
 
 onMounted(start)
-onBeforeUnmount(() => controller?.abort())
+onBeforeUnmount(() => {
+  unmounted = true
+  controller?.abort()
+})
 </script>
 
 <template>
@@ -490,6 +507,7 @@ onBeforeUnmount(() => controller?.abort())
         :locations="locations"
         :used-bytes="usedBytes"
         :can-manage="canManage"
+        :pending="modePending"
         @change-mode="changeMode"
       />
 

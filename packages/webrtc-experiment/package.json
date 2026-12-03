@@ -10,6 +10,6 @@
     "test:session": "vitest run ./session.test.ts --config vitest.config.ts"
   },
   "devDependencies": {
-    "node-datachannel": "0.33.6"
+    "node-datachannel": "0.33.7"
   }
 }

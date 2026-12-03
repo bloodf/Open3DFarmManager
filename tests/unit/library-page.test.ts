@@ -625,6 +625,96 @@ describe('library page in a browser', { timeout: 30_000 }, () => {
     }
   })
 
+  it('keeps the newest search loading and cursor when an older request finishes', async () => {
+    const { page, close } = await open()
+    let releaseFirst!: () => void
+    let releaseSecond!: () => void
+    const first = new Promise<void>((resolve) => { releaseFirst = resolve })
+    const second = new Promise<void>((resolve) => { releaseSecond = resolve })
+    let requests = 0
+    try {
+      await ready(page)
+      await page.route(`**/api/farms/${FARM}/library?*`, async (route) => {
+        const number = ++requests
+        if (number === 1) await first
+        if (number === 2) await second
+        await route.fulfill({ json: number === 1
+          ? { items: [bracket], nextCursor: 'stale' }
+          : { items: [vase], nextCursor: 'current' } }).catch(() => undefined)
+      })
+      const search = page.getByRole('button', { name: 'Buscar' })
+      await page.getByRole('search').locator('input').first().fill('primeiro')
+      const firstRequest = page.waitForRequest((request) => request.url().includes('title=primeiro'))
+      await search.click()
+      await firstRequest
+      await page.getByRole('search').locator('input').first().fill('segundo')
+      const secondRequest = page.waitForRequest((request) => request.url().includes('title=segundo'))
+      await search.click()
+      await secondRequest
+      releaseFirst()
+      await page.getByText('Carregando a biblioteca…').waitFor()
+      releaseSecond()
+      await page.getByRole('button', { name: 'Carregar mais' }).waitFor()
+      expect(await page.getByRole('heading', { name: 'Suporte grande' }).count()).toBe(0)
+      const nextRequest = page.waitForRequest((request) => request.url().includes('cursor=current'))
+      await page.getByRole('button', { name: 'Carregar mais' }).click()
+      await nextRequest
+      expect(requests).toBe(3)
+    } finally {
+      releaseFirst()
+      releaseSecond()
+      await close()
+    }
+  })
+
+  it('locks mode changes through refresh and permits retry after a failure', async () => {
+    const { page, close } = await open()
+    let releasePut!: () => void
+    let releaseGet!: () => void
+    const put = new Promise<void>((resolve) => { releasePut = resolve })
+    const get = new Promise<void>((resolve) => { releaseGet = resolve })
+    let puts = 0
+    try {
+      await ready(page)
+      await page.route(`**/api/farms/${FARM}/library/settings`, async (route) => {
+        if (route.request().method() === 'PUT') {
+          puts++
+          if (puts === 1) {
+            await put
+            return route.fulfill({ status: 503, json: {} })
+          }
+          return route.fulfill({ json: {} })
+        }
+        await get
+        return route.continue()
+      })
+      const storage = page.getByRole('region', { name: 'Armazenamento' })
+      const select = storage.getByLabel('Modo para novos envios')
+      const button = storage.getByRole('button', { name: 'Alterar modo' })
+      await select.selectOption('server')
+      await button.click()
+      expect(await select.isDisabled()).toBe(true)
+      expect(await button.isDisabled()).toBe(true)
+      await storage.locator('form').evaluate((form) => form.requestSubmit())
+      expect(puts).toBe(1)
+      releasePut()
+      await page.getByRole('alert').getByText('Não foi possível alterar o modo de armazenamento.').waitFor()
+      expect(await button.isDisabled()).toBe(false)
+      await button.click()
+      await storage.getByRole('status').waitFor()
+      expect(await button.isDisabled()).toBe(true)
+      await storage.locator('form').evaluate((form) => form.requestSubmit())
+      expect(puts).toBe(2)
+      releaseGet()
+      await page.getByText(/Modo de armazenamento alterado/).waitFor()
+      expect(await select.isDisabled()).toBe(false)
+    } finally {
+      releasePut()
+      releaseGet()
+      await close()
+    }
+  })
+
   it.each([320, 768, 1280])(
     'passes axe, fits and is keyboard reachable at %i px',
     async (width) => {

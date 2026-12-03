@@ -321,7 +321,8 @@ if (journeyEnabled())
           if (navigation.length > 20) navigation.shift()
         }
         const onFrameNavigated = (frame: import('@playwright/test').Frame) => {
-          if (frame === page.mainFrame()) recordNavigation('mainframe-navigation')
+          if (frame === page.mainFrame())
+            recordNavigation('mainframe-navigation')
         }
         const onRequestFailed = () => {
           requestFailures++
@@ -442,7 +443,9 @@ if (journeyEnabled())
       expect(simulator().requests).toHaveLength(commandCount)
     })
 
-    test('completa a jornada Bambu no navegador com resultados confirmados ou desconhecidos', async () => {
+    test(
+      'completa a jornada Bambu no navegador com resultados confirmados ou desconhecidos',
+      async () => {
       // Thirteen Connector sessions, each opened only after the previous one
       // closed (about 30 s apart), plus a timed print and its history entry.
       test.setTimeout(15 * 60_000)

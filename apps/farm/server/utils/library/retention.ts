@@ -228,17 +228,20 @@ async function sweepServer(
     (file) => now - file.mtimeMs >= graceMs,
   )
   let removed = 0
-  for (let i = 0; i < stale.length; i += 500) {
-    const chunk = stale.slice(i, i + 500).map((file) => file.sha256)
-    const known = new Set(
-      (
-        await deps.sql<
-          { sha256: string }[]
-        >`SELECT DISTINCT sha256 FROM farm.library_blobs WHERE sha256 = ANY(${chunk}::text[]) AND storage_location='server' AND purged_at IS NULL`
-      ).map((row) => row.sha256),
-    )
-    for (const sha256 of chunk)
-      if (!known.has(sha256) && (await deps.blobs!.remove(sha256))) removed++
+  for (const { sha256 } of stale) {
+    await deps.sql.begin(async (tx) => {
+      // Take only the global blob lock: uploads take farm then blob locks.
+      await lockLibraryBlob(tx as unknown as Sql, sha256)
+      const referenced = await tx`
+        SELECT 1 FROM farm.library_blobs
+        WHERE sha256=${sha256} AND storage_location='server' AND purged_at IS NULL
+        LIMIT 1`
+      if (referenced.length) return
+      // An upload may have replaced or removed the file while we waited.
+      const fresh = (await deps.blobs!.list()).find((file) => file.sha256 === sha256)
+      if (!fresh || now - fresh.mtimeMs < graceMs) return
+      if (await deps.blobs!.remove(sha256)) removed++
+    })
   }
   return removed
 }

@@ -666,3 +666,34 @@ describe('over HTTP', () => {
     expect(await versionCount(store)).toBe(1)
   })
 })
+
+// Memory-store contract only, not evidence of PostgreSQL transaction locking.
+describe('upload storage mode ownership', () => {
+  it('refuses a stale candidate without recording a version', async () => {
+    const store = storeWith('server')
+    const candidate = version(Buffer.from('stale connector candidate'))
+    const rewrite = vi.fn(async () => {})
+    await expect(store.uploads.findOrCreate({
+      candidate, rewrite,
+      client: { appId: principal.appId, reference: 'stale-mode' },
+    })).rejects.toThrow('library storage mode changed')
+    expect(await store.list(FARM, null, 100)).toHaveLength(0)
+    expect(rewrite).not.toHaveBeenCalled()
+  })
+
+  it('preserves an existing version location after the mode changes', async () => {
+    const store = storeWith('connector')
+    const bytes = Buffer.from('immutable stored location')
+    const existing = version(bytes)
+    store.seed(existing)
+    await store.setMode(FARM, 'server')
+    const outcome = await store.uploads.findOrCreate({
+      candidate: version(bytes, { storageLocation: 'server', agentId: null }),
+      rewrite: async () => { throw new Error('existing Connector bytes must stay') },
+    })
+    expect(outcome.deduplicated).toBe(true)
+    expect(outcome.version.id).toBe(existing.id)
+    expect(outcome.version.storageLocation).toBe('connector')
+    expect(await store.list(FARM, null, 100)).toHaveLength(1)
+  })
+})

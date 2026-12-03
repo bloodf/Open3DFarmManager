@@ -352,8 +352,8 @@ if (journeyEnabled())
           page.getByRole('heading', { name: 'Alertas da impressora' }),
         ).toBeVisible()
         await expect(alerts).toHaveText('Nenhum alerta informado.')
-        recordNavigation('before-arquivos-tab-click')
-        await page.getByRole('tab', { name: 'Arquivos' }).click()
+        recordNavigation('before-timelapse-tab-click')
+        await page.getByRole('tab', { name: 'Timelapse' }).click()
         await expect(alerts).toBeVisible()
         const commandCount = simulator().requests.length
         const running = page.getByText('Imprimindo', { exact: true }).first()

@@ -37,7 +37,7 @@ async function readUpload(contentType: string, bytes: Buffer): Promise<Upload> {
   // A path that walks out of the root is refused before anything is stored.
   if (parts.some((part) => part === '' || part === '.' || part === '..'))
     return { ok: false, status: 400 }
-  const checksum = form.get('checksum') ?? form.get('sha256')
+  const checksum = form.get('checksum')
   if (typeof checksum === 'string' && checksum) {
     const digest = createHash('sha256').update(content).digest('hex')
     if (checksum.toLowerCase() !== digest)

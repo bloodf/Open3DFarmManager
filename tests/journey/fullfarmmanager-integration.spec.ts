@@ -1,7 +1,3 @@
-import { createHash } from 'node:crypto'
-import { once } from 'node:events'
-import { readFile } from 'node:fs/promises'
-import { createServer } from 'node:https'
 import { expect, request, test } from '@playwright/test'
 import { z } from 'zod'
 import { IntegrationClient } from '../../examples/integration-client/client.ts'
@@ -21,43 +17,6 @@ const dispatchView = z.object({
   eligible: z.boolean().optional(),
   reasons: z.array(z.string()).optional(),
 })
-
-async function serveGcode(certPath: string, keyPath: string) {
-  const gcode = Buffer.from('G28\n')
-  const server = createServer(
-    { cert: await readFile(certPath), key: await readFile(keyPath) },
-    (req, res) => {
-      if (req.method !== 'GET' || req.url !== `/${FILE}`) {
-        res.writeHead(404).end()
-        return
-      }
-      res
-        .writeHead(200, {
-          'content-length': gcode.byteLength,
-          'content-type': 'application/octet-stream',
-        })
-        .end(gcode)
-    },
-  )
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const address = server.address()
-  if (!address || typeof address === 'string')
-    throw new Error('G-code server did not bind')
-  return {
-    file: {
-      fileUrl: `https://127.0.0.1:${address.port}/${FILE}`,
-      sha256: createHash('sha256').update(gcode).digest('hex'),
-      sizeBytes: gcode.byteLength,
-      displayName: FILE,
-    },
-    async close() {
-      server.close()
-      server.closeAllConnections()
-      await once(server, 'close')
-    },
-  }
-}
 
 test.use({ actionTimeout: 30_000, navigationTimeout: 30_000 })
 
@@ -79,12 +38,12 @@ if (journeyEnabled())
     )
     process.env.OPENFARM_JOURNEY_INTEGRATION_API = '1'
     let journey: Awaited<ReturnType<typeof startJourneyHarness>> | undefined
-    let files: Awaited<ReturnType<typeof serveGcode>> | undefined
     let http: Awaited<ReturnType<typeof request.newContext>> | undefined
     try {
       journey = await startJourneyHarness({
         browser,
         signedControl: true,
+        printFile: true,
         moonraker: { initial: { state: 'standby', progress: 0, filename: '' } },
       })
       const started = journey
@@ -99,11 +58,9 @@ if (journeyEnabled())
         })
         .toBeGreaterThan(0)
       const { ownerPage, origin, farmId, assignmentId, printer } = journey
-      const cert = process.env.OPENFARM_JOURNEY_CERT
-      const key = process.env.OPENFARM_JOURNEY_CERT_KEY
-      if (!cert || !key)
-        throw new Error('Integration harness did not expose its TLS fixture')
-      files = await serveGcode(cert, key)
+      const printFile = journey.printFile
+      if (!printFile)
+        throw new Error('Integration harness did not expose its G-code fixture')
       const ownerPath = `/api/farms/${farmId}/integrations`
       const app = registeredApp.parse(
         await pagePost(ownerPage, `${ownerPath}/apps`, {
@@ -160,7 +117,12 @@ if (journeyEnabled())
       await client.authenticate(scopes)
       const job = await client.startPrint(
         assignmentId,
-        files.file,
+        {
+          fileUrl: printFile.url,
+          sha256: printFile.sha256,
+          sizeBytes: printFile.sizeBytes,
+          displayName: FILE,
+        },
         'journey-job-start',
       )
       expect(job.status).toBe('held')
@@ -259,7 +221,7 @@ if (journeyEnabled())
         )
     } finally {
       try {
-        await Promise.all([files?.close(), http?.dispose(), journey?.close()])
+        await Promise.all([http?.dispose(), journey?.close()])
       } finally {
         for (const key of envKeys) {
           if (saved[key] === undefined) delete process.env[key]

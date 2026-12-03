@@ -226,6 +226,7 @@ export function createApiCommandRunner(config: {
   apiJobs?: ApiJobLifecycle | undefined
   jobFiles?: {
     directory: string
+    trustedControlPlaneOrigin?: string
     targetFor(printerKey: string): FileUploadTarget | undefined
     ca?: string | Buffer
   }
@@ -939,6 +940,11 @@ export function createApiCommandRunner(config: {
           job: envelope.job,
           target,
           directory: config.jobFiles.directory,
+          ...(config.jobFiles.trustedControlPlaneOrigin
+            ? {
+                trustedControlPlaneOrigin: config.jobFiles.trustedControlPlaneOrigin,
+              }
+            : {}),
           signal,
           authorize,
           start: (filename) =>

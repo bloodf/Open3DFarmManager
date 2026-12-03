@@ -560,6 +560,7 @@ async function runAssignmentControl(
           ...(input.libraryLinks ? { libraryLinks: input.libraryLinks } : {}),
           jobFiles: {
             directory: join(input.dataDirectory, 'job-file-staging'),
+            trustedControlPlaneOrigin: pause.signalling.origin,
             targetFor: uploadTargetFor,
           },
           printer: (id) => (id === assignmentId ? printerBinding : undefined),

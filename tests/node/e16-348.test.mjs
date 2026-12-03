@@ -77,155 +77,164 @@ const withoutLegacyDenials = () => (text) =>
 // same file created with mkdtemp/createRunDir (or a same-named subdirectory
 // of one); and an entry of a generated-path inventory that the file removes
 // from the checkout only after filtering out every path that already existed.
-const scratchRoot =
-  /\b(?:const|let)?\s*(\w+)\s*=\s*(?:await\s+)?(?:realpath\(\s*(?:await\s+)?)?(?:mkdtempSync|mkdtemp|lib\.createRunDir)\(/dg
-const scratchChild = /\bconst (\w+) = join\((\w+), '([\w.-]+)'\)/dg
 const ownedFilter =
   /\bconst (\w+) = (\w+)\.filter\(\s*\(name\) => !existsSync\(join\(root, name\)\),?\s*\)/g
 const rootRemoval = /for \(const name of ([^)]+)\)\s*removePath\(join\(root,/g
 const inventoryEntry = /^\s*'[^'\n]+',?\s*$/
-// A scratch name exempts a line only where every binding of it in scope is a
-// scratch binding, so a name shared with a checkout path never does. Scopes
-// are bounded by the Prettier indentation this repository enforces. Any other
-// binding (declaration, parameter, import, function or class name) or any
-// non-scratch assignment of the name fails closed.
-const declaration = /\b(const|let|var)\s+([\w$]+)/dg
-const otherBindings = [
-  /\b(?:const|let|var)\s*([{[][^=;]*?[}\]])\s*=/dg,
-  /\b(?:function\*?|class)\s+([\w$]+)/dg,
-  /\bimport\s+([^'"]*?)\s+from\b/dg,
-]
-const parameterLists = [
-  /\bfunction\b[^(]*\(([^)]*)\)/dg,
-  /\(([^()]*)\)(?:\s*:[^=\n]+)?\s*=>/dg,
-  /(?<![\w$.])([\w$]+)\s*=>/dg,
-  /(?<![\w$.])(?!(?:if|for|while|switch|with)\b)[\w$]+\s*\(([^()]*)\)(?:\s*:[^{\n]+)?\s*\{/dg,
-]
-const assignment =
-  /(?<![\w$.])([\w$]+)\s*(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>])|(?:\+\+|--)\s*([\w$]+)|([\w$]+)\s*(?:\+\+|--)/dg
-const identifier = /[A-Za-z_$][\w$]*/g
 const joinedCall = /\bjoin\(\s*([\w$]+)\s*,\s*'[^'\n]*'\s*\)/g
 const nestedPath = /'([\w$]+)\/[^'\n]*'/g
-const indentOf = (line) => line.length - line.trimStart().length
-// Lines from `from` to `to`, then every deeper line of that body.
-const headerScope = (lines, from, to) => {
-  const depth = indentOf(lines[from])
-  let end = to
-  while (
-    end + 1 < lines.length &&
-    (!lines[end + 1].trim() || indentOf(lines[end + 1]) > depth)
-  )
-    end++
-  return [from, end]
-}
-// The whole block holding a line: neighbours at its depth or deeper.
-const blockScope = (lines, at) => {
-  const depth = indentOf(lines[at])
-  const inside = (index) =>
-    !lines[index].trim() || indentOf(lines[index]) >= depth
-  let start = at
-  let end = at
-  while (start > 0 && inside(start - 1)) start--
-  while (end + 1 < lines.length && inside(end + 1)) end++
-  return [start, end]
-}
-const opensBody = (prefix) =>
-  (prefix.match(/[({]/g) ?? []).length > (prefix.match(/[)}]/g) ?? []).length
-const bindingKind = (site, uninitialized) => {
-  if (site) return site.parent ? 'pending' : 'scratch'
-  return uninitialized ? 'neutral' : 'other'
-}
-const scratchBindings = (lines) => {
-  const text = lines.join('\n')
-  const starts = [0]
-  for (const { index } of text.matchAll(/\n/g)) starts.push(index + 1)
-  const lineOf = (position) => {
-    let low = 0
-    let high = starts.length - 1
-    while (low < high) {
-      const middle = Math.ceil((low + high) / 2)
-      if (starts[middle] <= position) low = middle
-      else high = middle - 1
-    }
-    return low
+// Scratch names are read from the file's real syntax with the workspace's
+// TypeScript parser, so comments and strings bind nothing. A name is scratch
+// only when every binding of it anywhere in the file is a scratch binding: a
+// mkdtemp/createRunDir result, an uninitialized let/var given only such
+// results, or (for a child) `const name = join(scratchParent, 'name')`. Any
+// other declaration, parameter, import, function or class name, destructuring,
+// loop or catch variable, assignment or update of the name makes it and every
+// name derived from it ambiguous, and a file that does not parse cleanly
+// exempts nothing.
+const requireFromRoot = createRequire(join(root, 'package.json'))
+let typescript
+const scratchCalls = new Set(['mkdtempSync', 'mkdtemp', 'lib.createRunDir'])
+const bindingFacts = (ts, source) => {
+  const facts = new Map()
+  const add = (name, kind, parent) =>
+    facts.set(name, [...(facts.get(name) ?? []), { kind, parent }])
+  const addEvery = (node) => {
+    if (ts.isIdentifier(node)) add(node.text, 'other')
+    else ts.forEachChild(node, addEvery)
   }
-  const sites = new Map()
-  for (const match of text.matchAll(scratchRoot)) {
-    sites.set(match.indices[1][0], {})
-  }
-  for (const match of text.matchAll(scratchChild)) {
-    if (match[1] === match[3])
-      sites.set(match.indices[1][0], { parent: match[2] })
-  }
-  const bindings = []
-  const declared = new Set()
-  for (const match of text.matchAll(declaration)) {
-    const [at, after] = match.indices[2]
-    const line = lineOf(at)
-    const prefix = lines[line].slice(0, at - starts[line])
-    const rest = lines[line].slice(after - starts[line])
-    const site = sites.get(at)
-    const uninitialized =
-      match[1] !== 'const' && /^\s*(?::[^=;]*)?;?\s*$/.test(rest)
-    declared.add(at)
-    bindings.push({
-      name: match[2],
-      at,
-      parent: site?.parent,
-      kind: bindingKind(site, uninitialized),
-      scope: opensBody(prefix)
-        ? headerScope(lines, line, line)
-        : blockScope(lines, line),
-    })
-  }
-  const others = (pattern, scope) => {
-    for (const match of text.matchAll(pattern)) {
-      const [from, to] = [match.index, match.index + match[0].length - 1]
-      for (const [name] of match[1].matchAll(identifier)) {
-        bindings.push({ name, kind: 'other', scope: scope(from, to) })
-      }
-    }
-  }
-  const [destructured, named, imported] = otherBindings
-  const block = (from) => blockScope(lines, lineOf(from))
-  others(destructured, block)
-  others(named, block)
-  others(imported, () => [0, lines.length - 1])
-  for (const pattern of parameterLists) {
-    others(pattern, (from, to) => headerScope(lines, lineOf(from), lineOf(to)))
-  }
-  const assigned = new Map()
-  for (const match of text.matchAll(assignment)) {
-    const group = [1, 2, 3].find((index) => match[index] !== undefined)
-    const at = match.indices[group][0]
-    if (declared.has(at)) continue
-    const counts = assigned.get(match[group]) ?? { scratch: 0, other: 0 }
-    const site = sites.get(at)
-    counts[site && !site.parent ? 'scratch' : 'other']++
-    assigned.set(match[group], counts)
-  }
-  const isScratch = (name, line, child = false) => {
-    const counts = assigned.get(name) ?? { scratch: 0, other: 0 }
-    if (counts.other) return false
-    const all = bindings.filter((binding) => binding.name === name)
-    const seen = all.filter(
-      ({ scope: [start, end] }) => start <= line && line <= end,
+  const unwrap = (node) =>
+    ts.isAwaitExpression(node) || ts.isParenthesizedExpression(node)
+      ? unwrap(node.expression)
+      : node
+  const isScratchCall = (node) => {
+    let call = unwrap(node)
+    if (
+      ts.isCallExpression(call) &&
+      ts.isIdentifier(call.expression) &&
+      call.expression.text === 'realpath' &&
+      call.arguments.length === 1
     )
-    if (seen.some(({ kind }) => kind !== 'scratch' && kind !== 'neutral'))
-      return false
-    if (child)
-      return seen.some(({ kind, parent }) => kind === 'scratch' && parent)
-    if (seen.some(({ kind }) => kind === 'scratch')) return true
-    // Only uninitialized declarations (or none) are in scope: every value
-    // the name holds then comes from a scratch assignment in this file.
-    return counts.scratch > 0 && (seen.length > 0 || all.length === 0)
+      call = unwrap(call.arguments[0])
+    return (
+      ts.isCallExpression(call) &&
+      scratchCalls.has(call.expression.getText(source))
+    )
   }
-  for (const binding of bindings) {
-    if (binding.kind !== 'pending') continue
-    const derived = isScratch(binding.parent, lineOf(binding.at))
-    binding.kind = derived ? 'scratch' : 'other'
+  const childParent = (node, name) => {
+    if (!node || !ts.isCallExpression(node)) return undefined
+    const [parent, segment] = node.arguments
+    const isChild =
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'join' &&
+      node.arguments.length === 2 &&
+      ts.isIdentifier(parent) &&
+      ts.isStringLiteral(segment) &&
+      segment.text === name
+    return isChild ? parent.text : undefined
   }
-  return isScratch
+  const isLoop = (node) =>
+    ts.isForInStatement(node) || ts.isForOfStatement(node)
+  const declare = (node) => {
+    if (!ts.isIdentifier(node.name)) return addEvery(node.name)
+    const name = node.name.text
+    const list = node.parent
+    const declared = ts.isVariableDeclarationList(list)
+    const isConst = declared && (list.flags & ts.NodeFlags.Const) !== 0
+    const looped = !declared || isLoop(list.parent)
+    const parent = isConst ? childParent(node.initializer, name) : undefined
+    if (looped) add(name, 'other')
+    else if (!node.initializer) add(name, isConst ? 'other' : 'neutral')
+    else if (isScratchCall(node.initializer)) add(name, 'root')
+    else if (parent) add(name, 'child', parent)
+    else add(name, 'other')
+  }
+  // Only a name or a destructuring pattern is rebound; a property is not.
+  const rebound = (node) => {
+    if (ts.isParenthesizedExpression(node)) return rebound(node.expression)
+    if (ts.isIdentifier(node)) return node.text
+    if (ts.isObjectLiteralExpression(node) || ts.isArrayLiteralExpression(node))
+      addEvery(node)
+    return undefined
+  }
+  const rebind = (node) => {
+    const name = rebound(node)
+    if (name) add(name, 'other')
+  }
+  const assign = (node) => {
+    const name = rebound(node.left)
+    const scratch =
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      isScratchCall(node.right)
+    if (name) add(name, scratch ? 'root' : 'other')
+  }
+  const named = [
+    ts.isFunctionDeclaration,
+    ts.isFunctionExpression,
+    ts.isClassDeclaration,
+    ts.isClassExpression,
+    ts.isEnumDeclaration,
+    ts.isModuleDeclaration,
+    ts.isImportClause,
+    ts.isNamespaceImport,
+    ts.isImportSpecifier,
+    ts.isImportEqualsDeclaration,
+  ]
+  const isAssignment = (node) =>
+    ts.isBinaryExpression(node) &&
+    node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+    node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+  const updates = [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken]
+  const isUpdate = (node) =>
+    (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+    updates.includes(node.operator)
+  const visit = (node) => {
+    if (ts.isVariableDeclaration(node)) declare(node)
+    else if (ts.isParameter(node)) addEvery(node.name)
+    else if (named.some((is) => is(node)) && node.name) addEvery(node.name)
+    else if (isAssignment(node)) assign(node)
+    else if (isUpdate(node)) rebind(node.operand)
+    else if (isLoop(node) && !ts.isVariableDeclarationList(node.initializer))
+      rebind(node.initializer)
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  return facts
+}
+const scratchNames = (text) => {
+  const ts = (typescript ??= requireFromRoot('typescript'))
+  const source = ts.createSourceFile(
+    'scan.ts',
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  )
+  const joinable = new Set()
+  const children = new Set()
+  const diagnostics = source.parseDiagnostics
+  if (!Array.isArray(diagnostics) || diagnostics.length) {
+    return { joinable, children }
+  }
+  const facts = bindingFacts(ts, source)
+  const kindOf = (name, seen) => {
+    const all = facts.get(name) ?? []
+    if (!all.length || seen.includes(name)) return undefined
+    const scratch = ({ kind }) => kind === 'root' || kind === 'neutral'
+    if (all.every(scratch) && all.some(({ kind }) => kind === 'root'))
+      return 'root'
+    const derived = all.every(
+      ({ kind, parent }) =>
+        kind === 'child' && kindOf(parent, [...seen, name]) !== undefined,
+    )
+    return derived ? 'child' : undefined
+  }
+  for (const name of facts.keys()) {
+    const kind = kindOf(name, [])
+    if (kind) joinable.add(name)
+    if (kind === 'child') children.add(name)
+  }
+  return { joinable, children }
 }
 const ownedInventories = (text) => {
   const removals = [...text.matchAll(rootRemoval)].map(([, list]) => list)
@@ -236,9 +245,8 @@ const ownedInventories = (text) => {
 }
 const withoutScratchAndOwnedPaths = (lines) => {
   const text = lines.join('\n')
-  let isScratch
-  const scratch = (name, line, child) =>
-    (isScratch ??= scratchBindings(lines))(name, line, child)
+  let names
+  const scratch = () => (names ??= scratchNames(text))
   const inventory = new Set()
   for (const name of ownedInventories(text)) {
     const start = lines.indexOf(`const ${name} = [`)
@@ -251,9 +259,11 @@ const withoutScratchAndOwnedPaths = (lines) => {
   return (line, index) => {
     if (inventory.has(index) || /^\s*\/\//.test(line)) return ''
     return line
-      .replace(joinedCall, (call, name) => (scratch(name, index) ? '' : call))
+      .replace(joinedCall, (call, name) =>
+        scratch().joinable.has(name) ? '' : call,
+      )
       .replace(nestedPath, (path, name) =>
-        scratch(name, index, true) ? '' : path,
+        scratch().children.has(name) ? '' : path,
       )
   }
 }
@@ -454,7 +464,7 @@ test('no tracked file reaches into package-local node_modules', () => {
     [4, 5],
   )
   // Rebinding by assignment or by a function, method or arrow parameter
-  // fails closed; the scratch binding still covers its own scope.
+  // makes the name, and every name derived from it, ambiguous in the file.
   assert.deepEqual(
     hits([
       "let root = mkdtempSync(join(tmpdir(), 'x-'))",
@@ -473,9 +483,9 @@ test('no tracked file reaches into package-local node_modules', () => {
       `const tool = { method(deps) { return 'deps/${local}/a' } }`,
       `writeFileSync(join(deps, '${local}/b'), 'x')`,
     ]),
-    [3, 4, 5, 6],
+    [3, 4, 5, 6, 7],
   )
-  // Same-named bindings in sibling blocks are resolved per block.
+  // A non-scratch binding of the name in a sibling block is ambiguous too.
   assert.deepEqual(
     hits([
       "test('a', () => {",
@@ -488,7 +498,17 @@ test('no tracked file reaches into package-local node_modules', () => {
       `  writeFileSync(join(deps, '${local}/a/index.js'), 'nested')`,
       '})',
     ]),
-    [3],
+    [3, 8],
+  )
+  // Scratch-looking text in a comment or a string binds nothing.
+  assert.deepEqual(
+    hits([
+      "/* const root = mkdtempSync(join(tmpdir(), 'x-')) */",
+      `const note = "const deps = join(root, 'deps')"`,
+      `const cli = join(root, '${local}/nuxt/bin/nuxt.mjs')`,
+      `readFileSync('deps/${local}/a')`,
+    ]),
+    [3, 4],
   )
   // An inventory without the ownership filter, or removed unfiltered, is not.
   assert.deepEqual(hits(inventory('', 'generatedNames')), [3])

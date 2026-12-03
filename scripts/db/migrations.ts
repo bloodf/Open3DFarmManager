@@ -104,6 +104,9 @@ export type MigrationAction =
   { kind: 'up' } | { kind: 'down'; expectedLastId: string }
 
 const LIBRARY_UPGRADE_ID = '0080_integration_library_api'
+const PRINT_LIBRARY_ID = '0056_print_library'
+const SHIPPED_PRINT_LIBRARY_DOWN_SHA256 =
+  '55c12de42594c5e9be6062c1905a430fefc84cbbbb167fb03c4e43e5e06877b0'
 const RETENTION_ID = '0090_review_601_retention'
 const SHIPPED_RETENTION_DOWN_SHA256 =
   '4718704b51280aee8d4312a136c7b376d5b4569ab1ae7b38de209cf97c3f95e1'
@@ -125,6 +128,27 @@ export function executableMigrationSql(
   direction: 'up' | 'down',
 ): string {
   const sql = direction === 'up' ? migration.up : migration.down
+  if (migration.id === PRINT_LIBRARY_ID && direction === 'down') {
+    if (
+      createHash('sha256').update(sql).digest('hex') !==
+      SHIPPED_PRINT_LIBRARY_DOWN_SHA256
+    )
+      throw new Error(`Shipped ${PRINT_LIBRARY_ID} down SQL changed`)
+    // 0135 retains references on rollback. Only an empty retained table may
+    // be removed before its 0056 parent; lock it against concurrent inserts.
+    return `DO $$
+BEGIN
+  IF to_regclass('farm.library_version_client_references') IS NOT NULL THEN
+    LOCK TABLE farm.library_version_client_references IN ACCESS EXCLUSIVE MODE;
+    IF EXISTS (SELECT 1 FROM farm.library_version_client_references) THEN
+      RAISE EXCEPTION 'Print library rollback refused: client references retained';
+    END IF;
+    DROP TABLE farm.library_version_client_references;
+  END IF;
+END
+$$;
+${sql}`
+  }
   if (migration.id === RETENTION_ID && direction === 'down') {
     if (
       createHash('sha256').update(sql).digest('hex') !==

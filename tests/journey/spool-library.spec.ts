@@ -19,10 +19,9 @@ async function selectImportedSpool(select: Locator) {
 }
 
 if (journeyEnabled())
-  test('importa e usa biblioteca de bobinas de ponta a ponta', async (
-    { browser },
-    testInfo,
-  ) => {
+  test('importa e usa biblioteca de bobinas de ponta a ponta', async ({
+    browser,
+  }, testInfo) => {
     test.setTimeout(10 * 60_000)
     const source = await startSpoolmanMock()
     const priorAllowedOrigins =

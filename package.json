@@ -49,7 +49,7 @@
     "@types/ws": "8.18.2",
     "effect": "4.1.7",
     "esbuild": "0.28.2",
-    "node-datachannel": "0.33.6",
+    "node-datachannel": "0.33.7",
     "nuxt": "4.7.1",
     "openid-client": "6.9.1",
     "playwright-core": "1.65.1",

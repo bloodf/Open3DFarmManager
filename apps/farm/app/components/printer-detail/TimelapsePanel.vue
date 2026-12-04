@@ -1,5 +1,8 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
+Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723 -->
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { toggleRecordingSelection } from '../../utils/orca-timelapse-list/selection.ts'
 import Button from '../ui/Button.vue'
 
 const props = defineProps<{
@@ -24,6 +27,17 @@ const emit = defineEmits<{
   (e: 'play', file: string, event: Event): void
   (e: 'download', file: string, event: Event): void
 }>()
+
+const selectedFile = ref<string | null>(null)
+watch(
+  () => props.files,
+  (files) => {
+    if (selectedFile.value !== null && !files?.includes(selectedFile.value)) {
+      selectedFile.value = null
+    }
+  },
+  { flush: 'sync' },
+)
 
 const commandOff = computed(() => !props.canCommand)
 const transferOff = computed(() => !props.canTransfer)
@@ -65,8 +79,19 @@ const renderOff = computed(() => commandOff.value || props.rendering === true)
       <p v-if="files === undefined">Sem dados de timelapse neste momento.</p>
       <p v-else-if="!files.length">Nenhum timelapse renderizado.</p>
       <ul v-else class="timelapse__files" aria-label="Timelapses renderizados">
-        <li v-for="file in files" :key="file">
-          <span class="timelapse__file">{{ file }}</span>
+        <li
+          v-for="file in files"
+          :key="file"
+          :data-selected="selectedFile === file || undefined"
+        >
+          <button
+            type="button"
+            class="timelapse__file"
+            :aria-pressed="selectedFile === file"
+            @click="selectedFile = toggleRecordingSelection(selectedFile, file)"
+          >
+            {{ file }}
+          </button>
           <Button
             type="button"
             :disabled="transferOff"
@@ -115,5 +140,20 @@ const renderOff = computed(() => commandOff.value || props.rendering === true)
   flex: 1 1 12rem;
   min-width: 0;
   overflow-wrap: anywhere;
+  border: 0;
+  padding: var(--space-2);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.timelapse__file:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+.timelapse__files li[data-selected] {
+  background: var(--color-surface-raised);
+  box-shadow: inset 3px 0 0 var(--color-accent);
 }
 </style>

@@ -74,6 +74,8 @@ export function arrangePlate(input: {
   height: number
   spacing: number
   rotate: boolean
+  allowed?: readonly Cell[]
+  occupied?: readonly Cell[]
 }) {
   const { width, height, spacing } = input
   if (
@@ -87,7 +89,21 @@ export function arrangePlate(input: {
     )
   }
   const shapes = parseShapes(input.text)
-  const occupied = new Set<number>(),
+  const validCell = ({ x, y }: Cell) =>
+    Number.isInteger(x) &&
+    Number.isInteger(y) &&
+    x >= 0 &&
+    y >= 0 &&
+    x < width &&
+    y < height
+  if (
+    input.allowed?.some((cell) => !validCell(cell)) ||
+    input.occupied?.some((cell) => !validCell(cell))
+  )
+    throw new Error('Geometria da placa inválida.')
+  const allowed =
+    input.allowed && new Set(input.allowed.map(({ x, y }) => y * width + x))
+  const occupied = new Set(input.occupied?.map(({ x, y }) => y * width + x)),
     placed: Placement[] = [],
     failed: number[] = []
   let box: Box | undefined,
@@ -129,7 +145,10 @@ export function arrangePlate(input: {
               throw new Error(
                 'Limite de cálculo atingido. Reduza as peças ou a placa.',
               )
-            return occupied.has((y + cell.y) * width + x + cell.x)
+            const key = (y + cell.y) * width + x + cell.x
+            return (
+              (allowed !== undefined && !allowed.has(key)) || occupied.has(key)
+            )
           })
           if (collision) continue
           const next = grow(box, x, y, kw, kh)

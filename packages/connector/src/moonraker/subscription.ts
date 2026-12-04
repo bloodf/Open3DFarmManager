@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import type { PrinterState } from '@open3dfarmmanager/farm-protocol'
+import {
+  boundPrinterString,
+  type PrinterState,
+} from '@open3dfarmmanager/farm-protocol'
 import {
   parseTemperatureFields,
   isChamberTemperatureObject,
@@ -13,6 +16,7 @@ import { parseMoonrakerSnapshot } from './parse.ts'
 import { hasMoonrakerPendingDispatch } from './pending-dispatch.ts'
 import {
   SNAPMAKER_U1_STATUS_OBJECTS,
+  selectSnapmakerU1OptionalObjects,
   isSnapmakerU1Model,
   isSnapmakerU1StatusObject,
   mapSnapmakerU1Tools,
@@ -297,10 +301,35 @@ export function createMoonrakerSubscription(input: {
       }
       function u1Materials(): PrinterState['materials'] {
         if (!snapmakerU1) return undefined
-        return mapSnapmakerU1Tools(toolStatus).tools.map((tool) => ({
-          slot: tool.tool,
-          ...(tool.active === null ? {} : { active: tool.active }),
-        }))
+        const mapped = mapSnapmakerU1Tools(toolStatus)
+        return mapped.tools.map((tool, index) => {
+          const head = mapped.reference?.[index]
+          const type = head?.type || head?.rfid?.type
+          const colour = head?.colour || head?.rfid?.colour
+          const valid = (value: string | undefined) =>
+            value &&
+            value.length <= 64 &&
+            boundPrinterString(value, 64) === value
+              ? value
+              : undefined
+          const materialType = valid(type)
+          const tag = valid(head?.rfid?.uid)
+          const sku = valid(head?.rfid?.sku)
+          return {
+            slot: tool.tool,
+            ...(tool.active === null ? {} : { active: tool.active }),
+            ...(materialType ? { materialType } : {}),
+            ...(colour ? { colorHex: `${colour.slice(1)}FF` } : {}),
+            ...(tag || sku
+              ? {
+                  rfid: {
+                    ...(tag ? { tag } : {}),
+                    ...(sku ? { sku } : {}),
+                  },
+                }
+              : {}),
+          }
+        })
       }
       function publish(
         value: z.infer<typeof Snapshot>,
@@ -530,6 +559,7 @@ export function createMoonrakerSubscription(input: {
                 httpStatus,
                 extraObjects: {
                   ...SNAPMAKER_U1_STATUS_OBJECTS,
+                  ...selectSnapmakerU1OptionalObjects(httpStatus.objects),
                   heater_bed: ['temperature', 'target'],
                 },
               }
@@ -543,7 +573,6 @@ export function createMoonrakerSubscription(input: {
                   observation: import('./client.ts').MoonrakerCompleteObservation,
                 ) {
                   const complete = TemperatureSnapshot.parse(observation.result)
-                  observeTools(complete.status)
                   const value = Snapshot.parse(complete)
                   const stamp = observation.requestStartedAtMonoMs
                   const fields = parseTemperatureFields(
@@ -597,6 +626,7 @@ export function createMoonrakerSubscription(input: {
                         !isDeepStrictEqual(value.status, baseline.status)))
                   )
                     throw Error('Ambiguous complete response ordering')
+                  observeTools(complete.status)
                   fieldTimes = {
                     webhooks: stamp,
                     printState: stamp,
@@ -660,6 +690,10 @@ export function createMoonrakerSubscription(input: {
             // Empty/unselected deltas cannot establish freshness of selected fields.
             if (
               Object.keys(optional).length === 0 &&
+              !(
+                snapmakerU1 &&
+                Object.keys(delta).some(isSnapmakerU1StatusObject)
+              ) &&
               delta.webhooks?.state === undefined &&
               delta.print_stats === undefined &&
               delta.virtual_sdcard?.progress === undefined

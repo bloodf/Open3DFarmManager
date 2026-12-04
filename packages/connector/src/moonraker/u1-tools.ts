@@ -4,6 +4,8 @@ import { z } from 'zod'
 import { u1ReferenceToolheads } from './u1-reference/toolheads.ts'
 import { parseToolStatus } from './discovery-parse.ts'
 import { U1_TOOL_OBJECTS } from './u1-marker.ts'
+export { normalizeU1FirmwareSettings } from './u1-reference/extended.ts'
+export { detectU1Firmware } from './u1-reference/toolheads.ts'
 
 /**
  * Snapmaker U1 tool mapping (read-only telemetry).
@@ -168,12 +170,51 @@ export function isDeclaredSnapmakerU1(printerKey: string): boolean {
 export const SNAPMAKER_U1_STATUS_OBJECTS: Readonly<Record<string, string[]>> =
   Object.freeze({
     ...Object.fromEntries(
-      U1_TOOL_OBJECTS.map((object) => [object, ['temperature', 'target']]),
+      U1_TOOL_OBJECTS.map((object) => [
+        object,
+        [
+          'temperature',
+          'target',
+          'state',
+          'nozzle_volume_type',
+          'pressure_advance',
+        ],
+      ]),
     ),
     toolhead: ['extruder'],
   })
 
+/** Optional read-only objects, selected only after Moonraker lists them. */
+export const SNAPMAKER_U1_OPTIONAL_STATUS_OBJECTS: Readonly<
+  Record<string, string[]>
+> = {
+  print_task_config: [
+    'filament_type',
+    'filament_vendor',
+    'filament_sub_type',
+    'filament_color_rgba',
+    'filament_color_multi',
+    'filament_official',
+    'filament_exist',
+  ],
+  filament_detect: ['info', 'state'],
+  'filament_feed left': ['extruder0', 'extruder1', 'extruder2', 'extruder3'],
+  'filament_feed right': ['extruder0', 'extruder1', 'extruder2', 'extruder3'],
+}
+
+/** Only subscribe to optional objects actually listed by this printer. */
+export function selectSnapmakerU1OptionalObjects(objects: readonly string[]) {
+  return Object.fromEntries(
+    Object.entries(SNAPMAKER_U1_OPTIONAL_STATUS_OBJECTS).filter(([name]) =>
+      objects.includes(name),
+    ),
+  )
+}
+
 /** Whether a status object belongs to the U1 tool projection. */
 export function isSnapmakerU1StatusObject(name: string): boolean {
-  return Object.hasOwn(SNAPMAKER_U1_STATUS_OBJECTS, name)
+  return (
+    Object.hasOwn(SNAPMAKER_U1_STATUS_OBJECTS, name) ||
+    Object.hasOwn(SNAPMAKER_U1_OPTIONAL_STATUS_OBJECTS, name)
+  )
 }

@@ -2,3 +2,4 @@ Portions adapted from bloodf/u1control, commit 9a3e3e0f612c34488e9dee7792e705d7a
 Source: https://github.com/bloodf/u1control
 License: GPL-3.0-only. See LICENSE in this directory.
 Source files: src/u1control/u1.py and src/u1control/filmatch.py.
+Additional source file: src/u1control/extended.py.

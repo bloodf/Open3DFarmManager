@@ -1,6 +1,10 @@
 import { expect, test } from 'vitest'
-import { mapSnapmakerU1Tools } from '../../../packages/connector/src/moonraker/u1-tools.ts'
-import { detectU1Firmware } from '../../../packages/connector/src/moonraker/u1-reference/toolheads.ts'
+import {
+  mapSnapmakerU1Tools,
+  detectU1Firmware,
+  normalizeU1FirmwareSettings,
+  selectSnapmakerU1OptionalObjects,
+} from '../../../packages/connector/src/moonraker/u1-tools.ts'
 
 test('projects synthetic U1 tray, feeder and RFID values', () => {
   const mapped = mapSnapmakerU1Tools({
@@ -67,4 +71,63 @@ test('detects firmware using version or extended status', () => {
     version: 'v2',
   })
   expect(detectU1Firmware({}, null)).toEqual({ kind: 'stock', version: '' })
+})
+
+test('normalizes firmware settings and rejects malformed input names', () => {
+  const input = {
+    web: {
+      label: 'Web',
+      items: [
+        {
+          id: 'ssh',
+          current: 'on',
+          options: { on: { label: 'On', inputs: [{ name: 'HOST' }] } },
+        },
+      ],
+    },
+  }
+  expect(normalizeU1FirmwareSettings(input)).toEqual([
+    {
+      id: 'web',
+      label: 'Web',
+      items: [
+        {
+          id: 'ssh',
+          label: 'ssh',
+          description: '',
+          help_url: '',
+          current: 'on',
+          hidden: false,
+          print_safe: true,
+          options: [
+            {
+              value: 'on',
+              label: 'On',
+              confirm: '',
+              hidden: false,
+              inputs: [
+                { name: 'HOST', label: 'HOST', placeholder: '', regex: '' },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ])
+  expect(() =>
+    normalizeU1FirmwareSettings({
+      web: {
+        items: [
+          { id: 'ssh', options: { on: { inputs: [{ name: 'bad-name' }] } } },
+        ],
+      },
+    }),
+  ).toThrow(TypeError)
+})
+
+test('subscribes only to listed U1 optional objects', () => {
+  expect(
+    selectSnapmakerU1OptionalObjects(['filament_detect', 'unrelated']),
+  ).toEqual({ filament_detect: ['info', 'state'] })
+  expect(selectSnapmakerU1OptionalObjects([])).toEqual({})
 })

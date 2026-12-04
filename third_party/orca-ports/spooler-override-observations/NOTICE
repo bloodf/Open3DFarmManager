@@ -1,0 +1,14 @@
+Spooler
+Copyright (C) 2026 Dan J Moore
+Copyright (C) 2026 Heitor Ramon Ribeiro and Spooler contributors
+Source: plugin/spooler/filmatch.py (override_name, observation_keys, toolhead_keys, overrides_as_matches)
+Repository: https://github.com/bloodf/spooler
+Commit: 084e3da36b57d3cbe24fe173d6a4cb448cba7030
+License: GPL-3.0-only. See LICENSE in this directory.
+
+This port covers supplied string-valued observations and override snapshots only.
+It preserves source key ordering and normalization; it does not load or persist
+matches, select a compatible preset, install profiles, or control printers.
+Each observation carries caller-supplied source, printer, and tool identities.
+The scoped snapshot selector and malformed-input refusals are local adaptations;
+the upstream functions do not associate observations with printer identities.

@@ -47,21 +47,23 @@ export function observeRepository(
     payload: Record<string, unknown>,
   ) => events.push(buildFeedEvent(type, resource, String(id), payload, now()))
 
+  /** `null` is "no vendor"; `undefined` is a vendor that could not be read. */
   const vendorOf = async (id: SpoolRecordId | null) => {
     if (id === null) return null
     const found = await repo.vendors.get(id)
-    return found.ok ? found.value : null
+    return found.ok ? found.value : undefined
   }
-  const renderFilament = async (filament: SpoolFilament) =>
-    filamentJson(filament, await vendorOf(filament.vendorId))
+  const renderFilament = async (filament: SpoolFilament) => {
+    const vendor = await vendorOf(filament.vendorId)
+    return vendor === undefined ? undefined : filamentJson(filament, vendor)
+  }
   const renderSpool = async (spool: Spool) => {
     const filament = await repo.filaments.get(spool.filamentId)
     if (!filament.ok) return undefined
-    return spoolJson(
-      spool,
-      filament.value,
-      await vendorOf(filament.value.vendorId),
-    )
+    const vendor = await vendorOf(filament.value.vendorId)
+    return vendor === undefined
+      ? undefined
+      : spoolJson(spool, filament.value, vendor)
   }
   /** Run a capture step; never let it affect the mutation it observes. */
   const safely = async (step: () => Promise<void>) => {
@@ -73,18 +75,20 @@ export function observeRepository(
   }
   /**
    * One event per setting and request: a registry write is several repository
-   * calls but one setting change (a later event replaces an earlier one).
+   * calls but one setting change (a later event replaces an earlier one). The
+   * earlier one is dropped even when the later one cannot be built: it shows a
+   * state that is never committed.
    */
   const settingChanged = (key: string, type: SpoolEventType = 'updated') =>
     safely(async () => {
-      const views = await settingViews(repo)
-      const setting = views.ok ? views.value[key] : undefined
-      if (!setting || !Object.hasOwn(SETTING_DEFINITIONS, key)) return
       for (let i = events.length - 1; i >= 0; i--) {
         const earlier = events[i]!
         if (earlier.pool[0] === 'setting' && earlier.pool[1] === key)
           events.splice(i, 1)
       }
+      const views = await settingViews(repo)
+      const setting = views.ok ? views.value[key] : undefined
+      if (!setting || !Object.hasOwn(SETTING_DEFINITIONS, key)) return
       events.push(buildFeedEvent(type, 'setting', key, { key, setting }, now()))
     })
 
@@ -171,19 +175,15 @@ export function observeRepository(
           if (all.ok) orphans = all.value.filter((f) => f.vendorId === id)
         })
         const result = await repo.vendors.delete(id)
-        if (result.ok && vendor) {
-          push('deleted', 'vendor', id, vendorJson(vendor))
+        if (result.ok) {
+          if (vendor) push('deleted', 'vendor', id, vendorJson(vendor))
           // Upstream clears the vendor of the filaments that referred to it.
           await safely(async () => {
             for (const orphan of orphans) {
               const current = await repo.filaments.get(orphan.id)
-              if (current.ok)
-                push(
-                  'updated',
-                  'filament',
-                  orphan.id,
-                  await renderFilament(current.value),
-                )
+              if (!current.ok) continue
+              const payload = await renderFilament(current.value)
+              if (payload) push('updated', 'filament', orphan.id, payload)
             }
           })
         }
@@ -198,7 +198,7 @@ export function observeRepository(
         if (result.ok)
           await safely(async () => {
             const payload = await renderFilament(result.value)
-            push('added', 'filament', result.value.id, payload)
+            if (payload) push('added', 'filament', result.value.id, payload)
           })
         return result
       },
@@ -207,7 +207,7 @@ export function observeRepository(
         if (result.ok)
           await safely(async () => {
             const payload = await renderFilament(result.value)
-            push('updated', 'filament', id, payload)
+            if (payload) push('updated', 'filament', id, payload)
           })
         return result
       },

@@ -1,6 +1,21 @@
 import { z } from 'zod'
+import type { PrinterState } from '../../../farm-protocol/src/state.ts'
+import {
+  REFUSAL_TEXT_PATTERN,
+  isWellFormedJsonString,
+} from '../../../farm-protocol/src/string-bounds.ts'
 import { parseToolStatus } from './discovery-parse.ts'
 import { U1_TOOL_OBJECTS } from './u1-marker.ts'
+// GPL-3.0-only port from u1control; see that file's header.
+import {
+  U1_FEED_CHANNELS,
+  U1_FEED_OBJECTS,
+  U1_FILAMENT_DETECT_OBJECT,
+  U1_TASK_MATERIAL_FIELDS,
+  describeU1Toolheads,
+  u1FeedStates,
+  u1RfidTags,
+} from './orca-u1-observations.ts'
 
 /**
  * Snapmaker U1 tool mapping (read-only telemetry).
@@ -94,6 +109,9 @@ export function mapSnapmakerU1Tools(
   const parsed = parseToolStatus(status)
   const byObject = new Map(parsed.tools.map((tool) => [tool.object, tool]))
   const filament = filamentByTool(status as Record<string, unknown>)
+  // The feeder's own per-head channel is the U1's exact source; the generic
+  // sensor names are only a fallback when the feeder did not report.
+  const feed = u1FeedStates(status)
   const activeKnown =
     parsed.activeObject !== null &&
     (U1_TOOL_OBJECTS as readonly string[]).includes(parsed.activeObject)
@@ -107,7 +125,7 @@ export function mapSnapmakerU1Tools(
       active: activeKnown ? parsed.activeObject === object : null,
       celsius: seen?.celsius ?? null,
       targetCelsius: seen?.targetCelsius ?? null,
-      filamentDetected: filament.get(index) ?? null,
+      filamentDetected: feed[index]?.detected ?? filament.get(index) ?? null,
     }
   })
   const active = tools.find((tool) => tool.active === true)
@@ -148,14 +166,70 @@ export function isDeclaredSnapmakerU1(printerKey: string): boolean {
   return declaredU1.has(printerKey)
 }
 
-/** Objects a U1 subscription adds: every tool heater and the active tool. */
+/**
+ * Objects a U1 subscription adds: every tool heater, the active tool, the
+ * per-head filament record, the RFID reader and the feeders.
+ */
 export const SNAPMAKER_U1_STATUS_OBJECTS: Readonly<Record<string, string[]>> =
   Object.freeze({
     ...Object.fromEntries(
       U1_TOOL_OBJECTS.map((object) => [object, ['temperature', 'target']]),
     ),
     toolhead: ['extruder'],
+    print_task_config: [...U1_TASK_MATERIAL_FIELDS],
+    [U1_FILAMENT_DETECT_OBJECT]: ['info'],
+    ...Object.fromEntries(
+      U1_FEED_OBJECTS.map((object) => [object, [...U1_FEED_CHANNELS]]),
+    ),
   })
+
+type Material = NonNullable<PrinterState['materials']>[number]
+
+function wireText(value: string, max: number): string | undefined {
+  return value &&
+    value.length <= max &&
+    REFUSAL_TEXT_PATTERN.test(value) &&
+    isWellFormedJsonString(value)
+    ? value
+    : undefined
+}
+
+/**
+ * Generic material observations for the U1's four PHYSICAL tools, T0 to T3,
+ * in tool order. Only a named filament (`loaded`) gives a type and colour; an
+ * empty, unnamed or unreported head stays without them (unknown). Logical
+ * filaments of a job are never listed here.
+ */
+export function snapmakerU1Materials(
+  status: Readonly<Record<string, unknown>>,
+): Material[] {
+  const tools = mapSnapmakerU1Tools(status).tools
+  const heads = describeU1Toolheads(status.print_task_config)
+  const tags = u1RfidTags(status[U1_FILAMENT_DETECT_OBJECT])
+  return tools.map((tool, index): Material => {
+    const head = heads[index]
+    const tag = tags[index]
+    const materialType = head?.loaded ? wireText(head.type, 64) : undefined
+    const colorHex =
+      head?.loaded && head.colour ? `${head.colour.slice(1)}FF` : undefined
+    const rfidTag = tag ? wireText(tag.uid, 64) : undefined
+    const sku = tag ? wireText(tag.sku, 64) : undefined
+    return {
+      slot: tool.tool,
+      ...(materialType ? { materialType } : {}),
+      ...(colorHex ? { colorHex } : {}),
+      ...(tool.active === null ? {} : { active: tool.active }),
+      ...(rfidTag || sku
+        ? {
+            rfid: {
+              ...(rfidTag ? { tag: rfidTag } : {}),
+              ...(sku ? { sku } : {}),
+            },
+          }
+        : {}),
+    }
+  })
+}
 
 /** Whether a status object belongs to the U1 tool projection. */
 export function isSnapmakerU1StatusObject(name: string): boolean {

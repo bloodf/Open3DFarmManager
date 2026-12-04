@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Ported from bloodf/u1control@9a3e3e0f612c34488e9dee7792e705d7a7335bee
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+// OuiSpool paint inputs (MIT, Copyright (c) 2026 bloodf; see notices/orca-ui-foundation-MIT.txt).
 
 /**
  * Whether the filament a job asks for is what a printer slot holds, with the
@@ -25,6 +27,9 @@ export type MatchedSlot = {
   materialType?: string | undefined
   /** `RRGGBBAA`, as the Connector reports it. */
   colorHex?: string | undefined
+  /** OuiSpool winding colours; independent of the colour used for matching. */
+  colors?: string[] | null | undefined
+  direction?: 'coaxial' | 'longitudinal' | null | undefined
   remainingPercent?: number | null | undefined
   /** Percentage Spoolman reports for the slot's active spool, 0 to 100. */
   spoolmanRemainingPercent?: number | null | undefined
@@ -97,6 +102,39 @@ export function normalizeColour(value: string | undefined): string | undefined {
 export function slotPaint(colorHex: string | undefined): string | undefined {
   const six = normalizeColour(colorHex)
   return six ? `#${six}` : undefined
+}
+
+/** Validate paint inputs before handing them to the pinned OuiSpool port. */
+export function matchedSlotAppearance(slot: MatchedSlot | null | undefined) {
+  const color = slotPaint(slot?.colorHex) ?? null
+  const colors = Array.isArray(slot?.colors)
+    ? slot.colors.flatMap((value) => {
+        const paint = slotPaint(value)
+        return paint ? [paint] : []
+      })
+    : []
+  const direction =
+    slot?.direction === 'coaxial' || slot?.direction === 'longitudinal'
+      ? slot.direction
+      : null
+  const visibleColors =
+    colors.length > 1
+      ? colors
+      : [color ?? colors[0]].filter(
+          (value): value is string => typeof value === 'string',
+        )
+  const winding = direction ?? 'lado a lado'
+  return {
+    color,
+    colors,
+    direction,
+    label:
+      visibleColors.length > 1
+        ? `Cores ${visibleColors.join(', ')} (${winding})`
+        : visibleColors[0]
+          ? `Cor ${visibleColors[0]}`
+          : 'Cor não informada',
+  }
 }
 
 /** The material as compared; undefined when the value is not text. */

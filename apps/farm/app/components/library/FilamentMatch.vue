@@ -1,9 +1,13 @@
 <script setup lang="ts">
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+// OuiSpool via FarmSpool (MIT, Copyright (c) 2026 bloodf; see notices/orca-ui-foundation-MIT.txt).
 import { computed } from 'vue'
 import FarmLevel from '../spool-art/FarmLevel.vue'
 import FarmSpool from '../spool-art/FarmSpool.vue'
 import {
   matchFilament,
+  matchedSlotAppearance,
   slotPaint,
   type MatchedSlot,
 } from '../../utils/filament-match.ts'
@@ -29,7 +33,7 @@ const result = computed(() =>
   matchFilament(props.required, props.matched ?? null),
 )
 const wantPaint = computed(() => slotPaint(props.required.colour) ?? null)
-const havePaint = computed(() => slotPaint(props.matched?.colorHex) ?? null)
+const appearance = computed(() => matchedSlotAppearance(props.matched))
 const level = computed(() => {
   const m = props.matched
   const weighed = resolveSpoolLevel({
@@ -73,11 +77,17 @@ const amount = computed(() => {
       </p>
     </div>
     <div v-if="matched" class="side" data-side="slot">
-      <FarmSpool :color="havePaint" :fraction="fraction" :size="44" />
+      <FarmSpool
+        :color="appearance.color"
+        :colors="appearance.colors"
+        :direction="appearance.direction"
+        :fraction="fraction"
+        :size="44"
+      />
       <p class="what">
         <span class="role">{{ matched.label }}</span>
         <strong>{{ matched.materialType ?? 'Material não informado' }}</strong>
-        <span>{{ havePaint ? `Cor ${havePaint}` : 'Cor não informada' }}</span>
+        <span>{{ appearance.label }}</span>
         <FarmLevel
           :fraction="fraction"
           :label="`Quantidade restante no ${matched.label}`"

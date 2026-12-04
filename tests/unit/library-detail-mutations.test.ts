@@ -285,7 +285,9 @@ describe('library detail deletion contexts', { timeout: 30_000 }, () => {
             .getByRole('button', { name: 'Excluir versão v1' })
             .isDisabled(),
         ).toBe(true)
-        expect(await page.getByRole('status').innerText()).toContain('Excluindo')
+        expect(await page.getByRole('status').innerText()).toContain(
+          'Excluindo',
+        )
         await page.evaluate(
           (outcome) =>
             (globalThis as any).control.deferred[0][outcome](
@@ -322,7 +324,9 @@ describe('library detail deletion contexts', { timeout: 30_000 }, () => {
         expect(
           await page.evaluate(() => (globalThis as any).control.changes.value),
         ).toBe(outcome === 'resolve' ? 1 : 0)
-        expect(await page.getByText(/Excluindo|Versão excluída/).count()).toBe(0)
+        expect(await page.getByText(/Excluindo|Versão excluída/).count()).toBe(
+          0,
+        )
       } finally {
         await page.close()
       }

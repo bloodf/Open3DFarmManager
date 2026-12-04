@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
+Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+-->
 <script setup lang="ts">
 import { useId } from 'vue'
 
@@ -62,6 +65,10 @@ th {
   text-align: start;
   border-top: 1px solid var(--color-border);
   vertical-align: middle;
+}
+:deep(td) {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 th {
   white-space: nowrap;

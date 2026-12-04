@@ -1,0 +1,12 @@
+Spooler
+Copyright (C) 2026 Dan J Moore
+Copyright (C) 2026 Heitor Ramon Ribeiro and Spooler contributors
+Source: plugin/spooler/filament_profiles.py
+Repository: https://github.com/bloodf/spooler
+Commit: 084e3da36b57d3cbe24fe173d6a4cb448cba7030
+License: GPL-3.0-only. See LICENSE in this directory.
+
+This port prepares one preset from explicit records, without reading or writing files.
+It does not select parents, install presets, or provide UI/runtime integration.
+Inputs are limited to 1,000 spools, 10,000 JSON values, 4,096 characters per string,
+and 16 levels of nesting. Non-JSON values and oversized inputs are refused.

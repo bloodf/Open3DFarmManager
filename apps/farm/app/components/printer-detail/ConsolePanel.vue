@@ -1,4 +1,6 @@
 <script setup lang="ts">
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
 import { computed, ref, watch } from 'vue'
 import Button from '../ui/Button.vue'
 import {
@@ -115,7 +117,12 @@ function clear() {
       {{ disabledReason ?? 'Esta impressora não anuncia este recurso.' }}
     </p>
     <template v-else>
-      <p v-if="!canCommand" id="console-reason">
+      <p
+        v-if="!canCommand"
+        id="console-reason"
+        role="status"
+        aria-live="polite"
+      >
         {{
           disabledReason ??
           'Indisponível: apenas administradores podem enviar G-code.'

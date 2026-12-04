@@ -245,7 +245,7 @@ async function evidence(
     binding: opts.binding ?? f.binding,
     issuerKey: f.issuer.publicKey,
     now: opts.now ?? NOW + 1_000,
-    skewMs: opts.skewMs,
+    ...(opts.skewMs === undefined ? {} : { skewMs: opts.skewMs }),
   })
 }
 

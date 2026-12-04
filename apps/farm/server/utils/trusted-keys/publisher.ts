@@ -38,6 +38,8 @@ type FarmState = {
   version: number
   wire: string | null
   chain: Promise<void>
+  /** Refreshes queued on `chain` and not yet finished. */
+  queued: number
   lastUsed: number
 }
 const MAX_FARMS = 256
@@ -52,6 +54,8 @@ const MAX_FARMS = 256
 export function createTrustedKeyPublisher(options: TrustedKeyPublisherOptions) {
   const { source, inboxes, signer, clock, timers } = options
   const farms = new Map<string, FarmState>()
+  /** Survives eviction, so a farm with queued work never gets a second chain. */
+  const busy = new Map<string, FarmState>()
   let closed = false
   const touch = (farm: FarmState) => {
     farm.lastUsed = clock.wall()
@@ -74,15 +78,17 @@ export function createTrustedKeyPublisher(options: TrustedKeyPublisherOptions) {
       return known
     }
     if (farms.size >= MAX_FARMS) evictIdle()
-    const created: FarmState = {
+    const farm: FarmState = busy.get(farmId) ?? {
       digest: null,
       version: 0,
       wire: null,
       chain: Promise.resolve(),
-      lastUsed: clock.wall(),
+      queued: 0,
+      lastUsed: 0,
     }
-    farms.set(farmId, created)
-    return created
+    touch(farm)
+    farms.set(farmId, farm)
+    return farm
   }
   const fail = (farmId: string, reason: 'source' | 'invalid' | 'send') => {
     try {
@@ -158,7 +164,13 @@ export function createTrustedKeyPublisher(options: TrustedKeyPublisherOptions) {
       await build(farmId, farm)
       if (force || farm.version !== before) deliver(farmId, farm)
     })
-    farm.chain = run.catch(() => {})
+    farm.queued++
+    busy.set(farmId, farm)
+    farm.chain = run
+      .catch(() => {})
+      .then(() => {
+        if (--farm.queued === 0) busy.delete(farmId)
+      })
     return run
   }
   const stopInbox = inboxes.onInboxProved((farmId) => {
@@ -174,7 +186,7 @@ export function createTrustedKeyPublisher(options: TrustedKeyPublisherOptions) {
     },
     /** Resolves when every queued refresh has finished (shutdown and tests). */
     async idle(): Promise<void> {
-      await Promise.all([...farms.values()].map((farm) => farm.chain))
+      await Promise.all([...busy.values()].map((farm) => farm.chain))
     },
     close(): void {
       if (closed) return
@@ -182,6 +194,7 @@ export function createTrustedKeyPublisher(options: TrustedKeyPublisherOptions) {
       stopInbox()
       stopTimer()
       farms.clear()
+      busy.clear()
     },
   })
 }

@@ -1,0 +1,15 @@
+Portions adapted from bloodf/embedder at cd06ce1b4120f8e991b632108892edbef760eaee.
+Source: https://github.com/bloodf/embedder/tree/cd06ce1b4120f8e991b632108892edbef760eaee
+Source files: src/embedder/session.py
+License: GPL-3.0-only (see LICENSE).
+
+Ported: Session._user_layers and Session._kept_pauses, with the Session._grid, Session._settings layer
+values and Job.copies they read. Only the named upstream source file and the repository LICENSE at that
+commit were retrieved as ported material; no upstream code was copied verbatim.
+
+Also read at the same commit, for the definitions the ported methods depend on and for the fixtures:
+src/embedder/pocket.py (Grid, Grid.snap_up, Pocket), src/embedder/presets.py (Preset),
+src/embedder/threemf.py (PART_NAME_RE, PAUSE_PREFIX, Layer) and src/embedder/geometry.py (IDENTITY).
+No additional upstream files or dependencies were fetched.
+
+LICENSE is the exact upstream LICENSE at that commit (GNU GPL version 3).

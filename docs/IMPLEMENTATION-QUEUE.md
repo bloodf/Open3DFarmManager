@@ -1,13 +1,13 @@
 # Implementation queue
 
-This queue tracks the independent MIT project without private deployment configuration, accounts, credentials or planning documents. Phase 0 remains incomplete. Checkpoint evidence applies only to its named slice and recorded source; local test success is not product acceptance, publication or a merged release. The roadmap epics that own the remaining work are listed in [PLAN.md](PLAN.md).
+This queue tracks the independent AGPL-3.0-or-later project without private deployment configuration, accounts, credentials or planning documents. The earlier MIT notice is retained in [LICENSE](../LICENSE), and third-party notices are kept in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). Phase 0 remains incomplete. Checkpoint evidence applies only to its named slice and recorded source; local test success is not product acceptance, publication or a merged release. The roadmap epics that own the remaining work are listed in [PLAN.md](PLAN.md).
 
 ## Current checkpoint
 
 This file does not pin a head. Each checkpoint names the commit it proves, and the gate must be run on the exact candidate that is being accepted.
 
-- **Migrations:** the official catalog in `infra/db/migrations` is contiguous through `0036`.
-- **Toolchain:** pnpm 12.18.0 with Node 24.22.3. The gate is `pnpm run check:all`.
+- **Migrations:** the official catalog in `infra/db/migrations` is contiguous through `0136`.
+- **Toolchain:** npm workspaces (`apps/*`, `packages/*`) with `package-lock.json`, Nuxt 4 and TypeScript, on Node `^22.22.3 || >=24.22.2 <25`. Until the owner declares the project 100% complete, publish only after `npm run lint`, `npm run typecheck` and `npm run build` pass, each reported as its own gate. These gates are not unit tests. The gate rules are in [completion and publication gates](#completion-and-publication-gates).
 - **Integrated acceptance:** not complete. The last combined run, on candidate `1e3a029`, validated outage recovery and the three network-fault profiles, but three browser status/pause rows failed and the camera and two simulator rows were unavailable. See the [Phase 0 ledger](PHASE-0.md) and the [rendered farm checkpoint](FARM-VIEW-CHECKPOINT.md).
 - **Accepted slices:** 0013 browser-device registry and 0014 credential proof ([browser key checkpoint](BROWSER-KEY-CHECKPOINT.md), [credential acceptance checkpoint](CONNECTOR-CREDENTIAL-ACCEPTANCE-CHECKPOINT.md)); 0015 printer ownership ([printer ownership checkpoint](PRINTER-OWNERSHIP-CHECKPOINT.md)); 0016 operation-bound telemetry ([atomic telemetry checkpoint](ATOMIC-TELEMETRY-CHECKPOINT.md)). The 0014 receipt is point-in-time context, not durable authorization.
 - **Health endpoint:** `/healthz` reports process liveness only. Database readiness is a separate route added in [#113](https://github.com/bloodf/Open3DFarmManager/pull/113).
@@ -35,14 +35,14 @@ Each item below was merged to `main`. The checkpoint named in the item is the sc
 
 ## Remaining work, by epic
 
-Work is ordered by dependency. Items marked "partly delivered" have merged slices, and the rest of their scope is still open.
+Work is ordered by dependency. Items marked "partly delivered" have merged slices, and the rest of their scope is still open. Tracker issue state is not evidence of completion: an item stays open until its checkpoint or current-head acceptance records otherwise. Several epic issues linked below are closed in the tracker while the scope listed here is still open, so their closed state does not close that scope.
 
 1. **Simulator acceptance** ([E3, #184](https://github.com/bloodf/Open3DFarmManager/issues/184)): SV06 and the four-tool fixture, Spoolman read-only inventory and restart behaviour, using bounded diagnostics. Startup readiness was fixed in [#139](https://github.com/bloodf/Open3DFarmManager/pull/139); the acceptance matrix is not. Do not relax readiness or safety limits on inconclusive runs.
 2. **Camera acceptance** ([E3, #184](https://github.com/bloodf/Open3DFarmManager/issues/184)): actual bounded RTSP helper execution against MediaMTX, authenticated camera over WebRTC and native memory measurement. The helper and the in-page camera are merged; the end-to-end measurement is not.
 3. **Trusted-key cache in the Connector** ([E2, #177](https://github.com/bloodf/Open3DFarmManager/issues/177)): not covered by any merged PR listed above.
 4. **Telemetry and snapshot uploads over the authenticated ingestion path** ([E6, #200](https://github.com/bloodf/Open3DFarmManager/issues/200), [E3](https://github.com/bloodf/Open3DFarmManager/issues/184)): partly delivered ([#119](https://github.com/bloodf/Open3DFarmManager/pull/119)). The durable PostgreSQL store is not yet wired to production; see [POSTGRES-TELEMETRY-CHECKPOINT.md](POSTGRES-TELEMETRY-CHECKPOINT.md). Event retention and a storage quota are not implemented.
 5. **Pause readiness signal** ([E1, #168](https://github.com/bloodf/Open3DFarmManager/issues/168)): the farm page enables the pause button before the Connector has re-admitted its pause inbox after a reconnect. A dialog opened in that window fails closed. The page has no server-side readiness signal yet ([known UX gap](FARM-PAUSE-UI-CHECKPOINT.md)).
-6. **Combined acceptance on one committed candidate** ([E5, #194](https://github.com/bloodf/Open3DFarmManager/issues/194)): real services, browser flows, status, camera, signed pause, outage and recovery, with the required gates for that exact head. Run `pnpm run check:all` and the required PostgreSQL, browser/WebRTC and simulator checks on that head, and report each separately.
+6. **Combined acceptance on one committed candidate** ([E5, #194](https://github.com/bloodf/Open3DFarmManager/issues/194)): real services, browser flows, status, camera, signed pause, outage and recovery, with the required gates for that exact head. Run lint, typecheck and build as separate gates on that head, plus the exact-file unit tests for the changed files. The PostgreSQL, Go/RTSP, security, browser/WebRTC, Playwright and simulator checks stay on hold until the owner declares the project complete, and then run once through their own commands and reported separately.
 7. **Owner-run hardware checklist** ([E13, #255](https://github.com/bloodf/Open3DFarmManager/issues/255)): after simulator acceptance and separate authorization.
 
 ## Phase 0 acceptance still required
@@ -55,15 +55,19 @@ Simulator acceptance remains open, including the two-printer/four-tool scenarios
 
 ## Later product work
 
-After integrated Phase 0 acceptance, the remaining product work is owned by the open epics: Moonraker job history and file operations ([E7, #204](https://github.com/bloodf/Open3DFarmManager/issues/204)), additional adapter families and their journeys ([E10, #231](https://github.com/bloodf/Open3DFarmManager/issues/231)), the Spoolman integration per farm ([E14, #276](https://github.com/bloodf/Open3DFarmManager/issues/276)), and Bambu cloud import ([E15, #282](https://github.com/bloodf/Open3DFarmManager/issues/282)). Additional printer families need their own simulator acceptance and licensing review.
+The versioned Integration API v1 is delivered; its guide is [INTEGRATION-API.md](INTEGRATION-API.md) and its contract is [api/openapi-v1.yaml](api/openapi-v1.yaml). Remaining work under the [E7 epic, #204](https://github.com/bloodf/Open3DFarmManager/issues/204) covers Moonraker job history and file operations. Open tracking issue [#995](https://github.com/bloodf/Open3DFarmManager/issues/995) covers the Moonraker upload compatibility audit. The other remaining scopes are additional adapter families and their journeys ([E10, #231](https://github.com/bloodf/Open3DFarmManager/issues/231)), the Spoolman integration per farm ([E14, #276](https://github.com/bloodf/Open3DFarmManager/issues/276)), and Bambu cloud import ([E15, #282](https://github.com/bloodf/Open3DFarmManager/issues/282)). Additional printer families need their own simulator acceptance and licensing review.
 
-Print library storage, retention and replay rules are specified before code in [PRINT-LIBRARY.md](PRINT-LIBRARY.md) ([E17.1, #373](https://github.com/bloodf/Open3DFarmManager/issues/373)). Nothing in it is implemented yet; the `start_library_print` rules are in [COMMAND-SECURITY.md](COMMAND-SECURITY.md).
+Kobra X support uses the direct Anycubic MQTT LAN path in [kobra-x-lan.md](compatibility/kobra-x-lan.md), with manufacturer and OrcaSlicer references. The cortex-kobralink Moonraker bridge is never used for Kobra X tests.
+
+Print library storage, retention and replay rules are specified in [PRINT-LIBRARY.md](PRINT-LIBRARY.md) ([E17.1, #373](https://github.com/bloodf/Open3DFarmManager/issues/373)). Its status line says the farm manager decisions and session API sections describe implemented behaviour, and library migrations run through `0136`. The rule sets above those sections remain specifications. Open tracking issues [#992](https://github.com/bloodf/Open3DFarmManager/issues/992) (printer management gap audit), [#993](https://github.com/bloodf/Open3DFarmManager/issues/993) (library metadata edits with role checks and audit) and [#996](https://github.com/bloodf/Open3DFarmManager/issues/996) (file workflow tracking) are open and are not evidence of delivery. The `start_library_print` rules are in [COMMAND-SECURITY.md](COMMAND-SECURITY.md).
 
 ## Completion and publication gates
 
-- Run `pnpm run check:all` on the final committed candidate and complete required PostgreSQL, browser/WebRTC and simulator checks for that same head. State pending local or remote checks explicitly.
+- Until the owner declares the project 100% complete, publish only after `npm run lint`, `npm run typecheck` and `npm run build` pass on the exact candidate. Report each as its own gate. They are not unit tests.
+- Unit tests run only as exact changed files, for example `npx vitest run <changed test file>` or `node --test <changed test file>`. Confirm the runner lists only those files. Do not run a whole directory, `npm run test`, `npm run test:node`, `npm run check:all` or `npx vitest related`.
+- Playwright, journey and e2e suites, and the PostgreSQL, Go, RTSP, security and other integration suites, stay on hold under the same condition. Final acceptance is deferred, not waived: when the owner makes the declaration, run the permitted suites once through their own commands on the final head, fix what they find, and state each pending check.
 - Keep diagnostic evidence bounded and outside committed reports; do not include private paths, host details, credentials or account identifiers.
-- Review publication diffs for private material, secrets and license obligations. The existing local payload still requires its separate explicit publication authorization. Do not deploy, change DNS or credentials, start production services, or test physical printers without separate authorization.
+- Review publication diffs for private material, secrets and license obligations. The project is AGPL-3.0-or-later; keep the earlier MIT notice in [LICENSE](../LICENSE) and the third-party notices current. The existing local payload still requires its separate explicit publication authorization. Do not deploy, change DNS or credentials, start production services, or test physical printers without separate authorization.
 - Preserve worktree outputs and other tasks' resources until ownership, active use and integration are verified. Report cleanup ownership at task completion.
 
 ## Historical checkpoint index

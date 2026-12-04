@@ -162,9 +162,9 @@ describe('discovery result refusals', () => {
       expect(() => encodeDiscoveryResult(value)).toThrow()
     }
     const minimal = { vendor: 'sdcp', host: '192.168.50.21' }
-    expect(
-      decodeDiscoveryResult(wire({ ...ok, printers: [minimal] })).printers,
-    ).toEqual([minimal])
+    expect(decodeDiscoveryResult(wire({ ...ok, printers: [minimal] }))).toEqual(
+      { ...ok, printers: [minimal] },
+    )
   })
 
   it('refuses result counts above the bounded maximum', () => {

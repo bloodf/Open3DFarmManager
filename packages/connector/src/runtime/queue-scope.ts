@@ -60,11 +60,20 @@ export function openScopedTelemetryQueue(input: {
     ),
   })
   function verify() {
-    if (
-      present(pending) ||
-      canonicalize(readPrivateJsonFile(receipt, { maxBytes: 64 * 1024 })) !==
-        expected
-    )
+    if (present(pending))
+      throw new Error('Queue scope requires operator review')
+    let actual: string
+    try {
+      actual = canonicalize(
+        readPrivateJsonFile(receipt, { maxBytes: 64 * 1024 }),
+      )
+    } catch (cause) {
+      // A receipt that cannot be read as a private, complete file is as
+      // untrusted as one naming another scope. It is never adopted, and the
+      // interruption is reported as the operator review it is.
+      throw new Error('Queue scope requires operator review', { cause })
+    }
+    if (actual !== expected)
       throw new Error('Queue scope requires operator review')
   }
   const existing = lstatSync(directory, { throwIfNoEntry: false })

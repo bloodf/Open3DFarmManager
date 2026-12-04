@@ -282,6 +282,11 @@ describe('compatibility-match', () => {
         { vendor: 'klipper' },
         { model: 'klipper-generic-moonraker' },
         { model: 'Klipper + Moonraker genérico' },
+        { vendor: 'Klipper', model: 'generico' },
+        { vendor: 'Moonraker', model: 'Genérico' },
+        { model: 'klipper' },
+        { model: 'Moonraker' },
+        { model: 'Klipper Moonraker' },
       ]
       for (const candidate of candidates) {
         const match = matchCompatibility(candidate)
@@ -319,6 +324,13 @@ describe('compatibility-match', () => {
       [{ vendor: 'Voron', model: '0.2' }],
       [{ vendor: 'moonraker', model: 'Custom Unknown Model' }],
       [{ model: 'Custom XYZ Printer' }],
+      // Another vendor never borrows the generic Klipper entry.
+      [{ vendor: 'Acme', model: 'generic' }],
+      [{ vendor: 'Acme', model: 'klipper' }],
+      [{ vendor: 'Prusa', model: 'Moonraker' }],
+      // A bare generic model names no protocol.
+      [{ model: 'generic' }],
+      [{ model: 'Genérico' }],
     ])('returns não identificado for %j', (observed) => {
       const product = matchCatalogProduct(observed)
       expect(product).toBeNull()

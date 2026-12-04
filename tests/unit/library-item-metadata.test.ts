@@ -90,6 +90,12 @@ describe('tags and validation', () => {
     expect(validateDraft({ ...ok, tagsText: 'a\tb' }).tags).toBeTruthy()
     expect(validateDraft({ ...ok, notes: 'n'.repeat(2000) })).toEqual({})
     expect(validateDraft({ ...ok, notes: 'n'.repeat(2001) }).notes).toBeTruthy()
+    expect(validateDraft({ ...ok, notes: 'a\u0000b' }).notes).toBe(
+      'Remova caracteres nulos das observações.',
+    )
+    expect(
+      validateDraft({ ...ok, notes: '\n\tlinha\r\n\u0007\u001f  ' }),
+    ).toEqual({})
   })
 
   it('sends only changed fields with the loaded revision, preserving note whitespace', () => {
@@ -225,6 +231,9 @@ describe('editor state', () => {
     const invalid = prepareSave(editDraft(ready(), 'title', ' '))
     expect(invalid.body).toBeNull()
     expect(invalid.state.errors.title).toBeTruthy()
+    const nul = prepareSave(editDraft(ready(), 'notes', 'a\u0000'))
+    expect(nul.body).toBeNull()
+    expect(nul.state.errors.notes).toBeTruthy()
     const unchanged = prepareSave(ready())
     expect(unchanged.body).toBeNull()
     expect(unchanged.state.status).toBe('Nenhuma alteração para salvar.')

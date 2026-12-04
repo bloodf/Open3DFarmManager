@@ -979,10 +979,27 @@ describe('upload in server mode', () => {
     expect(
       (await put(gcode('x'), 'x.gcode', { query: { itemId: 'nope' } })).status,
     ).toBe(400)
+    expect(
+      (await put(gcode('x'), 'x.gcode', { query: { notes: 'a\u0000b' } }))
+        .status,
+    ).toBe(400)
     const bad = await put(Buffer.from('not a zip'), 'bad.3mf')
     expect(bad.status).toBe(422)
     expect(await files()).toEqual([])
     expect(store.items).toHaveLength(0)
+  })
+
+  test('keeps upload notes as sent, including line breaks, tabs and other controls', async () => {
+    const notes = '  linha 1\r\n\tcoluna\u0007\u001f  '
+    const response = await put(gcode('notes'), 'notes.gcode', {
+      query: { notes },
+    })
+    expect(response.status).toBe(201)
+    expect(store.versions.at(-1)?.notes).toBe(notes)
+    expect(
+      (await put(gcode('plain'), 'plain.gcode')).status,
+    ).toBe(201)
+    expect(store.versions.at(-1)?.notes).toBe('')
   })
 
   test('the 512 MiB cap is checked on the header and while streaming', async () => {
@@ -2506,6 +2523,40 @@ describe('PostgresLibrary tag suggestions SQL', () => {
     const result = await libraryWithClock(stub.sql).getTagSuggestions(authority)
     expect(result).toEqual({ ok: false, reason: 'forbidden' })
     expect(suggestionQuery(stub.queries)).toBeUndefined()
+  })
+
+  test('addVersion refuses NUL notes before any query and lets other notes through', async () => {
+    let begun = 0
+    const sql = {
+      begin: async () => {
+        begun++
+        throw new Error('no database in this test')
+      },
+    } as unknown as Sql
+    const library = new PostgresLibrary(sql, () => 1_050)
+    const add = (notes?: string) =>
+      library.addVersion({
+        sessionRecordId: 'sess_1',
+        policy: { idleTimeoutMs: 100 },
+        farmId: farmA,
+        version: {
+          title: 'Peça',
+          sha256: 'a'.repeat(64),
+          sizeBytes: 1,
+          location: 'server',
+          originalName: 'p.gcode',
+          kind: 'gcode',
+          plateCount: 1,
+          metadata: {},
+          ...(notes === undefined ? {} : { notes }),
+        },
+      })
+    for (const notes of ['\u0000', 'linha\n\u0000'])
+      expect(await add(notes)).toEqual({ ok: false, reason: 'invalid-input' })
+    expect(begun).toBe(0)
+    for (const notes of [undefined, '', 'linha 1\n\tlinha 2\u0007'])
+      await add(notes).catch(() => undefined)
+    expect(begun).toBe(3)
   })
 
   test('a bad prefix or count is refused before any query', async () => {

@@ -1965,7 +1965,8 @@ paths:
         `title`, `tags` and `notes`. Omitted fields are kept. The title is
         trimmed (1-200 characters); tags are trimmed, empty tags dropped and
         exact duplicates removed (at most 32, each at most 64 characters);
-        notes are kept as sent (at most 2000 characters). Control and
+        notes are kept as sent (at most 2000 characters; NUL U+0000 is
+        refused, line breaks and tabs are kept). Control and
         surrogate characters are refused in the title and tags. Any other
         field, a malformed body or a query string answers 400.
 

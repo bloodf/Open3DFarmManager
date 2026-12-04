@@ -17,3 +17,9 @@ export type {
   VentedBoxTriangle,
   VentedBoxVertex,
 } from './orca-embedder/embedder-vented-box.ts'
+export {
+  from_3mf,
+  to_3mf,
+  from_config,
+  to_config,
+} from './orca-embedder/embedder-transforms.ts'

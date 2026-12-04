@@ -1,0 +1,30 @@
+SPDX-License-Identifier: GPL-3.0-or-later
+Ported from bloodf/orca_organizer@c22d4d34cf408bccfe095c7208592604d95680ac
+Copyright (C) 2026 Heitor Ramon
+
+Source: shape_arrange.py _fill, _try_place, _best_position, _hits, _stamp.
+Pinned source SHA-256: cbe5b79742bc03a9c846d574bc263681c597a5dfdab47b3dfe66d09af9cc7117
+reference-source.py retains verbatim functions; reference-fixtures.py executes them
+with NumPy and <=8 rotations (the source _screen identity branch). fixtures.json
+is literal Python output, never generated from the TypeScript implementation.
+
+The public API accepts prepared binary raster shapes and already blocked/occupied
+cells. Prepared order is preserved, first entry per object wins, failures leave
+rotation permanently, and copies stop at the finite requested budget. It uses
+source bbox area / x+y scoring, 1% rotation preference, raw stamping and kernel
+collision masks. Floating FFT correlations are replaced by exact binary overlap.
+No source performance claim is made.
+
+Boundary: <=8 rotations per original; larger angle sets require the unported
+coarse screen. No mesh rasterization, lattice planning, archives, UI, project
+writing or hardware. failedOriginals refuses the greedy fallback, matching nest's
+`elif p.fill and not failed` entry condition; it does not claim _fill itself
+checks originals. Cells, copies and work are explicit limits. Work charges each
+collision-mask probe and stamp cell, including rejected pattern probes. Refusal
+returns no partial layout. Integration and final acceptance remain pending.
+
+Hard ceilings: 256 prepared/failed originals, 4096 pattern spots, eight rotations
+per original, 1,000,000 aggregate input raster cells (including repeated shape
+references), 10,000 copies and 10,000,000 placement work units. Boundary mask
+validation is bounded separately by the aggregate cells and collection ceilings.
+Work-limit refusal is adapter policy; Python has no equivalent work budget.

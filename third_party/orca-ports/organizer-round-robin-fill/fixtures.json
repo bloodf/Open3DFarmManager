@@ -1,0 +1,361 @@
+[
+  {
+    "name": "mixed-order",
+    "prepared": [
+      {
+        "objectId": "small",
+        "center": [0.0, 0.5],
+        "shapes": [
+          {
+            "id": "small",
+            "raw": [[1]],
+            "kernel": [[1]],
+            "pad": 0
+          }
+        ]
+      },
+      {
+        "objectId": "wide",
+        "center": [1.0, 1.5],
+        "shapes": [
+          {
+            "id": "wide",
+            "raw": [[1, 1]],
+            "kernel": [[1, 1]],
+            "pad": 0
+          }
+        ]
+      },
+      {
+        "objectId": "small",
+        "center": [2.0, 2.5],
+        "shapes": [
+          {
+            "id": "small",
+            "raw": [[1]],
+            "kernel": [[1]],
+            "pad": 0
+          }
+        ]
+      }
+    ],
+    "occupancy": [
+      [0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0]
+    ],
+    "bbox": null,
+    "copies": 5,
+    "expectedCopies": [
+      {
+        "objectId": "small",
+        "shape": "small",
+        "x": 0,
+        "y": 0,
+        "center": [0.0, 0.5]
+      },
+      {
+        "objectId": "wide",
+        "shape": "wide",
+        "x": 1,
+        "y": 0,
+        "center": [1.0, 1.5]
+      },
+      {
+        "objectId": "small",
+        "shape": "small",
+        "x": 3,
+        "y": 0,
+        "center": [0.0, 0.5]
+      },
+      {
+        "objectId": "wide",
+        "shape": "wide",
+        "x": 4,
+        "y": 0,
+        "center": [1.0, 1.5]
+      },
+      {
+        "objectId": "small",
+        "shape": "small",
+        "x": 0,
+        "y": 1,
+        "center": [0.0, 0.5]
+      }
+    ],
+    "expectedBbox": [0, 0, 6, 2],
+    "expectedOccupancy": [
+      [1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+      [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    ]
+  },
+  {
+    "name": "blocked-excluded",
+    "prepared": [
+      {
+        "objectId": "wide",
+        "center": [0.0, 0.5],
+        "shapes": [
+          {
+            "id": "wide",
+            "raw": [[1, 1]],
+            "kernel": [[1, 1]],
+            "pad": 0
+          }
+        ]
+      },
+      {
+        "objectId": "small",
+        "center": [1.0, 1.5],
+        "shapes": [
+          {
+            "id": "small",
+            "raw": [[1]],
+            "kernel": [[1]],
+            "pad": 0
+          }
+        ]
+      }
+    ],
+    "occupancy": [
+      [1, 0, 0, 1],
+      [1, 0, 0, 0]
+    ],
+    "bbox": [0, 0, 1, 2],
+    "copies": 9,
+    "expectedCopies": [
+      {
+        "objectId": "wide",
+        "shape": "wide",
+        "x": 1,
+        "y": 0,
+        "center": [0.0, 0.5]
+      },
+      {
+        "objectId": "small",
+        "shape": "small",
+        "x": 1,
+        "y": 1,
+        "center": [1.0, 1.5]
+      },
+      {
+        "objectId": "wide",
+        "shape": "wide",
+        "x": 2,
+        "y": 1,
+        "center": [0.0, 0.5]
+      }
+    ],
+    "expectedBbox": [0, 0, 4, 2],
+    "expectedOccupancy": [
+      [1.0, 1.0, 1.0, 1.0],
+      [1.0, 1.0, 1.0, 1.0]
+    ]
+  },
+  {
+    "name": "no-space",
+    "prepared": [
+      {
+        "objectId": "wide",
+        "center": [0.0, 0.5],
+        "shapes": [
+          {
+            "id": "wide",
+            "raw": [[1, 1]],
+            "kernel": [[1, 1]],
+            "pad": 0
+          }
+        ]
+      },
+      {
+        "objectId": "small",
+        "center": [1.0, 1.5],
+        "shapes": [
+          {
+            "id": "small",
+            "raw": [[1]],
+            "kernel": [[1]],
+            "pad": 0
+          }
+        ]
+      }
+    ],
+    "occupancy": [
+      [1, 1],
+      [1, 1]
+    ],
+    "bbox": [0, 0, 2, 2],
+    "copies": 4,
+    "expectedCopies": [],
+    "expectedBbox": [0, 0, 2, 2],
+    "expectedOccupancy": [
+      [1.0, 1.0],
+      [1.0, 1.0]
+    ]
+  },
+  {
+    "name": "rotations",
+    "prepared": [
+      {
+        "objectId": "wide",
+        "center": [0.0, 0.5],
+        "shapes": [
+          {
+            "id": "wide",
+            "raw": [[1, 1]],
+            "kernel": [[1, 1]],
+            "pad": 0
+          },
+          {
+            "id": "vertical",
+            "raw": [[1], [1]],
+            "kernel": [[1], [1]],
+            "pad": 0
+          }
+        ]
+      }
+    ],
+    "occupancy": [
+      [0, 0],
+      [1, 0],
+      [0, 0]
+    ],
+    "bbox": [0, 1, 1, 2],
+    "copies": 2,
+    "expectedCopies": [
+      {
+        "objectId": "wide",
+        "shape": "wide",
+        "x": 0,
+        "y": 0,
+        "center": [0.0, 0.5]
+      },
+      {
+        "objectId": "wide",
+        "shape": "wide",
+        "x": 0,
+        "y": 2,
+        "center": [0.0, 0.5]
+      }
+    ],
+    "expectedBbox": [0, 0, 2, 3],
+    "expectedOccupancy": [
+      [1.0, 1.0],
+      [1.0, 0.0],
+      [1.0, 1.0]
+    ]
+  },
+  {
+    "name": "padded",
+    "prepared": [
+      {
+        "objectId": "pad",
+        "center": [0.0, 0.5],
+        "shapes": [
+          {
+            "id": "padded",
+            "raw": [[1]],
+            "kernel": [
+              [1, 1, 1],
+              [1, 1, 1],
+              [1, 1, 1]
+            ],
+            "pad": 1
+          }
+        ]
+      }
+    ],
+    "occupancy": [
+      [0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0]
+    ],
+    "bbox": [0, 0, 1, 1],
+    "copies": 3,
+    "expectedCopies": [
+      {
+        "objectId": "pad",
+        "shape": "padded",
+        "x": 0,
+        "y": 0,
+        "center": [0.0, 0.5]
+      },
+      {
+        "objectId": "pad",
+        "shape": "padded",
+        "x": 2,
+        "y": 0,
+        "center": [0.0, 0.5]
+      }
+    ],
+    "expectedBbox": [0, 0, 5, 3],
+    "expectedOccupancy": [
+      [0.0, 0.0, 0.0, 0.0, 0.0],
+      [0.0, 1.0, 0.0, 1.0, 0.0],
+      [0.0, 0.0, 0.0, 0.0, 0.0],
+      [0.0, 0.0, 0.0, 0.0, 0.0]
+    ]
+  },
+  {
+    "name": "zero",
+    "prepared": [
+      {
+        "objectId": "wide",
+        "center": [0.0, 0.5],
+        "shapes": [
+          {
+            "id": "wide",
+            "raw": [[1, 1]],
+            "kernel": [[1, 1]],
+            "pad": 0
+          }
+        ]
+      }
+    ],
+    "occupancy": [[0, 0]],
+    "bbox": null,
+    "copies": 0,
+    "expectedCopies": [],
+    "expectedBbox": null,
+    "expectedOccupancy": [[0.0, 0.0]]
+  },
+  {
+    "name": "pattern",
+    "prepared": [
+      {
+        "objectId": "a",
+        "center": [0, 0],
+        "shapes": [
+          {
+            "id": "small",
+            "raw": [[1]],
+            "kernel": [[1]],
+            "pad": 0
+          }
+        ]
+      }
+    ],
+    "occupancy": [[1, 0, 0]],
+    "bbox": null,
+    "copies": 2,
+    "expectedCopies": [
+      {
+        "objectId": "a",
+        "shape": "small",
+        "x": 2,
+        "y": 0,
+        "center": [0, 0]
+      },
+      {
+        "objectId": "a",
+        "shape": "small",
+        "x": 1,
+        "y": 0,
+        "center": [0, 0]
+      }
+    ],
+    "expectedOccupancy": [[1.0, 1.0, 1.0]],
+    "expectedBbox": [1, 0, 3, 1],
+    "pattern": true
+  }
+]

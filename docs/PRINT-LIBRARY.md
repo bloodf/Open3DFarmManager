@@ -75,6 +75,11 @@ Each version records compatibility checks against the target printer's known sta
 
 Enforcement: the Connector always enforces `block` itself, because it holds the printer's live state. It enforces the presence of an operator acknowledgement for `warn` in the signed start command. It does not enforce `info`. The server may display all three levels but cannot clear a `block` result.
 
+Current implementation status (describes the code as it is; it does not change the rules above):
+
+- Bounding box: current Connector parsing does not supply the declared part bounding box, so its start-time path does not perform that size comparison; absence is not evidence of fit. This describes the current parsers, not what the file formats can carry.
+- Material and colour: start-time material and colour comparison is not currently wired. The Connector start path refuses only on `block`, does not act on `warn` or `info` results, and `start_library_print` has no acknowledgement field, so the `warn` acknowledgement above is not enforced at start. The available material source is keyed by tool slot and may require an upstream call. This document defines no tool indexing, freshness threshold, additional call or print restriction for it.
+
 ## Replay checks
 
 A library start is refused unless every check below passes, in this order. Checks 8 and 9 are the signature, freshness, replay and rate-limit checks defined for every signed command in [COMMAND-SECURITY.md](COMMAND-SECURITY.md); the others are specific to library starts.

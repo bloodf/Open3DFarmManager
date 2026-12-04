@@ -19,20 +19,26 @@ export function parseCsv(input: string): Parsed {
   let row: string[] = []
   let field = ''
   let quoted = false
+  let closedQuote = false
   let touched = false
   for (let i = 0; i < text.length; i++) {
     const ch = text[i] as string
     if (quoted) {
       if (ch === '"') {
         if (text[i + 1] === '"') ((field += '"'), i++)
-        else quoted = false
+        else ((quoted = false), (closedQuote = true))
       } else field += ch
       continue
     }
+    if (closedQuote && ch !== ',' && ch !== '\n' && ch !== '\r')
+      return { ok: false, problem: 'invalid quoted field' }
+    if (ch === '"' && field !== '')
+      return { ok: false, problem: 'invalid quoted field' }
     if (ch === '"' && field === '') ((quoted = true), (touched = true))
     else if (ch === ',') {
       row.push(field)
       field = ''
+      closedQuote = false
       touched = true
     } else if (ch === '\n' || ch === '\r') {
       if (ch === '\r' && text[i + 1] === '\n') i++
@@ -43,11 +49,14 @@ export function parseCsv(input: string): Parsed {
       row = []
       field = ''
       touched = false
+      closedQuote = false
     } else field += ch
   }
   if (quoted) return { ok: false, problem: 'unterminated quoted field' }
   if (touched || field !== '') row.push(field)
   if (row.length > 0) rows.push(row)
+  if (rows.length > MAX_ROWS + 1)
+    return { ok: false, problem: `at most ${MAX_ROWS} rows are accepted` }
   return { ok: true, rows }
 }
 

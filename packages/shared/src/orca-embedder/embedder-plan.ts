@@ -83,7 +83,7 @@ function validateGrid(grid: Grid): void {
     throw new Error('layer heights must be positive')
 }
 // Round the exact binary float to six decimal places, matching Python's ties-to-even rule.
-function round6(value: number): number {
+export function round6(value: number): number {
   if (!Number.isFinite(value) || value === 0 || Math.abs(value) >= 1e16)
     return value
   const view = new DataView(new ArrayBuffer(8))
@@ -108,6 +108,13 @@ function round6(value: number): number {
         : 0n)
   }
   return (value < 0 ? -1 : 1) * (Number(rounded) / 1e6)
+}
+export function checkPause(z: number, grid: Grid): void {
+  if (z < grid.first + grid.height - EPS)
+    throw new Blocked(
+      'pause_too_low',
+      'the pause would come before the second layer',
+    )
 }
 export function top(grid: Grid, k: number): number {
   validateGrid(grid)
@@ -307,11 +314,7 @@ export function plan(req: Request, ctx: Context): Pocket {
     cover = requestedCover
   }
   const pauseZ = round6(ceiling + ctx.grid.height)
-  if (pauseZ < ctx.grid.first + ctx.grid.height - EPS)
-    throw new Blocked(
-      'pause_too_low',
-      'the pause would come before the second layer',
-    )
+  checkPause(pauseZ, ctx.grid)
   const limit = face === 'side' ? 0.8 : 2 * ctx.grid.height
   return {
     ...base,

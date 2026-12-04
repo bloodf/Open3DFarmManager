@@ -85,7 +85,13 @@ describe('job_ident', () => {
       job_ident({ task_id: [], subtask_id: {}, gcode_start_time: false })
         .task_id,
     ).toBe('')
-    expect(() => job_ident({ task_id: [1] })).toThrow(TypeError)
+    expect(job_ident({ task_id: [1, 'x'], subtask_id: { a: true } })).toEqual({
+      task_id: "[1, 'x']",
+      subtask_id: "{'a': True}",
+      gcode_start_time: '',
+      name: '',
+      file: '',
+    })
   })
 })
 

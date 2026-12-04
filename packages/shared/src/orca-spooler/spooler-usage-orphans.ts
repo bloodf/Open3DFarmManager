@@ -15,7 +15,7 @@
 // - The orphan notice is returned as the untranslated source template plus its values.
 // - Python KeyError paths throw UsageKeyError; a KeyError raised after earlier side effects in the
 //   source is returned as a trailing "error" intent so the earlier intents are kept, in order.
-// - job_ident throws TypeError for non-empty list/dict values, whose Python str() is not ported.
+// - JSON-like lists and dictionaries use Python-style representations for job identifiers.
 
 /** Job report keys that identify a print, in source order. */
 export const JOB_KEYS = ['task_id', 'subtask_id', 'gcode_start_time'] as const
@@ -136,13 +136,39 @@ function pyFloatStr(n: number): string {
   return String(n)
 }
 
-/** str(value or "") for scalar report values. JSON numbers are taken as ints when integral. */
+/** Python repr for JSON-like values nested in a list or dict. */
+function pyRepr(value: unknown): string {
+  if (value === null || value === undefined) return 'None'
+  if (value === true) return 'True'
+  if (value === false) return 'False'
+  if (typeof value === 'number') return pyFloatStr(value)
+  if (typeof value === 'bigint') return value.toString()
+  if (typeof value === 'string') {
+    const quote = value.includes("'") && !value.includes('"') ? '"' : "'"
+    const escaped = value
+      .replace(/\\/g, '\\\\')
+      .replace(/\n/g, '\\n')
+      .replace(/\r/g, '\\r')
+      .replace(/\t/g, '\\t')
+    return quote + escaped.replaceAll(quote, `\\${quote}`) + quote
+  }
+  if (Array.isArray(value)) return `[${value.map(pyRepr).join(', ')}]`
+  if (isPlainObject(value)) {
+    return `{${Object.entries(value)
+      .map(([k, v]) => `${pyRepr(k)}: ${pyRepr(v)}`)
+      .join(', ')}}`
+  }
+  throw new TypeError('unsupported Python representation')
+}
+
+/** str(value or "") for JSON-like report values. JSON numbers are taken as ints when integral. */
 function pyStrOrEmpty(value: unknown, key: string): string {
   if (!py_truthy(value)) return ''
   if (typeof value === 'string') return value
   if (value === true) return 'True'
   if (typeof value === 'number') return pyFloatStr(value)
   if (typeof value === 'bigint') return value.toString()
+  if (Array.isArray(value) || isPlainObject(value)) return pyRepr(value)
   throw new TypeError(`job_ident: unsupported value for ${key}`)
 }
 

@@ -12,6 +12,6 @@ Modifications, 2026-12-04:
 - No plugin globals, file I/O, threads, notices or Spoolman calls. `usage_orphan` takes the saved active run explicitly; `usage_orphan` and `usage_event` return ordered effect intents (store, notice, finish, spawn) that the caller applies. Nothing is written, booked or retried automatically.
 - The orphan notice is returned as the untranslated source template and its values.
 - Source `KeyError` paths throw `UsageKeyError`. Where the source raises after earlier side effects, the earlier intents are returned followed by an `error` intent.
-- `job_ident` stringifies scalars as Python `str` does; integral JSON numbers are treated as ints. Non-empty list or dict values throw `TypeError` instead of using Python `repr`.
+- `job_ident` stringifies JSON-like values as Python `str` does; integral JSON numbers are treated as ints.
 
 Tests: `tests/unit/orca-ports/spooler-usage-orphans.test.ts`, with literal fixtures produced by running the pinned source functions under CPython with stubbed plugin globals. Synthetic values; no hardware, printer or Spoolman integration was exercised.

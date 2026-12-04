@@ -8,7 +8,12 @@ export function decodeBase64url(
   value: string,
   expectedBytes: number,
 ): Uint8Array {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error('Invalid base64url')
+  // A canonical base64url value is never 4n+1 characters long, so that
+  // length cannot encode any payload. Refusing it here keeps a malformed
+  // value on the module's own error contract instead of leaking the
+  // platform decoder failure, whose message differs between runtimes.
+  if (!/^[A-Za-z0-9_-]+$/.test(value) || value.length % 4 === 1)
+    throw new Error('Invalid base64url')
   const binary = atob(
     value.replaceAll('-', '+').replaceAll('_', '/') +
       '='.repeat((4 - (value.length % 4)) % 4),

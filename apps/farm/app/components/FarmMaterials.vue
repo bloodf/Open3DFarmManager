@@ -4,6 +4,10 @@ import { computed } from 'vue'
 import type { PrinterState } from '../../../../packages/farm-protocol/src/state.ts'
 import { farmSlotViews, type SlotBinding } from '../utils/slot-spools.ts'
 import FarmSlot from './spool-art/FarmSlot.vue'
+import {
+  normHex,
+  selectionForSlot,
+} from '../utils/orca-farm-materials/selection.ts'
 
 const props = withDefaults(
   defineProps<{
@@ -18,7 +22,15 @@ const props = withDefaults(
   { bindings: undefined, heading: 'Materiais', headingLevel: 4 },
 )
 const trays = computed(() =>
-  farmSlotViews(props.materials, props.bindings, props.activeSpools),
+  farmSlotViews(
+    props.materials,
+    props.bindings,
+    props.activeSpools?.map((spool) =>
+      selectionForSlot(spool.slot, props.activeSpools ?? []).kind === 'conflict'
+        ? { slot: spool.slot, spoolId: spool.spoolId }
+        : spool,
+    ),
+  ),
 )
 </script>
 
@@ -33,7 +45,7 @@ const trays = computed(() =>
         <FarmSlot
           :label="tray.label"
           :material="tray.material"
-          :color="tray.color"
+          :color="normHex(tray.color) || null"
           :color-name="tray.color && `Cor ${tray.color}`"
           :printer-percent="tray.printerPercent"
           :spoolman-percent="tray.spoolmanPercent"
@@ -45,6 +57,24 @@ const trays = computed(() =>
           <template v-if="tray.active" #state>
             <strong>Bandeja ativa</strong>
           </template>
+          <p
+            v-if="
+              selectionForSlot(tray.key, activeSpools ?? []).kind === 'conflict'
+            "
+            role="status"
+          >
+            Há mais de uma bobina selecionada para esta bandeja.
+          </p>
+          <p
+            v-else-if="
+              selectionForSlot(tray.key, activeSpools ?? []).kind ===
+              'unavailable'
+            "
+            role="status"
+          >
+            Dados da bobina selecionada indisponíveis.
+          </p>
+          <slot name="selection" :slot-key="tray.key" :label="tray.label" />
         </FarmSlot>
       </li>
     </ul>

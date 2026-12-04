@@ -199,11 +199,15 @@ test('each list accepts its limit and refuses one more', () => {
     name: 'F',
     field_type: 'text',
   })
-  const cases = [
-    ['vendors', LIMITS.vendors, (i: number) => vendor(i)],
-    ['filaments', LIMITS.filaments, (i: number) => filament(i)],
-    ['spools', LIMITS.spools, (i: number) => spool(i)],
-  ] as const
+  const cases: [
+    'vendors' | 'filaments' | 'spools',
+    number,
+    (id: number) => object,
+  ][] = [
+    ['vendors', LIMITS.vendors, (i) => vendor(i)],
+    ['filaments', LIMITS.filaments, (i) => filament(i)],
+    ['spools', LIMITS.spools, (i) => spool(i)],
+  ]
   for (const [name, limit, make] of cases) {
     assert.equal(
       accepted({ [name]: many(limit, make) })[name].length,

@@ -51,6 +51,8 @@ export function createActiveSpoolAssignmentStore(path: string) {
     return result
   }
 
+  // A read may finish after a mutation has committed, so it only fills an
+  // empty cache: replacing it would let the next mutation drop that commit.
   async function load(): Promise<Map<string, ActiveSpoolAssignment>> {
     if (cache) return cache
     let raw: string
@@ -58,8 +60,7 @@ export function createActiveSpoolAssignmentStore(path: string) {
       raw = await readFile(path, 'utf8')
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        cache = new Map()
-        return cache
+        return (cache ??= new Map())
       }
       throw error
     }
@@ -70,8 +71,7 @@ export function createActiveSpoolAssignmentStore(path: string) {
     for (const row of parsed.data.assignments) {
       next.set(keyOf(row.printerKey, row.slot), row)
     }
-    cache = next
-    return next
+    return (cache ??= next)
   }
 
   async function persist(map: Map<string, ActiveSpoolAssignment>) {

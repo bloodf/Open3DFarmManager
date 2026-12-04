@@ -1,0 +1,9 @@
+Portions derived from bloodf/embedder, src/embedder/session.py, commit cd06ce1b4120f8e991b632108892edbef760eaee.
+Source: https://github.com/bloodf/embedder/blob/cd06ce1b4120f8e991b632108892edbef760eaee/src/embedder/session.py
+Licensed under GPL-3.0; see LICENSE.
+
+This port resolves requests from job, entry, mesh, settings and form snapshots.
+The caller supplies loaded, validated plate-frame meshes and current job identity.
+Mode and pocket-shape values pass through as in Session._request. The planner
+validates them later. Planning, project loading, host I/O and UI/runtime
+integration are outside this port and remain pending.

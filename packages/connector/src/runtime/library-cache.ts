@@ -15,6 +15,8 @@ import { MAX_FILE_SIZE } from '../../../farm-protocol/src/file-transfer.ts'
  */
 const SHA256 = /^[0-9a-f]{64}$/
 const TMP_DIR = '.tmp'
+/** Partial downloads are named by `randomUUID()`. */
+const PARTIAL = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 
 export type LibraryCacheErrorCode =
   'download-failed' | 'checksum-mismatch' | 'cache-full'
@@ -77,6 +79,10 @@ export async function createLibraryCache(options: {
     throw new Error('Invalid library cache size')
   const tmp = join(directory, TMP_DIR)
   await mkdir(tmp, { recursive: true, mode: 0o700 })
+  // A stopped process leaves partial downloads that `maxBytes` never counts.
+  for (const entry of await readdir(tmp, { withFileTypes: true }))
+    if (entry.isFile() && PARTIAL.test(entry.name))
+      await unlink(join(tmp, entry.name))
   const inUse = new Map<string, number>()
   // Downloads and eviction run one at a time: the size cap stays exact.
   let chain: Promise<unknown> = Promise.resolve()
@@ -144,8 +150,11 @@ export async function createLibraryCache(options: {
     } catch {
       throw new LibraryCacheError('download-failed')
     }
-    if (source.size !== undefined && source.size > cap)
+    if (source.size !== undefined && source.size > cap) {
+      // Never read: close it, or an HTTP response keeps its socket open.
+      ;(source.stream as { destroy?(): void }).destroy?.()
       throw new LibraryCacheError('cache-full')
+    }
     const temp = join(tmp, randomUUID())
     const hash = createHash('sha256')
     let size = 0

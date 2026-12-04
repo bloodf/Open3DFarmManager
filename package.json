@@ -63,7 +63,7 @@
     "typescript-ast": "npm:typescript@7.0.2",
     "typescript7": "npm:typescript@7.0.2",
     "vitest": "5.1.2",
-    "vue": "3.5.46",
+    "vue": "3.5.47",
     "vue-router": "5.6.1",
     "vue-tsc": "3.3.14",
     "ws": "8.23.1",

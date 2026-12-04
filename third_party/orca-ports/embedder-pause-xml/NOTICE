@@ -1,0 +1,7 @@
+Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
+Source: src/embedder/threemf.py (mode_tag, gcode_xml and their pure helpers)
+https://github.com/bloodf/embedder/blob/cd06ce1b4120f8e991b632108892edbef760eaee/src/embedder/threemf.py
+Licensed under GNU General Public License, version 3; see LICENSE.
+
+Pure text transformation only. No archive or printer integration.
+Bounded subset: XML entities only (other HTML named entities refuse); finite pause heights, nonnegative safe plate IDs, at most 10,000 pauses and a conservative 1,000,000-character input/output budget.

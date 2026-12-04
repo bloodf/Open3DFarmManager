@@ -276,12 +276,39 @@ describe('slot list filters', () => {
     '?spoolId=-1',
     '?spoolId=1.5',
     `?spoolId=${'1'.repeat(17)}`,
+    // A spool record id is a positive safe integer, so these name no spool and
+    // must not be rounded into a filter that reads storage.
+    '?spoolId=0',
+    `?spoolId=${'0'.repeat(16)}`,
+    `?spoolId=${Number.MAX_SAFE_INTEGER + 1}`,
+    '?spoolId=9007199254740993',
+    `?spoolId=${'9'.repeat(16)}`,
   ])('refuses %s before storage', async (query) => {
     await expect(call('list', undefined, query)).rejects.toMatchObject(
       invalidRequest,
     )
     expectNoStorage()
   })
+
+  const filterableSpools: [string, string, number][] = [
+    ['an ordinary spool', '7', 7],
+    ['a leading-zero spelling', '007', 7],
+    [
+      'the largest safe spool id',
+      String(Number.MAX_SAFE_INTEGER),
+      Number.MAX_SAFE_INTEGER,
+    ],
+  ]
+  test.each(filterableSpools)(
+    'filters by %s with its exact id',
+    async (_, value, expected) => {
+      await expect(
+        call('list', undefined, `?spoolId=${value}`),
+      ).resolves.toEqual({ assignments: [] })
+      expect(fake.list).toHaveBeenCalledTimes(1)
+      expect(fake.list).toHaveBeenCalledWith({ farmId, spoolId: expected })
+    },
+  )
 
   test('keeps the path farm and treats empty filters as absent', async () => {
     await call('list', undefined, `?farmId=${otherFarm}&printerId=&spoolId=`)

@@ -269,10 +269,18 @@ export async function scanForAuthority(
       return { ok: true, value: true }
     },
   )
-  if (!scoped.ok)
+  if (!scoped.ok) {
+    // A transaction that fails after a write was sent may still have committed
+    // it, so that scan cannot claim nothing changed.
+    const wrote = result?.ok
+      ? result.status === 'moved'
+      : result?.reason === 'uncertain'
+    if (wrote && scoped.reason === 'storage-unavailable')
+      return refuse('uncertain')
     return refuse(
       storeFailure(scoped.reason) === 'denied' ? 'denied' : 'unavailable',
     )
+  }
   return result ?? refuse('unavailable')
 }
 

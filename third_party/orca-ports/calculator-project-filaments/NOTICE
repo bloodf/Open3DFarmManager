@@ -1,0 +1,8 @@
+Ported from bloodf/orca_print_calculator@6c72bfbb161a3f6a34e0a970b5d88d45de6f44cc
+Source: src/orca_print_calculator/core.py, _project_filaments
+Copyright (c) 2026 bloodf. See LICENSE for the MIT license.
+
+The source opens a ZIP member and returns an empty object on missing or unreadable input.
+This port accepts an explicitly supplied snapshot of that member and reports refusals;
+it does not read ZIP archives or files. It accepts standard JSON only.
+Cost parsing accepts ASCII decimal digits; Python float also accepts Unicode decimal digits.

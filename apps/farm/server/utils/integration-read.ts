@@ -33,6 +33,8 @@ const inventoryPosition = (
   typeof (value as { connectorId?: unknown }).connectorId === 'string' &&
   uuidPattern.test((value as { connectorId: string }).connectorId)
 
+const maxBigint = 9223372036854775807n
+
 const jobPosition = (
   value: unknown,
 ): value is { endedAt: number; id: string } =>
@@ -41,7 +43,9 @@ const jobPosition = (
   Number.isSafeInteger((value as { endedAt?: unknown }).endedAt) &&
   Number((value as { endedAt: number }).endedAt) >= 0 &&
   typeof (value as { id?: unknown }).id === 'string' &&
-  /^[0-9]{1,19}$/.test((value as { id: string }).id)
+  /^[0-9]{1,19}$/.test((value as { id: string }).id) &&
+  // The id is cast to PostgreSQL bigint, so it must fit the signed range.
+  BigInt((value as { id: string }).id) <= maxBigint
 
 export function validInventoryCursor(cursor: string | null) {
   return decodeCursor(cursor, inventoryPosition) !== null

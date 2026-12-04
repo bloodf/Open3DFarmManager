@@ -230,27 +230,89 @@ export function slotBindingKey(slot: string): SlotBindingKey {
   return slot === 'external' ? 'printer:0' : 'printer:-1'
 }
 
+/** A spool id: a positive safe integer, or the same written in plain decimal. */
+export function parseSpoolId(value: unknown): number | undefined {
+  if (typeof value === 'string' && !/^[1-9]\d*$/.test(value)) return undefined
+  if (typeof value !== 'string' && typeof value !== 'number') return undefined
+  const id = Number(value)
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined
+}
+
+/** Whether two JSON values are equal, whatever their key order. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  const keys = Object.keys(a)
+  return (
+    Array.isArray(a) === Array.isArray(b) &&
+    keys.length === Object.keys(b).length &&
+    keys.every(
+      (key) =>
+        Object.hasOwn(b, key) &&
+        sameJson(
+          (a as Record<string, unknown>)[key],
+          (b as Record<string, unknown>)[key],
+        ),
+    )
+  )
+}
+
+/** Keeps the one value claimed for a key, or null once two claims differ. */
+function claim<K, V>(
+  claims: Map<K, V | null>,
+  key: K,
+  value: V,
+  same: (a: V, b: V) => boolean = Object.is,
+) {
+  if (!claims.has(key)) return void claims.set(key, value)
+  const held = claims.get(key)
+  if (held !== null && !same(held as V, value)) claims.set(key, null)
+}
+
+/**
+ * Bindings that the assignments and spool records agree on. The server keeps
+ * one open spool per slot and one open slot per spool, so rows or records that
+ * contradict each other verify nothing, and their slots get no binding.
+ */
 export function verifiedSlotBindings(
   assignments: readonly SlotAssignment[],
   spools: readonly SpoolItem[],
 ): SlotBindingIndex {
-  const byId = new Map(
-    spools
-      .filter((spool) => !spool.archived)
-      .map((spool) => [Number(spool.id), spool]),
-  )
+  const byId = new Map<number, SpoolItem | null>()
+  for (const spool of spools) {
+    const id = parseSpoolId(spool.id)
+    if (id !== undefined) claim(byId, id, spool, sameJson)
+  }
+  const open = assignments
+    .filter((assignment) => assignment.unassignedAt === null)
+    .map((assignment) => {
+      const key: SlotBindingKey = `${assignment.slotKind}:${assignment.slotIndex}`
+      return {
+        printerId: assignment.printerId,
+        key,
+        place: JSON.stringify([assignment.printerId, key]),
+        id: parseSpoolId(assignment.spoolId),
+      }
+    })
+  const spoolInPlace = new Map<string, number | undefined | null>()
+  const placeOfSpool = new Map<number, string | null>()
+  for (const { place, id } of open) {
+    claim(spoolInPlace, place, id)
+    if (id !== undefined) claim(placeOfSpool, id, place)
+  }
   const index = new Map<string, Map<SlotBindingKey, SlotBinding>>()
-  for (const assignment of assignments) {
-    if (assignment.unassignedAt !== null) continue
-    const spool = byId.get(Number(assignment.spoolId))
-    if (!spool) continue
-    const slots =
-      index.get(assignment.printerId) ?? new Map<SlotBindingKey, SlotBinding>()
-    slots.set(`${assignment.slotKind}:${assignment.slotIndex}`, {
+  for (const { printerId, key, place, id } of open) {
+    if (!printerId.trim() || id === undefined) continue
+    if (spoolInPlace.get(place) !== id || placeOfSpool.get(id) !== place)
+      continue
+    const spool = byId.get(id)
+    if (!spool || spool.archived) continue
+    const slots = index.get(printerId) ?? new Map<SlotBindingKey, SlotBinding>()
+    slots.set(key, {
       remainingGrams: spool.remaining_weight ?? null,
       initialGrams: spool.initial_weight ?? spool.filament.weight ?? null,
     })
-    index.set(assignment.printerId, slots)
+    index.set(printerId, slots)
   }
   return index
 }

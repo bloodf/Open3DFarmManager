@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { verifiedSlotBindings, type SlotBindingIndex } from './slot-spools.ts'
+import {
+  parseSpoolId,
+  verifiedSlotBindings,
+  type SlotBindingIndex,
+} from './slot-spools.ts'
 import type { SlotAssignment } from './spool-features-types.ts'
 import type { SpoolItem } from './spool-library-types.ts'
 
@@ -24,7 +28,8 @@ export async function loadSlotBindings(
     ...new Set(
       assignments
         .filter((assignment) => assignment.unassignedAt === null)
-        .map((assignment) => Number(assignment.spoolId)),
+        .map((assignment) => parseSpoolId(assignment.spoolId))
+        .filter((id) => id !== undefined),
     ),
   ]
   const spools: SpoolItem[] = []

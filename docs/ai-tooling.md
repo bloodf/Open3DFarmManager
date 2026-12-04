@@ -6,9 +6,9 @@ Product development was resumed by the owner on 2026-11-11. Deployment, publicat
 
 Until the owner declares the project 100% complete, run only `npm run lint`, `npm run typecheck`, `npm run build`, and tests scoped to changed files: `npx vitest related --run <changed files>` plus any `node --test` files the change touches. Follow the execution policy in the repository's [AGENTS.md](../AGENTS.md).
 
-The command descriptions below document what the scripts do. They do not grant permission to run them. The `unit` mode is unsuitable under the current policy when it invokes prohibited suites, including Go tests. Do not run it to bypass the changed-file test scope.
+The command descriptions below document what the scripts do; they do not authorize running suites currently prohibited by `AGENTS.md`. The `unit` mode can invoke prohibited suites, including Go tests, and must not be used to bypass the changed-file test scope.
 
-Whole-unit runs, `npm run check:all`, browser, Playwright, journey, and e2e suites, Postgres, Go, RTSP, and final acceptance remain deferred until the owner declares the project 100% complete. They are deferred, not waived. The existing command descriptions remain available for reference; they do not expand the current execution policy.
+Whole-unit runs, `npm run check:all`, browser, Playwright, journey, and e2e suites, Postgres, Go, RTSP, and final acceptance remain deferred until the owner declares the project 100% complete. They are deferred, not waived. The existing `unit` and `final` wrapper descriptions below remain available for reference only; they do not authorize any suite prohibited by `AGENTS.md` or expand the current execution policy.
 
 Both modes run every step even after a failure, list the failed steps last and exit 1. Each run uses its own `TMPDIR` under `${XDG_CACHE_HOME:-$HOME/.cache}/openfarm-checks/`, removed on exit, and Vitest is capped with `--maxWorkers=50%`.
 

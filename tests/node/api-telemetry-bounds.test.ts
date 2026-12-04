@@ -294,3 +294,102 @@ test('history queries accept the exact window and page limits', () => {
     limit: 1,
   })
 })
+
+test('a duplicated printer key projects an unavailable assignment', () => {
+  const project = (printers: unknown[], lastSeenAt = NOW) =>
+    projectHealth({ lastSeenAt, health: { connector, printers } }, 'sim', NOW)
+  const offline = { ...assignment, state: 'offline', lastSuccessAt: NOW - 1 }
+  const cases: [string, unknown[]][] = [
+    ['connected then offline', [assignment, offline]],
+    ['offline then connected', [offline, assignment]],
+    ['identical entries', [assignment, { ...assignment }]],
+  ]
+  for (const [label, printers] of cases) {
+    const result = project(printers)
+    assert.deepEqual(
+      result,
+      {
+        connector: 'connected',
+        assignment: 'unknown',
+        degraded: true,
+        reasons: ['health-unavailable'],
+        observedAt: NOW,
+      },
+      label,
+    )
+    assert.equal('assignmentObservedAt' in result, false, label)
+  }
+
+  const stale = project([assignment, offline], NOW - OBSERVATION_FRESH_MS - 1)
+  assert.equal(stale.connector, 'unknown')
+  assert.equal(stale.assignment, 'unknown')
+  assert.deepEqual(stale.reasons, ['connector-stale', 'health-unavailable'])
+  assert.equal('assignmentObservedAt' in stale, false)
+
+  const degradedConnector = projectHealth(
+    {
+      lastSeenAt: NOW,
+      health: {
+        connector: { ...connector, storage: 'degraded', rtcScope: 'disabled' },
+        printers: [offline, assignment],
+      },
+    },
+    'sim',
+    NOW,
+  )
+  assert.equal(degradedConnector.connector, 'connected')
+  assert.equal(degradedConnector.assignment, 'unknown')
+  assert.deepEqual(degradedConnector.reasons, [
+    'health-unavailable',
+    'rtc-disabled',
+    'storage-degraded',
+  ])
+  assert.equal('assignmentObservedAt' in degradedConnector, false)
+})
+
+test('a duplicate key for another printer leaves this printer intact', () => {
+  const other = { ...assignment, printerKey: 'other', state: 'offline' }
+  const result = projectHealth(
+    {
+      lastSeenAt: NOW,
+      health: { connector, printers: [other, assignment, { ...other }] },
+    },
+    'sim',
+    NOW,
+  )
+  assert.deepEqual(result, {
+    connector: 'connected',
+    assignment: 'connected',
+    degraded: false,
+    reasons: [],
+    observedAt: NOW,
+    assignmentObservedAt: NOW,
+  })
+})
+
+test('a single valid entry still projects its assignment', () => {
+  const connected = projectHealth(
+    { lastSeenAt: NOW, health: health() },
+    'sim',
+    NOW,
+  )
+  assert.deepEqual(connected, {
+    connector: 'connected',
+    assignment: 'connected',
+    degraded: false,
+    reasons: [],
+    observedAt: NOW,
+    assignmentObservedAt: NOW,
+  })
+  const offline = projectHealth(
+    {
+      lastSeenAt: NOW,
+      health: health({ state: 'offline', lastSuccessAt: NOW - 1 }),
+    },
+    'sim',
+    NOW,
+  )
+  assert.equal(offline.assignment, 'offline')
+  assert.deepEqual(offline.reasons, ['printer-offline'])
+  assert.equal(offline.assignmentObservedAt, NOW - 1)
+})

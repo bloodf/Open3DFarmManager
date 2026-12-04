@@ -7,3 +7,22 @@ The caller supplies loaded, validated plate-frame meshes and current job identit
 Mode and pocket-shape values pass through as in Session._request. The planner
 validates them later. Planning, project loading, host I/O and UI/runtime
 integration are outside this port and remain pending.
+
+State access adapted from the source:
+- The source reads the job under its lock and keeps `obj.parts` and `meshes` as
+  parallel tuples; the caller passes one `parts` list carrying each part's
+  subtype next to its plate-frame mesh.
+- The source asks the package for `has_cut_connectors(obj.id)`, which is per
+  object id; the caller passes that answer as the entry's `hasCutConnectors`.
+- The source's `settings_fn()` is passed as `cover_nfc`, `cover_magnet` and
+  `user_presets`.
+
+Deliberate differences:
+- A corner index past `positions` reads as NaN here, where the source raises
+  IndexError; the request is refused as `bad_triangle` either way.
+- `user_presets` that is not a list names no preset here. The source iterates it
+  when it is iterable and raises TypeError when it is not.
+- A bigint past the double range coerces to null, where `float()` raises
+  OverflowError, which `_float` does not catch.
+- `_index` cannot tell a float that is integral (Python `1.0`) from an int, so
+  such a value is accepted here and refused by the source.

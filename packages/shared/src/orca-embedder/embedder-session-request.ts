@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee, src/embedder/session.py.
 // https://github.com/bloodf/embedder/blob/cd06ce1b4120f8e991b632108892edbef760eaee/src/embedder/session.py
+//
+// Session._current, Session._usable_entry and Session._request against explicit snapshots: the caller supplies the
+// loaded job, its plate-frame meshes and the settings values. Nothing here loads, plans, applies or calls a host.
 
-import { normalize, type Vector3 } from './embedder-frames'
+import type { Vector3 } from './embedder-frames'
 import {
   defaultLabel,
   find,
@@ -12,7 +15,16 @@ import {
   type PresetShape,
 } from './embedder-presets-edit'
 import { face_centre } from './face-centre'
+import { triangle_normal } from './surface-tilt'
 
+/** mm a clicked point may sit off its triangle's plane. */
+const POINT_TOLERANCE = 1.0
+
+/**
+ * One build item on the job's plate. The source keeps `obj.parts` and `meshes` as parallel tuples and asks the
+ * package for `has_cut_connectors(obj.id)`; here one `parts` list carries each part's subtype next to its plate-frame
+ * mesh, and `hasCutConnectors` is that per-object-id answer.
+ */
 export interface SessionEntrySnapshot {
   readonly id: string | number
   readonly name: string
@@ -38,7 +50,8 @@ export interface SessionSettingsSnapshot {
   readonly user_presets?: readonly unknown[] | null
 }
 
-interface SessionInsert {
+/** The insert a request names, as `presets.Preset`: `d` is the source's `l` alias. */
+export interface SessionInsert {
   readonly id: string
   readonly label: string
   readonly kind: PresetKind
@@ -76,9 +89,18 @@ function refuse(code: string, detail: string): never {
   throw new PresetError(code, detail)
 }
 
-/** Python float coercion used by session settings, separate from strict form numbers. */
+/**
+ * `_float`: the settings reader's `float()` coercion, null where the source returns None. It takes what CPython
+ * takes: booleans and ints, ASCII and Unicode decimal digits, underscores between digits, and the whitespace
+ * `float()` strips — Unicode whitespace above U+007F, ASCII whitespace below it. A bigint past the double range is
+ * null, where the source raises OverflowError instead.
+ */
 export function sessionFloat(value: unknown): number | null {
   if (typeof value === 'boolean') return Number(value)
+  if (typeof value === 'bigint') {
+    const wide = Number(value)
+    return Number.isFinite(wide) ? wide : null
+  }
   if (typeof value === 'number') return Number.isFinite(value) ? value : null
   if (typeof value !== 'string') return null
   const decimal = value
@@ -172,11 +194,16 @@ function resolveInsert(
   }
 }
 
-function subtract(a: Vector3, b: Vector3): Vector3 {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-/** Resolve against the explicitly selected job and its plate-frame meshes. */
+/**
+ * The validated request for one pocket, or the source's refusal.
+ *
+ * The order is `_plan_at`'s: a pocket that is not an object, then `_current`'s job identity, then `_usable_entry`
+ * and `_request`. `mode` and `pocket_shape` pass through unvalidated, as in `Session._request`; `plan()` in
+ * embedder-plan.ts refuses them as `bad_mode` and `bad_shape`.
+ *
+ * A snapshot that is not a loaded job (a missing entry, part or mesh) is the caller's contract rather than a refusal
+ * here: the source raises on the same malformed state.
+ */
 export function resolveSessionRequest(
   job: SessionJobSnapshot | null | undefined,
   settings: SessionSettingsSnapshot,
@@ -211,19 +238,18 @@ export function resolveSessionRequest(
       const start = 3 * indices[3 * tri + offset]!
       return [positions[start]!, positions[start + 1]!, positions[start + 2]!]
     }
-    const origin = corner(0)
-    const u = subtract(corner(1), origin)
-    const v = subtract(corner(2), origin)
+    const corners: readonly [Vector3, Vector3, Vector3] = [
+      corner(0),
+      corner(1),
+      corner(2),
+    ]
     let normal: Vector3
     try {
-      normal = normalize([
-        u[1] * v[2] - u[2] * v[1],
-        u[2] * v[0] - u[0] * v[2],
-        u[0] * v[1] - u[1] * v[0],
-      ])
+      normal = triangle_normal(corners[0], corners[1], corners[2])
     } catch {
       return refuse('bad_triangle', 'the face has no area')
     }
+    // An index past `positions` reads as NaN here and raises in the source; either way the face has no usable normal.
     if (!normal.every(Number.isFinite))
       return refuse('bad_triangle', 'the face has no area')
     const click = args.point
@@ -234,18 +260,24 @@ export function resolveSessionRequest(
       number(click[1], 'v'),
       number(click[2], 'v'),
     ]
-    const delta = subtract(point, origin)
+    const origin = corners[0]
     if (
       Math.abs(
-        delta[0] * normal[0] + delta[1] * normal[1] + delta[2] * normal[2],
-      ) > 1
+        (point[0] - origin[0]) * normal[0] +
+          (point[1] - origin[1]) * normal[1] +
+          (point[2] - origin[2]) * normal[2],
+      ) > POINT_TOLERANCE
     )
       return refuse('bad_point', 'the point is not on the face')
     const center = Object.hasOwn(args, 'center') ? args.center : false
     if (typeof center !== 'boolean')
       return refuse('bad_request', 'center is true or false')
     if (center) point = face_centre(positions, indices, tri, normal) ?? point
-    const insert = resolveInsert(args, settings.user_presets ?? [])
+    const insert = resolveInsert(
+      args,
+      // `presets.resolve` iterates `user_presets or []`; anything that is not a list names no preset here.
+      Array.isArray(settings.user_presets) ? settings.user_presets : [],
+    )
     const cover =
       args.cover == null
         ? insert.kind === 'nfc'

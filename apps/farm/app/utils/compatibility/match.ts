@@ -218,13 +218,18 @@ export function matchCatalogProduct(
       'klippermoonrakergenerico',
     ].includes(val)
 
-  if (
-    isGenericKlipperToken(mCompact) ||
-    isGenericKlipperToken(strippedModel) ||
-    isGenericKlipperToken(combined) ||
-    (isKlipperMoonrakerVendor &&
-      (!rawModel || isGenericKlipperToken(mCompact) || mCompact === 'printer'))
-  ) {
+  // Another vendor never borrows the generic entry. Without a vendor, the model
+  // must name the protocol itself: a bare "generic" is not enough.
+  const namesProtocol = (val: string) =>
+    isGenericKlipperToken(val) && /klipper|moonraker/.test(val)
+
+  const matchesGenericKlipper = isKlipperMoonrakerVendor
+    ? !rawModel ||
+      mCompact === 'printer' ||
+      [mCompact, strippedModel, combined].some(isGenericKlipperToken)
+    : !rawVendor && [mCompact, strippedModel].some(namesProtocol)
+
+  if (matchesGenericKlipper) {
     const match = catalog.find(
       (product) => product.id === 'klipper-generic-moonraker',
     )

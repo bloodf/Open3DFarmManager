@@ -85,12 +85,44 @@ const STOPS: readonly (readonly [number, number, number])[] = [
 ]
 export const SCALE_STOPS = STOPS.map(([r, g, b]) => `rgb(${r}, ${g}, ${b})`)
 
-/** Colour of a value on the scale; a flat mesh uses the middle colour. */
+/**
+ * Position of a value between min and max, clamped to [0, 1]; undefined when
+ * any input is nonfinite or the bounds are empty or inverted. Huge bounds whose
+ * difference overflows are compared at half scale, which stays finite.
+ */
+function scalePosition(
+  value: number,
+  min: number,
+  max: number,
+): number | undefined {
+  if (
+    !Number.isFinite(value) ||
+    !Number.isFinite(min) ||
+    !Number.isFinite(max) ||
+    max <= min
+  )
+    return undefined
+  const range = max - min
+  const t = Number.isFinite(range)
+    ? (value - min) / range
+    : (value / 2 - min / 2) / (max / 2 - min / 2)
+  return Number.isNaN(t) ? undefined : Math.min(1, Math.max(0, t))
+}
+
+/** Mean of finite values without overflowing when their sum would. */
+function mean(values: readonly number[]): number {
+  const sum = values.reduce((total, value) => total + value, 0)
+  return Number.isFinite(sum)
+    ? sum / values.length
+    : values.reduce((total, value) => total + value / values.length, 0)
+}
+
+/**
+ * Colour of a value on the scale; a flat mesh, a nonfinite value or unusable
+ * bounds use the middle colour.
+ */
 export function meshColor(value: number, min: number, max: number): string {
-  const t =
-    !Number.isFinite(value) || max <= min
-      ? 0.5
-      : Math.min(1, Math.max(0, (value - min) / (max - min)))
+  const t = scalePosition(value, min, max) ?? 0.5
   const scaled = t * (STOPS.length - 1)
   const index = Math.min(STOPS.length - 2, Math.floor(scaled))
   const mix = scaled - index
@@ -183,11 +215,7 @@ export function projectMesh(
       if (values.length < 4) continue
       quads.push({
         points: corners.map(({ px, py }) => [px, py] as const),
-        fill: meshColor(
-          values.reduce((sum, value) => sum + value, 0) / 4,
-          stats.min,
-          stats.max,
-        ),
+        fill: meshColor(mean(values), stats.min, stats.max),
         depth: corners.reduce((sum, { depth }) => sum + depth, 0) / 4,
       })
     }

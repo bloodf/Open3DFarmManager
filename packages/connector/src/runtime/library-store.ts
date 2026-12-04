@@ -487,10 +487,24 @@ export async function createLibraryStore(
     return thumbnail === undefined ? record : { ...record, thumbnail }
   }
 
+  /**
+   * A version already registered for these bytes is an immutable snapshot: its
+   * metadata, creation time and soft delete stay as recorded. Only an explicit
+   * pin from the caller changes it. `versionRecord` already refused other bytes.
+   */
   const withRecord = (
     rows: readonly VersionRecordValue[],
     record: VersionRecordValue,
-  ) => [...rows.filter((v) => v.version_id !== record.version_id), record]
+    pinned: boolean | undefined,
+  ) => {
+    const existing = rows.find(
+      (v) => v.version_id === record.version_id && v.sha256 === record.sha256,
+    )
+    if (!existing)
+      return [...rows.filter((v) => v.version_id !== record.version_id), record]
+    if (pinned === undefined || existing.pinned === pinned) return [...rows]
+    return rows.map((v) => (v === existing ? { ...v, pinned } : v))
+  }
 
   /** Runs under the lock: dedupe, repair, quota, rename, index. The temp file is already verified. */
   async function commit(
@@ -547,7 +561,9 @@ export async function createLibraryStore(
         ? { ...v, removed_at: null, deleted_at: null }
         : v,
     )
-    await saveVersions(record ? withRecord(restored, record) : restored)
+    await saveVersions(
+      record ? withRecord(restored, record, opts.pinned) : restored,
+    )
     return {
       sha256,
       size,
@@ -611,12 +627,18 @@ export async function createLibraryStore(
       return { size: file.size, stream: createReadStream(file.path) }
     },
 
-    link(sha256, meta, pinned = false) {
+    link(sha256, meta, pinned) {
       return exclusive(async () => {
         const file = await regularFile(pathFor(sha256))
         if (!file) throw new LibraryStoreError('not-found')
-        const record = versionRecord(meta, sha256, file.size, pinned, clock())
-        await saveVersions(withRecord(versions, record))
+        const record = versionRecord(
+          meta,
+          sha256,
+          file.size,
+          pinned ?? false,
+          clock(),
+        )
+        await saveVersions(withRecord(versions, record, pinned))
       })
     },
 

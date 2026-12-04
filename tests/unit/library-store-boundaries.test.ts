@@ -293,3 +293,114 @@ describe('failed writes', () => {
     expect(await store.softDelete('v1')).toBe(true)
   })
 })
+
+describe('frozen version snapshots', () => {
+  const png = (tail: string) =>
+    Buffer.from(`\x89PNG\r\n\x1a\n${tail}`, 'latin1').toString('base64')
+  const rows = async (directory: string) =>
+    (JSON.parse(await index(directory)) as { versions: unknown[] }).versions
+  const original = meta('v1', {
+    item_id: 'part',
+    version_number: 3,
+    name: 'original.gcode',
+    created_at: 1_700_000_000_000,
+    thumbnail: png('original'),
+  })
+  const rewrite = meta('v1', {
+    item_id: 'other-part',
+    version_number: 9,
+    name: 'rewritten.gcode',
+    created_at: 1_700_000_999_000,
+    thumbnail: png('rewrite'),
+  })
+
+  test.each(['link', 'put'] as const)(
+    '%s with the same version and bytes keeps the snapshot and its soft delete',
+    async (method) => {
+      const { store, directory, reopen } = await open()
+      await store.put(bytes('frozen'), { meta: original })
+      expect(await store.softDelete('v1')).toBe(true)
+      const before = await index(directory)
+      if (method === 'link') await store.link(sha('frozen'), rewrite)
+      else await store.put(bytes('frozen'), { meta: rewrite })
+      expect(await index(directory)).toBe(before)
+      expect(await rows(directory)).toEqual([
+        expect.objectContaining({
+          version_id: 'v1',
+          item_id: 'part',
+          version_number: 3,
+          name: 'original.gcode',
+          kind: 'gcode',
+          created_at: 1_700_000_000_000,
+          size_bytes: 6,
+          thumbnail: png('original'),
+          pinned: false,
+          deleted_at: 1_800_000_000_000,
+          removed_at: null,
+        }),
+      ])
+      // Still soft deleted after a restart: nothing was resurrected.
+      expect(await (await reopen()).softDelete('v1')).toBe(false)
+    },
+  )
+
+  test.each(['link', 'put'] as const)(
+    '%s with an explicit pin updates only the pin; an omitted pin keeps it',
+    async (method) => {
+      const { store, directory } = await open()
+      await store.put(bytes('pin me'), { meta: original })
+      await store.softDelete('v1')
+      const again = (pinned?: boolean) =>
+        method === 'link'
+          ? store.link(sha('pin me'), rewrite, pinned)
+          : store.put(bytes('pin me'), { meta: rewrite, pinned })
+      const expected = (pinned: boolean) => [
+        expect.objectContaining({
+          name: 'original.gcode',
+          version_number: 3,
+          created_at: 1_700_000_000_000,
+          deleted_at: 1_800_000_000_000,
+          pinned,
+        }),
+      ]
+      await again(true)
+      expect(await rows(directory)).toEqual(expected(true))
+      await again()
+      expect(await rows(directory)).toEqual(expected(true))
+      await again(false)
+      expect(await rows(directory)).toEqual(expected(false))
+    },
+  )
+
+  test('a re-upload restores a version retention removed without rewriting its snapshot', async () => {
+    let now = 1_800_000_000_000
+    const { store, directory } = await open({
+      clock: () => now,
+      retentionDays: 30,
+    })
+    await store.put(bytes('restore'), { meta: original })
+    await store.softDelete('v1')
+    now += 31 * 86_400_000
+    const { removed } = await store.applyRetention()
+    expect(removed.map((r) => r.sha256)).toEqual([sha('restore')])
+    expect(await blobs(directory)).toEqual([])
+    await store.put(bytes('restore'), { meta: rewrite })
+    expect(await blobs(directory)).toEqual([sha('restore')])
+    expect(await rows(directory)).toEqual([
+      expect.objectContaining({
+        item_id: 'part',
+        version_number: 3,
+        name: 'original.gcode',
+        created_at: 1_700_000_000_000,
+        thumbnail: png('original'),
+        pinned: false,
+        deleted_at: null,
+        removed_at: null,
+      }),
+    ])
+    expect((await store.list())[0]).toMatchObject({
+      name: 'original.gcode',
+      state: 'stored',
+    })
+  })
+})

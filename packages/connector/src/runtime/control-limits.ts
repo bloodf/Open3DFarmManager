@@ -27,11 +27,16 @@ export function controlWithinLimits(
     parsed.data.action !== 'set_tool_temperature'
   )
     return true
+  // A ceiling the Connector cannot read is not a ceiling: the command is
+  // refused, never guessed. The lookup stays total so a malformed limits
+  // object cannot throw out of the refusal path.
+  const ceiling: Partial<ControlLimits> | null | undefined = limits
   const maximum =
     parsed.data.action === 'set_tool_temperature'
-      ? limits.extruder
-      : limits[parsed.data.args.heater]
+      ? ceiling?.extruder
+      : ceiling?.[parsed.data.args.heater]
   return (
+    typeof maximum === 'number' &&
     Number.isFinite(maximum) &&
     maximum >= 0 &&
     parsed.data.args.target_c <= maximum

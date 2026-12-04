@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
 import { formatNumber } from '../../utils/ui-format.ts'
 /** Pure helpers of the motion panel: steps, labels and readout text. */
 
@@ -28,6 +29,7 @@ export function positionText(
   position: readonly number[] | undefined,
 ): string {
   const value = position?.['xyz'.indexOf(axis)]
+  // OuiSetpoint treats a missing or non-finite reading as unavailable.
   return `${axis.toUpperCase()}: ${
     value === undefined || !Number.isFinite(value)
       ? 'Indisponível'

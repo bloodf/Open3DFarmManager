@@ -1,4 +1,6 @@
 <script setup lang="ts">
+// SPDX-License-Identifier: MIT
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
 import { formatNumber } from '../../utils/ui-format.ts'
 import { computed, ref, watch } from 'vue'
 import { syncMotionFactors } from '../../utils/motion-factors.ts'
@@ -96,6 +98,10 @@ function jog(axis: JogAxis, sign: 1 | -1, event: Event) {
 function adjustZ(sign: 1 | -1, event: Event) {
   const delta = babystepDelta(sign, babystep.value)
   if (can('z_babystep') && delta !== undefined) emit('z-babystep', delta, event)
+}
+function editFactor(field: 'speed' | 'flow') {
+  editedFactors[field] = true
+  note.value = ''
 }
 function applyFactors(event: Event) {
   if (!can('set_factor')) return
@@ -210,30 +216,34 @@ function applyFactors(event: Event) {
       <input
         id="factor-speed"
         v-model="speed"
-        @input="editedFactors.speed = true"
+        @input="editFactor('speed')"
         type="number"
         inputmode="numeric"
         min="10"
         max="300"
         step="1"
         :disabled="!can('set_factor')"
+        :aria-invalid="note ? true : undefined"
+        :aria-describedby="note ? 'factor-error' : undefined"
       />
       <label for="factor-flow">Fluxo (%)</label>
       <input
         id="factor-flow"
         v-model="flow"
-        @input="editedFactors.flow = true"
+        @input="editFactor('flow')"
         type="number"
         inputmode="numeric"
         min="50"
         max="150"
         step="1"
         :disabled="!can('set_factor')"
+        :aria-invalid="note ? true : undefined"
+        :aria-describedby="note ? 'factor-error' : undefined"
       />
       <Button type="submit" :disabled="!can('set_factor')"
         >Aplicar fatores</Button
       >
-      <p v-if="note" role="status">{{ note }}</p>
+      <p v-if="note" id="factor-error" role="alert">{{ note }}</p>
     </form>
     <p v-else>
       {{ factorsReason ?? 'Esta impressora não anuncia este recurso.' }}

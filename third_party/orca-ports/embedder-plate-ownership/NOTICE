@@ -1,0 +1,16 @@
+Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
+Source: https://github.com/bloodf/embedder/tree/cd06ce1b4120f8e991b632108892edbef760eaee
+Source file: src/embedder/threemf.py (_model_settings plate listing, _read instance numbering, _plate_of, _bed)
+Port: packages/shared/src/orca-embedder/embedder-plate-ownership.ts
+License: GPL-3.0-only (see LICENSE).
+
+Deviations:
+- No archive I/O. The caller supplies explicit snapshots of model_settings.config plates/model_instance
+  metadata, project/preset printable_area, build items and per-part bounding boxes.
+- Records the source skipped silently (missing object_id, non-digit instance_id) or settled by
+  first-wins (an instance listed on two plates, a repeated plater_id) are refused. A plater_id must be
+  ASCII digits >= 1. An instance the source left without a plate (None) is refused as "unassigned".
+- Record counts are bounded (PLATE_OWNERSHIP_LIMITS); larger snapshots are refused, not truncated.
+- Plate origins reuse plateOrigin from embedder-variable-layers.ts.
+
+Scope: plate membership only. No UI, runtime wiring, archive reading/writing or whole-3MF parity is claimed.

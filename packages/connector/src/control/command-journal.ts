@@ -88,6 +88,13 @@ const holdsPrinterWhenUnconfirmed = new Set([
 ])
 const actionlessCommands = new Set(['confirm_collection', 'clear_hold'])
 /**
+ * A row without an action is a local journal write (a plate confirmation or a
+ * hold clear). It never reaches the printer, so an uncertain outcome never
+ * holds the printer: nothing later depends on it the way it depends on an
+ * unconfirmed pause, cancel, emergency stop or firmware restart.
+ */
+const LOCAL_WRITE = 'cmd_id NOT IN (SELECT cmd_id FROM control_command_actions)'
+/**
  * The longest a restart hold (RESTART_HOLDS) keeps its printer busy (#938,
  * #947). A restart drops the state read-back, so its outcome is usually never
  * learned. It matches the Service restart window, so the release never admits an
@@ -786,6 +793,9 @@ export function openCommandJournal(input: {
           "UPDATE pause_commands SET status='outcome-unknown', reason='outcome-unknown', finished_at=COALESCE(write_started_at, claimed_at), retain_until=NULL WHERE writer_id<>? AND status IN ('claimed','write-started')",
         )
         .run(writerId)
+      // An interrupted local journal write never reached the printer, so it
+      // is settled instead of holding the printer until an operator clears it.
+      database.prepare(`${SETTLE_UNCONFIRMED} AND ${LOCAL_WRITE}`).run()
       // A restart hold never outlives the Connector that sent it.
       releaseRestartHolds(database, Number.MAX_SAFE_INTEGER)
       database.exec('COMMIT')
@@ -1013,7 +1023,8 @@ function claimRow(
             .run(command.cmd_id)
         // A plate confirmation and a hold clear are local journal writes with
         // no printer effect. The action table has neither, so their rows keep
-        // replay protection, exclusion and the rate limit without an action.
+        // replay protection, the in-flight exclusion and the rate limit without
+        // an action.
         if (!actionlessCommands.has(command.action))
           state.database
             .prepare('INSERT INTO control_command_actions VALUES(?,?)')
@@ -1135,13 +1146,14 @@ function finishCommandInternal(
       const action = readCommandAction(handle, receipt.cmdId)
       // Stored as a settled row so it keeps replay protection for the usual
       // retention but no longer excludes later commands; the reason keeps it
-      // an unknown outcome when read back.
+      // an unknown outcome when read back. A local journal write has no
+      // printer effect, so it never holds the printer.
       const released =
         outcome === 'outcome-unknown' &&
-        reason === 'state-unconfirmed' &&
         receipt.marked &&
-        action !== null &&
-        !holdsPrinterWhenUnconfirmed.has(action)
+        (action === null ||
+          (reason === 'state-unconfirmed' &&
+            !holdsPrinterWhenUnconfirmed.has(action)))
       const stored = released ? 'applied' : outcome
       return (
         state.database
@@ -1150,7 +1162,7 @@ function finishCommandInternal(
           )
           .run(
             stored,
-            reason,
+            released ? 'state-unconfirmed' : reason,
             now,
             stored === 'outcome-unknown' ? null : now + RETENTION_MS,
             receipt.cmdId,

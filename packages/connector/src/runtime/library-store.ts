@@ -16,6 +16,7 @@ import {
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import { MAX_FILE_SIZE } from '../../../farm-protocol/src/file-transfer.ts'
+import { LIBRARY_RELAY_MAX_SWEEP } from '../../../farm-protocol/src/library-relay.ts'
 import {
   LIBRARY_DEFAULT_RETENTION_DAYS,
   LIBRARY_ORPHAN_GRACE_MS,
@@ -199,7 +200,11 @@ export interface LibraryStore {
   applyRetention(): Promise<RetentionOutcome>
   /** Server-ordered purge. An absent file counts as removed. */
   purge(sha256s: readonly string[]): Promise<string[]>
-  /** Removes unreferenced files older than the grace period; returns what it removed. */
+  /**
+   * Removes unreferenced files older than the grace period, at most as many as
+   * one relay result can report (the next sweep takes the rest); returns what
+   * it removed.
+   */
   sweep(referenced: readonly string[]): Promise<string[]>
   /** Drops file and listing rows (the version moved to the server): no "removed" state. */
   release(sha256s: readonly string[]): Promise<string[]>
@@ -796,6 +801,9 @@ export async function createLibraryStore(
               !versions.some((v) => v.sha256 === file.sha256 && v.pinned),
           )
           .map((file) => file.sha256)
+          .sort()
+          // Capped before deleting: the farm must be told of every removal.
+          .slice(0, LIBRARY_RELAY_MAX_SWEEP)
         return (await removeMany(stale, 'orphan')).map((r) => r.sha256)
       })
     },

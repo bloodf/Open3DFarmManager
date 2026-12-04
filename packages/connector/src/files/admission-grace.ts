@@ -16,8 +16,12 @@ export async function awaitAdmittedHandle(
 ): Promise<PauseCapabilityHandle | undefined> {
   const deadline = performance.now() + graceMs
   for (;;) {
+    // A closed request gets no handle, even one admitted while it waited.
+    if (signal.aborted) return undefined
     const handle = read()
-    if (handle || signal.aborted || performance.now() >= deadline) return handle
+    // A nonfinite grace or clock reading ends the wait instead of extending it.
+    if (handle || !Number.isFinite(deadline) || !(performance.now() < deadline))
+      return handle
     await new Promise<void>((resolve) => setTimeout(resolve, 25))
   }
 }

@@ -33,6 +33,16 @@ export function startDiscoveryScan<T>(scan: () => Promise<T>) {
 
 type BoundPrinter = Pick<Printer, 'vendor' | 'host' | 'serial' | 'port'>
 
+/**
+ * Discovery timestamps travel as nonnegative integers. A clock that reports
+ * fractions (a monotonic clock) or a value below the epoch would fail every
+ * row check and silently drop every discovered printer, so the reading is
+ * normalised the same way the inventory and heartbeat snapshots are.
+ */
+function discoveryTimestamp(value: number): number {
+  return Math.max(0, Math.floor(value))
+}
+
 export function discoveryBindings(
   collection: AgentRuntimeConfig['collection'],
 ): BoundPrinter[] {
@@ -103,7 +113,7 @@ export async function runBackgroundDiscovery(input: {
     const printers = await work?.catch(() => undefined)
     if (!printers || input.signal.aborted) continue
 
-    const now = (input.now ?? Date.now)()
+    const now = discoveryTimestamp((input.now ?? Date.now)())
     const seen = new Map<string, number>()
     const results: DiscoveryResults = []
     for (const printer of printers) {

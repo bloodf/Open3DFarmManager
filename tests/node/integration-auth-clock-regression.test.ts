@@ -28,8 +28,9 @@ test('one backward movement does not shorten or restart the refill', () => {
     allowed: false,
     limit: 1,
     remaining: 0,
-    reset: 60,
-    retry: 60,
+    // 60 s to regain the watermark plus 60 s to earn the token.
+    reset: 120,
+    retry: 120,
   })
   assert.equal(takeAt(119_999).allowed, false)
   assert.equal(takeAt(120_000).allowed, true)
@@ -83,4 +84,65 @@ test('a rewound bucket is not evicted as idle and recreated full', () => {
   assert.equal(takeAt(0, 1, 'busy').allowed, false)
   assert.equal(takeAt(60_000, 1, 'newcomer').allowed, true)
   assert.equal(takeAt(60_000, 1, 'busy').allowed, false)
+})
+
+test('retry and reset include the wait to regain the watermark', () => {
+  const { takeAt } = clocked()
+  assert.equal(takeAt(60_000, 2).allowed, true)
+  // The stored token is spendable now; the next one is not.
+  assert.deepEqual(takeAt(0, 2), {
+    allowed: true,
+    limit: 2,
+    remaining: 0,
+    reset: 120,
+    retry: 90,
+  })
+  assert.deepEqual(takeAt(0, 2), {
+    allowed: false,
+    limit: 2,
+    remaining: 0,
+    reset: 120,
+    retry: 90,
+  })
+  assert.equal(takeAt(89_999, 2).allowed, false)
+  assert.equal(takeAt(90_000, 2).allowed, true)
+})
+
+test('a token still stored after a rewind needs no retry wait', () => {
+  const { takeAt } = clocked()
+  assert.equal(takeAt(60_000, 3).allowed, true)
+  assert.deepEqual(takeAt(0, 3), {
+    allowed: true,
+    limit: 3,
+    remaining: 1,
+    // 60 s behind the watermark plus 40 s to refill two tokens.
+    reset: 100,
+    retry: 1,
+  })
+})
+
+test('a partial second behind the watermark rounds the wait up', () => {
+  const { takeAt } = clocked()
+  assert.equal(takeAt(60_000).allowed, true)
+  const refused = takeAt(59_999)
+  assert.deepEqual([refused.retry, refused.reset], [61, 61])
+  // Waiting exactly as told is enough.
+  assert.equal(takeAt(59_999 + refused.retry * 1_000).allowed, true)
+})
+
+test('forward time keeps the usual retry and reset values', () => {
+  const { takeAt } = clocked()
+  takeAt(60_000, 2)
+  takeAt(60_000, 2)
+  assert.deepEqual(takeAt(75_000, 2), {
+    allowed: false,
+    limit: 2,
+    remaining: 0,
+    reset: 45,
+    retry: 15,
+  })
+  // Catching up after a rewind reports the same values again.
+  takeAt(0, 2)
+  const caughtUp = takeAt(75_000, 2)
+  assert.deepEqual([caughtUp.retry, caughtUp.reset], [15, 45])
 })

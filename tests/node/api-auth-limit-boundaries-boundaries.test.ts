@@ -420,7 +420,14 @@ test('refused calls and a clock that moves backwards grant no extra tokens', () 
   assert.equal(limits.take('key', 2).allowed, false)
   now = 29_999
   assert.equal(limits.take('key', 2).allowed, false)
+  // Catching up to time already counted earns nothing.
   now = 30_000
+  assert.equal(limits.take('key', 2).allowed, false)
+  now = 600_000
+  assert.equal(limits.take('key', 2).allowed, false)
+  now = 629_999
+  assert.equal(limits.take('key', 2).allowed, false)
+  now = 630_000
   assert.equal(limits.take('key', 2).allowed, true)
   assert.equal(limits.take('key', 2).allowed, false)
 

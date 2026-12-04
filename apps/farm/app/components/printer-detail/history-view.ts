@@ -169,3 +169,131 @@ export function historyPage<T>(rows: readonly T[], requested: number) {
     rows: rows.slice((page - 1) * HISTORY_PAGE_SIZE, page * HISTORY_PAGE_SIZE),
   }
 }
+
+const usageUuid =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+/** A persisted spool consumption record, distinct from a printer job. */
+export type UsageHistoryRecord = {
+  id: string
+  printerId: string
+  spoolId: number
+  jobId: number | null
+  grams: number
+  source: string
+  createdAt: number
+}
+
+export type UsageHistoryState =
+  | { kind: 'unavailable' }
+  | { kind: 'loading' }
+  | { kind: 'error' }
+  | { kind: 'ready'; records: UsageHistoryRecord[] }
+
+/** Reject incomplete or cross-printer responses rather than presenting partial data. */
+export function parseUsageHistory(
+  value: unknown,
+  printerId: string,
+): UsageHistoryRecord[] | null {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('records' in value) ||
+    !Array.isArray(value.records) ||
+    value.records.length > 200
+  )
+    return null
+  const records: UsageHistoryRecord[] = []
+  const ids = new Set<string>()
+  for (const item of value.records) {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      Array.isArray(item) ||
+      !('id' in item) ||
+      typeof item.id !== 'string' ||
+      !usageUuid.test(item.id) ||
+      ids.has(item.id) ||
+      !('printerId' in item) ||
+      item.printerId !== printerId ||
+      !('spoolId' in item) ||
+      typeof item.spoolId !== 'number' ||
+      !Number.isSafeInteger(item.spoolId) ||
+      item.spoolId < 1 ||
+      !('jobId' in item) ||
+      !(
+        item.jobId === null ||
+        (typeof item.jobId === 'number' &&
+          Number.isSafeInteger(item.jobId) &&
+          item.jobId > 0)
+      ) ||
+      !('grams' in item) ||
+      typeof item.grams !== 'number' ||
+      !Number.isFinite(item.grams) ||
+      item.grams < 0 ||
+      item.grams > 1_000_000 ||
+      !('source' in item) ||
+      typeof item.source !== 'string' ||
+      !('createdAt' in item) ||
+      typeof item.createdAt !== 'number' ||
+      !Number.isSafeInteger(item.createdAt) ||
+      item.createdAt < 0 ||
+      !Number.isFinite(new Date(item.createdAt).getTime())
+    )
+      return null
+    ids.add(item.id)
+    records.push({
+      id: item.id,
+      printerId,
+      spoolId: item.spoolId,
+      jobId: item.jobId,
+      grams: item.grams,
+      source: item.source,
+      createdAt: item.createdAt,
+    })
+  }
+  return records
+}
+
+/** Bound requests to one farm and assignment, ignoring responses from retired requests. */
+export function createUsageHistoryLoader(
+  fetchRecords: (
+    farmId: string,
+    printerId: string,
+    signal: AbortSignal,
+  ) => Promise<unknown>,
+  publish: (state: UsageHistoryState) => void,
+) {
+  let current: AbortController | undefined
+  function clear() {
+    current?.abort()
+    current = undefined
+    publish({ kind: 'unavailable' })
+  }
+  async function load(
+    farmId: string | undefined,
+    printerId: string | undefined,
+  ) {
+    clear()
+    if (
+      !farmId ||
+      !printerId ||
+      !usageUuid.test(farmId) ||
+      !usageUuid.test(printerId)
+    )
+      return
+    const controller = new AbortController()
+    current = controller
+    publish({ kind: 'loading' })
+    try {
+      const response = await fetchRecords(farmId, printerId, controller.signal)
+      if (current !== controller || controller.signal.aborted) return
+      const records = parseUsageHistory(response, printerId)
+      publish(records ? { kind: 'ready', records } : { kind: 'error' })
+    } catch {
+      if (current === controller && !controller.signal.aborted)
+        publish({ kind: 'error' })
+    }
+  }
+  return { load, clear }
+}

@@ -1,22 +1,28 @@
 <!-- SPDX-License-Identifier: MIT
 Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723 -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { featureFetch } from '../../composables/useSpoolFeaturePage.ts'
+import { formatGrams, formatStamp } from '../../utils/spool-features-format.ts'
 import Button from '../ui/Button.vue'
 import type { JobHistoryItem } from '../../utils/job-history-view.ts'
 import {
+  createUsageHistoryLoader,
   durationText,
   filamentText,
   historyPage,
   mergeHistory,
   type PrinterHistoryJob,
   type PrinterHistoryTotals,
+  type UsageHistoryState,
 } from './history-view.ts'
 
 const props = defineProps<{
   /** True only when the printer advertises the `job` capability. */
   advertised: boolean
   printerKey?: string
+  farmId?: string | undefined
+  assignmentId?: string | undefined
   /** Catalog reason shown when the capability is not advertised. */
   disabledReason?: string
   /** The printer's own jobs from the `history` query. */
@@ -33,6 +39,36 @@ const props = defineProps<{
   replayHref?: (librarySha256: string) => string | undefined
 }>()
 
+const usage = ref<UsageHistoryState>({ kind: 'unavailable' })
+const usageLoader = createUsageHistoryLoader(
+  (farmId, printerId, signal) =>
+    featureFetch<unknown>(farmId, 'usage', {
+      query: { printerId, limit: 200 },
+      signal,
+    }),
+  (state) => {
+    usage.value = state
+  },
+)
+onMounted(() => {
+  watch(
+    () => [props.farmId, props.assignmentId, props.printerKey] as const,
+    ([farmId, assignmentId]) => {
+      void usageLoader.load(farmId, assignmentId)
+    },
+    { immediate: true, flush: 'sync' },
+  )
+})
+onBeforeUnmount(usageLoader.clear)
+const usageSourceLabels: Readonly<Record<string, string>> = {
+  telemetry: 'Telemetria',
+  manual: 'Manual',
+  api: 'API',
+}
+const usageSource = (source: string) =>
+  Object.hasOwn(usageSourceLabels, source)
+    ? usageSourceLabels[source]
+    : 'Desconhecida'
 const requested = ref(1)
 watch(
   () => props.printerKey,
@@ -153,6 +189,53 @@ const totalRows = computed(() => [
         </template>
       </template>
     </template>
+    <section aria-labelledby="usage-history-title">
+      <h3 id="usage-history-title">Consumo de filamento</h3>
+      <p v-if="usage.kind === 'unavailable'" role="status">
+        Consumo indisponível.
+      </p>
+      <p v-else-if="usage.kind === 'loading'" role="status">
+        Consultando consumo…
+      </p>
+      <p v-else-if="usage.kind === 'error'" role="alert">
+        Não foi possível consultar o consumo.
+      </p>
+      <p v-else-if="!usage.records.length" role="status">
+        Nenhum consumo registrado.
+      </p>
+      <div
+        v-else
+        class="history-scroll"
+        role="region"
+        aria-label="Tabela de consumo de filamento"
+        tabindex="0"
+      >
+        <table aria-label="Consumo de filamento">
+          <thead>
+            <tr>
+              <th scope="col">Data</th>
+              <th scope="col">Bobina</th>
+              <th scope="col">Trabalho</th>
+              <th scope="col">Consumo</th>
+              <th scope="col">Origem do registro</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="record in usage.records" :key="record.id">
+              <td>{{ formatStamp(record.createdAt) }}</td>
+              <td>#{{ record.spoolId }}</td>
+              <td>
+                {{
+                  record.jobId === null ? 'Não informado' : `#${record.jobId}`
+                }}
+              </td>
+              <td>{{ formatGrams(record.grams) }}</td>
+              <td>{{ usageSource(record.source) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
   </section>
 </template>
 

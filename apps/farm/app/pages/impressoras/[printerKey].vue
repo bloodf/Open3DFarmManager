@@ -413,6 +413,8 @@ const historyError = computed(() =>
     : undefined,
 )
 const jobHistory = computed(() => ({
+  farmId: ready.value?.scope?.farmId,
+  assignmentId: row.value?.assignment.assignmentId,
   printerKey: printerKey.value,
   advertised: jobAdvertised.value,
   jobs:

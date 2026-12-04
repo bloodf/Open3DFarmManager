@@ -121,6 +121,8 @@ const props = defineProps<{
   }
   /** Per-printer history: the panel shows with the catalog reason when not advertised. */
   jobHistory?: {
+    farmId?: string | undefined
+    assignmentId?: string | undefined
     printerKey: string
     advertised: boolean
     disabledReason?: string

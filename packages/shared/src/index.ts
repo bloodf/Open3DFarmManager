@@ -10,3 +10,10 @@ export { createLogger, redact } from './log.ts'
 export type { Logger, LogLevel } from './log.ts'
 
 export { checkCompatibility } from './print-file/compatibility.ts'
+
+export {
+  from_3mf,
+  to_3mf,
+  from_config,
+  to_config,
+} from './orca-embedder/embedder-transforms.ts'

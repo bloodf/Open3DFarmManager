@@ -1,0 +1,4 @@
+Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
+Sources: src/kobracontrol/printsetup.py (same_material, same_family, check, offered_options) and src/kobracontrol/ace.py (matching helpers).
+Licensed under GPL-3.0; see LICENSE. This port provides observations only and adds no command authority.
+The typed interface uses the existing bounded material helpers, which refuse non-string and overlong inputs.

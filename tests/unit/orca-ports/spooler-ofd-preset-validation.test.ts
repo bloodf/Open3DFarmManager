@@ -127,6 +127,63 @@ describe('OFD preset preparation', () => {
       }).kind,
     ).toBe('refused')
   })
+  it('reports the first invalid field in insertion order', () => {
+    expect(
+      prepareOfdPreset({
+        profile,
+        preset: {
+          name: 'Example PLA (OFD)',
+          inherits: 'Generic PLA @System',
+          filament_cost: ['not a number'],
+          nozzle_temperature: ['also invalid'],
+        },
+      }),
+    ).toEqual({
+      kind: 'refused',
+      reason: 'filament_cost deve conter números finitos ou nil.',
+    })
+  })
+  it('explains missing or malformed inputs and duplicate snapshot identities', () => {
+    expect(prepareOfdPreset({ profile, preset: undefined })).toEqual({
+      kind: 'refused',
+      reason: 'O arquivo OFD não contém um preset.',
+    })
+    expect(prepareOfdPreset({ profile: null, preset })).toEqual({
+      kind: 'refused',
+      reason: 'Perfil OFD inválido: informe nome e perfil pai.',
+    })
+    expect(
+      prepareCachedOfdPreset({
+        profile,
+        snapshots: [
+          { id: 'pla/1', preset },
+          { id: 'pla/1', preset: null },
+        ],
+      }),
+    ).toEqual({
+      kind: 'refused',
+      reason: 'Há mais de um preset armazenado para este identificador.',
+    })
+  })
+  it('refuses oversized text and invalid parent snapshots with actionable reasons', () => {
+    expect(
+      prepareOfdPreset({
+        profile,
+        preset: { ...preset, filament_notes: ['x'.repeat(4097)] },
+      }),
+    ).toEqual({
+      kind: 'refused',
+      reason: 'filament_notes deve conter uma lista limitada de textos.',
+    })
+    expect(prepareOfdPreset({ profile, preset, parents: [42] })).toEqual({
+      kind: 'refused',
+      reason: 'Lista de perfis pais inválida ou extensa demais.',
+    })
+    expect(prepareOfdPreset({ profile, preset, parents: [] })).toEqual({
+      kind: 'refused',
+      reason: 'O perfil pai Generic PLA @System não está disponível.',
+    })
+  })
   it('bounds supplied data and accepts finite exponent, zero and nil', () => {
     expect(
       prepareOfdPreset({

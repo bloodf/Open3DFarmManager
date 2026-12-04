@@ -116,7 +116,7 @@ describe('Kobra prepare dispatch recovery', () => {
     },
   )
 
-  it('prepares a new setup natively by default and the bridge only when chosen', async () => {
+  it('prepares a new setup natively and refuses bridge before validation', async () => {
     const native = harness()
     native.context.ensureKobraSession.mockRejectedValueOnce(new Error('stop'))
     await native.prepare()
@@ -127,9 +127,13 @@ describe('Kobra prepare dispatch recovery', () => {
     bridge.context.kobraSetupMode.value = 'kobralink-bridge'
     bridge.context.ensureKobraSession.mockRejectedValueOnce(new Error('stop'))
     await bridge.prepare()
-    expect(bridge.context.validateKobraXTargetInput).toHaveBeenCalledWith(
-      expect.objectContaining({ mode: 'kobralink-bridge' }),
+    expect(bridge.context.kobraError.value).toBe(
+      'A ponte KobraLink não está disponível para novas configurações da Kobra X. Use a conexão direta com certificado de cliente MQTT.',
     )
+    expect(bridge.context.validateKobraXTargetInput).not.toHaveBeenCalled()
+    expect(bridge.context.configurationTargetHash).not.toHaveBeenCalled()
+    expect(bridge.context.ensureKobraSession).not.toHaveBeenCalled()
+    expect(bridge.context.persistPendingOperation).not.toHaveBeenCalled()
   })
 
   it('refuses an unknown setup mode before any session', async () => {

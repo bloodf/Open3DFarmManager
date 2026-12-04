@@ -7,8 +7,7 @@ import {
   type KobraCertCachedFile,
 } from '../../utils/kobra-client-cert-ui.ts'
 import {
-  KOBRA_X_BRIDGE_CHOICE_HELP,
-  KOBRA_X_BRIDGE_CHOICE_LABEL,
+  KOBRA_X_BRIDGE_UNAVAILABLE_MESSAGE,
   KOBRA_X_NATIVE_CHOICE_HELP,
   KOBRA_X_NATIVE_CHOICE_LABEL,
 } from '../../utils/kobra-x-setup-mode.ts'
@@ -100,7 +99,9 @@ async function onPassphraseInput() {
 </script>
 
 <template>
-  <fieldset aria-describedby="kobra-mode-native-help kobra-mode-bridge-help">
+  <fieldset
+    aria-describedby="kobra-mode-native-help kobra-mode-direct-only-help"
+  >
     <legend>Conexão da Kobra X</legend>
     <div class="kobra-mode-option">
       <input
@@ -116,20 +117,9 @@ async function onPassphraseInput() {
         <p id="kobra-mode-native-help">{{ KOBRA_X_NATIVE_CHOICE_HELP }}</p>
       </div>
     </div>
-    <div class="kobra-mode-option">
-      <input
-        id="kobra-mode-bridge"
-        v-model="kobraSetupMode"
-        type="radio"
-        name="kobra-setup-mode"
-        value="kobralink-bridge"
-        aria-describedby="kobra-mode-bridge-help"
-      />
-      <div>
-        <label for="kobra-mode-bridge">{{ KOBRA_X_BRIDGE_CHOICE_LABEL }}</label>
-        <p id="kobra-mode-bridge-help">{{ KOBRA_X_BRIDGE_CHOICE_HELP }}</p>
-      </div>
-    </div>
+    <p id="kobra-mode-direct-only-help">
+      {{ KOBRA_X_BRIDGE_UNAVAILABLE_MESSAGE }}
+    </p>
   </fieldset>
 
   <label for="kobra-ip">Endereço IPv4 da Kobra X na LAN</label>

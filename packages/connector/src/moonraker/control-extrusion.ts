@@ -44,6 +44,9 @@ export function parseExtrude(
   const parsed = ExtrudeArguments.safeParse(args)
   if (!parsed.success) throw new ExtrudeRefused('invalid-command')
   const { tool, length_mm, feed } = parsed.data
+  // A length below the wire resolution would be written as a zero-length move.
+  const length = number(length_mm)
+  if (length === '0') throw new ExtrudeRefused('invalid-command')
   const name = extruderName(tool, objects)
   if (!name) throw new ExtrudeRefused('unsupported-action')
   const select = objects.includes(`gcode_macro T${tool}`)
@@ -55,7 +58,7 @@ export function parseExtrude(
       select,
       `SAVE_GCODE_STATE NAME=${STATE_NAME}`,
       'M83',
-      `G1 E${number(length_mm)} F${Math.round(feed)}`,
+      `G1 E${length} F${Math.round(feed)}`,
       `RESTORE_GCODE_STATE NAME=${STATE_NAME}`,
     ].join('\n'),
   }

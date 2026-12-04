@@ -306,7 +306,7 @@ describe('HistoryPanel', () => {
       jobs: [],
       openfarmJobs: [],
     })
-    expect(empty).toContain('Nenhum trabalho finalizado registrado.')
+    expect(empty).toContain('Nenhum trabalho registrado.')
   })
 
   it('passes axe and fits at 320, 768 and 1280 px', async () => {

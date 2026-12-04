@@ -29,6 +29,14 @@ export function summarizeSpoolman(snapshot: SpoolmanSnapshot) {
       name: clip(item.filament.name, 32),
       material: clip(item.filament.material, 16),
       colorHex: item.filament.color_hex?.slice(0, 6).toLowerCase() ?? null,
+      ...(item.filament.multi_color_hexes
+        ? {
+            multiColorHexes: item.filament.multi_color_hexes.toLowerCase(),
+            ...(item.filament.multi_color_direction
+              ? { multiColorDirection: item.filament.multi_color_direction }
+              : {}),
+          }
+        : {}),
       remainingGrams:
         item.remaining_weight === null
           ? null

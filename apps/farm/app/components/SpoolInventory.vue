@@ -3,7 +3,7 @@
 // Ported from bloodf/spooler@084e3da36b57d3cbe24fe173d6a4cb448cba7030
 import { formatWeight } from '../utils/ui-format.ts'
 import FarmSpool from './spool-art/FarmSpool.vue'
-import { resolveSpoolLevel, spoolLevelLabel } from '../utils/spool-level.ts'
+import { inventoryReelView } from '../utils/inventory-reel-view.ts'
 import { computed, ref } from 'vue'
 import { spoolMatches, stockState } from '../utils/orca-stock-browser/stock.ts'
 import {
@@ -42,11 +42,13 @@ const sections = computed(() =>
       .map((row) => row.assignment.printerKey)
     return {
       item,
-      filtered: (item.inventory?.spools ?? []).filter(
-        (spool) =>
-          spoolMatches(spool, query.value) &&
-          (!material.value || spool.material === material.value),
-      ),
+      filtered: (item.inventory?.spools ?? [])
+        .filter(
+          (spool) =>
+            spoolMatches(spool, query.value) &&
+            (!material.value || spool.material === material.value),
+        )
+        .map((spool) => ({ spool, reel: inventoryReelView(spool) })),
       label: names.length
         ? `Connector das impressoras ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` e mais ${names.length - 3}` : ''}`
         : 'Connector',
@@ -60,25 +62,6 @@ const sections = computed(() =>
     }
   }),
 )
-// Spoolman's own percentage first; grams alone (no initial weight in the
-// summary) never become a level, so the reel stays full and marked unknown.
-function spoolFraction(spool: {
-  remainingGrams: number | null
-  remainingPercent?: number
-}) {
-  const percent = spool.remainingPercent
-  if (
-    typeof percent === 'number' &&
-    Number.isFinite(percent) &&
-    percent >= 0 &&
-    percent <= 100
-  )
-    return percent / 100
-  const level = resolveSpoolLevel({
-    spoolmanRemainingWeight: spool.remainingGrams,
-  })
-  return level.kind === 'known' ? level.fraction : null
-}
 // Spoolman can report a negative remaining weight after over-consumption;
 // show it as reported instead of hiding it behind "Indisponível".
 function grams(value: number | null) {
@@ -120,7 +103,10 @@ function grams(value: number | null) {
         }}
       </p>
     </div>
-    <div v-for="section in sections" :key="section.item.agentId">
+    <div
+      v-for="section in sections"
+      :key="`${section.item.agentId}:${section.item.inventory?.serviceId ?? ''}`"
+    >
       <h3 class="opaque">{{ section.label }}</h3>
       <div role="status">
         <p v-if="!section.item.inventory">
@@ -171,23 +157,24 @@ function grams(value: number | null) {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(spool, index) in section.filtered" :key="index">
+              <tr
+                v-for="({ spool, reel }, index) in section.filtered"
+                :key="spool.spoolId ?? `legacy-${index}`"
+              >
                 <th scope="row">{{ spool.name ?? 'Sem nome' }}</th>
                 <td>{{ spool.material ?? 'Indisponível' }}</td>
                 <td>
                   <!-- Kept out of the row header so its name stays the filament name. -->
                   <FarmSpool
-                    role="img"
-                    :aria-label="spoolLevelLabel(spoolFraction(spool))"
-                    :color="spool.colorHex ? `#${spool.colorHex}` : null"
-                    :fraction="spoolFraction(spool)"
+                    announce-level
+                    :color="reel.color"
+                    :colors="reel.colors"
+                    :direction="reel.direction"
+                    :fraction="reel.fraction"
                     :size="40"
                     class="cell-spool"
                   />
-                  <template v-if="spool.colorHex">
-                    #{{ spool.colorHex }}
-                  </template>
-                  <template v-else>Indisponível</template>
+                  {{ reel.colorLabel }}
                 </td>
                 <td>{{ grams(spool.remainingGrams) }}</td>
                 <td>{{ spool.location ?? 'Sem local' }}</td>

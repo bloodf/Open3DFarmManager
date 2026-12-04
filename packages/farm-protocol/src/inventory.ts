@@ -3,6 +3,16 @@ import { z } from 'zod'
 /** Read-only spool summary mirrored from Spoolman. Display evidence only. */
 export const MAX_INVENTORY_SPOOLS = 8
 export const SPOOL_INVENTORY_STALE_MS = 30_000
+// At most eight RGB/RGBA colors in the shared status frame.
+export const SpoolMultiColorHexes = z
+  .string()
+  .regex(/^[0-9a-f]{6}(?:[0-9a-f]{2})?(?:,[0-9a-f]{6}(?:[0-9a-f]{2})?){1,7}$/i)
+  .optional()
+  .catch(undefined)
+export const SpoolMultiColorDirection = z
+  .enum(['coaxial', 'longitudinal'])
+  .optional()
+  .catch(undefined)
 export const SpoolSummary = z.strictObject({
   /** Spoolman ID, scoped to the Connector's configured Spoolman service. */
   spoolId: z.number().int().positive().safe().optional(),
@@ -12,6 +22,8 @@ export const SpoolSummary = z.strictObject({
     .string()
     .regex(/^[0-9a-f]{6}$/)
     .nullable(),
+  multiColorHexes: SpoolMultiColorHexes,
+  multiColorDirection: SpoolMultiColorDirection,
   // Grams. Negative values are preserved, never clamped into availability.
   remainingGrams: z.number().int().min(-1_000_000).max(1_000_000).nullable(),
   remainingPercent: z.number().min(0).max(100).optional(),

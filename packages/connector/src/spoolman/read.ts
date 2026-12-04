@@ -1,5 +1,9 @@
 import { z } from 'zod'
 import { parseBoundedJson } from '@open3dfarmmanager/farm-protocol'
+import {
+  SpoolMultiColorDirection,
+  SpoolMultiColorHexes,
+} from '../../../farm-protocol/src/inventory.ts'
 
 const MAX_PAGE_BYTES = 256 * 1024
 const MAX_OFFSET = 10_000
@@ -63,6 +67,8 @@ export const SpoolmanFilament = z.object({
     .regex(/^(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/)
     .nullish()
     .transform((value) => value ?? null),
+  multi_color_hexes: SpoolMultiColorHexes,
+  multi_color_direction: SpoolMultiColorDirection,
   extra,
 })
 export const SpoolmanSpool = z.object({

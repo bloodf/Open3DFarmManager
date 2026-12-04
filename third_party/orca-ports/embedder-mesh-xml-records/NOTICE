@@ -1,0 +1,5 @@
+Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
+Source: src/embedder/threemf.py (_mesh_object, _part_xml, _component_matrix) and
+the geometry helpers they call in src/embedder/geometry.py (fmt, mul, det,
+inverse, translation, scale, to_3mf, to_config).
+Licensed under the GNU General Public License, version 3; see LICENSE.

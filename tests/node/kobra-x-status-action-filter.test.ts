@@ -10,7 +10,10 @@ import { isKobraXJobAction } from '../../packages/connector/src/kobra-x/job-acti
 import { parseKobraXReport } from '../../packages/connector/src/kobra-x/requests.ts'
 import { createKobraXStateEvidence } from '../../packages/connector/src/kobra-x/state-evidence.ts'
 import { createKobraXStatus } from '../../packages/connector/src/kobra-x/status.ts'
-import { createKobraXUsage, type KobraXJobUsage } from '../../packages/connector/src/kobra-x/usage.ts'
+import {
+  createKobraXUsage,
+  type KobraXJobUsage,
+} from '../../packages/connector/src/kobra-x/usage.ts'
 
 const jobActions = ['start', 'pause', 'resume', 'stop', 'finish', 'query', '']
 // `getSliceParam` has its own earlier return; the others reach the filter.
@@ -183,11 +186,19 @@ test('a refused job action still changes no facts', () => {
 
 test('unknown print actions cannot grant or disturb control evidence', () => {
   const evidence = createKobraXStateEvidence()
-  const report = (type: string, action: string, state: string, data: Record<string, unknown>, code = 200) =>
-    parseKobraXReport(type, { action, state, data, code })!
+  const report = (
+    type: string,
+    action: string,
+    state: string,
+    data: Record<string, unknown>,
+    code = 200,
+  ) => parseKobraXReport(type, { action, state, data, code })!
   evidence.report(report('info', 'query', 'done', { state: 'busy' }), true)
   for (const action of unknownActions) {
-    assert.equal(evidence.report(report('print', action, 'printing', job), true), false)
+    assert.equal(
+      evidence.report(report('print', action, 'printing', job), true),
+      false,
+    )
     assert.equal(evidence.get(), undefined)
     assert.equal(evidence.invalidated(), false)
   }
@@ -195,7 +206,10 @@ test('unknown print actions cannot grant or disturb control evidence', () => {
   const before = evidence.get()
   assert.equal(before?.printState, 'printing')
   for (const action of unknownActions) {
-    assert.equal(evidence.report(report('print', action, 'stoped', other, 10111), false), false)
+    assert.equal(
+      evidence.report(report('print', action, 'stoped', other, 10111), false),
+      false,
+    )
     assert.deepEqual(evidence.get(), before)
     assert.equal(evidence.invalidated(), false)
   }
@@ -212,10 +226,33 @@ test('unknown terminal actions do not consume the material usage baseline', () =
   ] as const) {
     const facts = createKobraXFacts()
     const emitted: KobraXJobUsage[] = []
-    const usage = createKobraXUsage({ facts, onUsage: (value) => emitted.push(value), settleMs: 0, now: () => 123 })
-    const report = (type: string, action: string, state: string, data: Record<string, unknown>, code = 200) =>
-      parseKobraXReport(type, { action, state, data, code })!
-    const box = (percent: number) => ({ multi_color_box: [{ slots: [{ index: 0, consumables_percent: percent, weight: 1000, type: 'PLA' }] }] })
+    const usage = createKobraXUsage({
+      facts,
+      onUsage: (value) => emitted.push(value),
+      settleMs: 0,
+      now: () => 123,
+    })
+    const report = (
+      type: string,
+      action: string,
+      state: string,
+      data: Record<string, unknown>,
+      code = 200,
+    ) => parseKobraXReport(type, { action, state, data, code })!
+    const box = (percent: number) => ({
+      multi_color_box: [
+        {
+          slots: [
+            {
+              index: 0,
+              consumables_percent: percent,
+              weight: 1000,
+              type: 'PLA',
+            },
+          ],
+        },
+      ],
+    })
     facts.report(report('multiColorBox', 'getInfo', '', box(80)))
     facts.report(report('print', 'start', 'printing', job))
     facts.report(report('multiColorBox', 'getInfo', '', box(70)))
@@ -225,7 +262,15 @@ test('unknown terminal actions do not consume the material usage baseline', () =
       assert.deepEqual(emitted, [])
     }
     usage.report(report('print', action, state, job, code))
-    assert.deepEqual(emitted, [{ jobKey: 'part.gcode:123', filename: 'part.gcode', outcome, endedAt: 123, slots: [{ slot: 0, grams: 100, materialType: 'PLA' }] }])
+    assert.deepEqual(emitted, [
+      {
+        jobKey: 'part.gcode:123',
+        filename: 'part.gcode',
+        outcome,
+        endedAt: 123,
+        slots: [{ slot: 0, grams: 100, materialType: 'PLA' }],
+      },
+    ])
     usage.close()
   }
 })

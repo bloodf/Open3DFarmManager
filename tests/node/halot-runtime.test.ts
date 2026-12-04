@@ -104,6 +104,37 @@ async function attempt(
 const refusal = (reason: DriverRefusalError['refusal']) => (error: unknown) =>
   error instanceof DriverRefusalError && error.refusal === reason
 
+/** One prepared control instance, kept open across calls to `execute`. */
+async function preparedControl(t: TestContext, binding: PrinterBinding) {
+  const signal = new AbortController().signal
+  const control = openFixedHalotControl({
+    binding,
+    connectionGeneration: 1,
+    clock: { monotonicNow: () => performance.now() },
+    publish: () => {},
+    signal,
+    pollMs: 20,
+    confirmTimeoutMs: 300,
+    halotQualifiedWrites: QUALIFIED,
+  })
+  t.after(control.close)
+  await control.prepare()
+  const execute = (
+    action: (typeof OFFERED)[number],
+    beforeSend: () => boolean = () => true,
+  ) => control.driver.execute!(action, {}, { binding, signal, beforeSend })
+  return { control, signal, execute }
+}
+
+const uncertain = (error: unknown) =>
+  !(error instanceof DriverRefusalError) &&
+  /uncertain/.test((error as Error).message)
+
+/** Not a refusal: after one attempt, "nothing was sent" cannot be claimed. */
+const latched = (error: unknown) =>
+  !(error instanceof DriverRefusalError) &&
+  (error as Error).message === 'HALOT control unavailable'
+
 test('the shipped qualification list is empty: nothing is offered or sent', async (t) => {
   assert.deepEqual(HALOT_QUALIFIED_WRITES, [])
   const { sim, binding } = await printer(t)
@@ -347,4 +378,102 @@ test('PRINT_STOP is not a default stop confirmation', async (t) => {
     /uncertain/,
   )
   assert.deepEqual(sim.writes(), ['PRINT_STOP'])
+})
+
+test('an uncertain attempt latches its control instance', async (t) => {
+  const { sim, binding } = await printer(t)
+  sim.setFault('ignore')
+  const { execute } = await preparedControl(t, binding)
+  await assert.rejects(execute('pause'), uncertain)
+  // The job still prints, so each of these would otherwise be sent.
+  await assert.rejects(execute('pause'), latched)
+  await assert.rejects(execute('cancel'), latched)
+  sim.setFault()
+  await assert.rejects(execute('pause'), latched)
+  assert.deepEqual(sim.writes(), ['PRINT_PAUSE'])
+  assert.equal(sim.machine.printStatus, 'PRINT_PROCESSING')
+})
+
+test('a confirmed attempt latches its control instance', async (t) => {
+  const { sim, binding } = await printer(t)
+  const { execute } = await preparedControl(t, binding)
+  assert.deepEqual(await execute('pause'), { acknowledged: true })
+  // Same job, now paused: only the latch stands between this and a write.
+  await assert.rejects(execute('resume'), latched)
+  assert.deepEqual(sim.writes(), ['PRINT_PAUSE'])
+  assert.equal(sim.machine.printStatus, 'PRINT_PAUSE')
+})
+
+test('concurrent calls on one control instance send one command', async (t) => {
+  const { sim, binding } = await printer(t)
+  sim.setFault('ignore')
+  const { execute } = await preparedControl(t, binding)
+  // All three start before the first one has read status or written.
+  await Promise.all([
+    assert.rejects(execute('pause'), uncertain),
+    assert.rejects(execute('pause'), latched),
+    assert.rejects(execute('cancel'), latched),
+  ])
+  assert.deepEqual(sim.writes(), ['PRINT_PAUSE'])
+})
+
+test('a call reentering from the write guard sends nothing', async (t) => {
+  const { sim, binding } = await printer(t)
+  sim.setFault('ignore')
+  const { execute } = await preparedControl(t, binding)
+  const reentries: Promise<unknown>[] = []
+  await assert.rejects(
+    execute('pause', () => {
+      const reentry = execute('pause')
+      // Asserted below; handled here so it cannot surface as unhandled first.
+      reentry.catch(() => {})
+      reentries.push(reentry)
+      return true
+    }),
+    uncertain,
+  )
+  assert.equal(reentries.length, 1)
+  await assert.rejects(reentries[0]!, latched)
+  assert.deepEqual(sim.writes(), ['PRINT_PAUSE'])
+})
+
+test('a job replaced during confirmation never confirms a command', async (t) => {
+  for (const [action, startWord, command, reachedWord] of [
+    ['pause', 'PRINT_PROCESSING', 'PRINT_PAUSE', 'PRINT_PAUSE'],
+    ['resume', 'PRINT_PAUSE', 'PRINT_PAUSE', 'PRINT_PROCESSING'],
+    ['cancel', 'PRINT_PROCESSING', 'PRINT_STOP', 'TEST_CANCELLED'],
+  ] as const) {
+    const { sim, binding } = await printer(t, { stopWord: 'TEST_CANCELLED' })
+    sim.machine.printStatus = startWord
+    const { control, signal, execute } = await preparedControl(t, binding)
+    await assert.rejects(
+      execute(action, () => {
+        // The pre-send job check has passed; confirmation reads see this name.
+        sim.machine.filename = 'other.cxdlpv4'
+        return true
+      }),
+      uncertain,
+      action,
+    )
+    // The replacement reached the word that would confirm the prepared job.
+    assert.equal(sim.machine.printStatus, reachedWord, action)
+    assert.equal(sim.machine.filename, 'other.cxdlpv4', action)
+    assert.deepEqual(sim.writes(), [command], action)
+    const commands = sim.received.map(({ cmd }) => cmd)
+    assert.ok(
+      commands.lastIndexOf('GET_PRINT_STATUS') > commands.indexOf(command),
+      `${action}: status was read after the write`,
+    )
+    assert.equal(
+      await control.driver.waitForPaused({
+        action,
+        binding,
+        signal,
+        after: { connectionGeneration: 1, sequence: 0, sentMono: 0 },
+      }),
+      null,
+      action,
+    )
+    await control.close()
+  }
 })

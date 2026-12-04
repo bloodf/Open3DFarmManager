@@ -199,11 +199,51 @@ export function createKobraXFacts(
   >()
 
   /**
+   * The upload address. A report without the field says nothing about it.
+   * Only the reply to this session's open info query, answered with an
+   * explicit success code (0 or 200), may set the token. The same reply
+   * without one (missing, malformed or a refusal) fails closed and withdraws
+   * it. Any other report can only take it away: an unusable or different
+   * address withdraws it, the same address keeps it, and a refused one
+   * carries no authority either way.
+   */
+  function announceUpload(
+    input: KobraXReport,
+    queryReply: boolean,
+    refused: boolean,
+  ) {
+    if (input.type !== 'info' || !Object.hasOwn(input.data, 'urls')) return
+    const { urls } = input.data
+    const fields =
+      urls && typeof urls === 'object' && !Array.isArray(urls)
+        ? (urls as Record<string, unknown>)
+        : undefined
+    // Other `urls` entries without this field leave the token alone.
+    if (fields && !Object.hasOwn(fields, 'fileUploadurl')) return
+    if (queryReply) {
+      uploadToken =
+        !refused && (input.code === 0 || input.code === 200)
+          ? parseUploadToken(fields?.fileUploadurl, destination)
+          : undefined
+      return
+    }
+    if (refused) return
+    if (parseUploadToken(fields?.fileUploadurl, destination) !== uploadToken)
+      uploadToken = undefined
+  }
+
+  /**
    * `infoQuery` is true only for the reply that carries the ID of this
    * session's open `info` query. Nothing else can set an upload token.
    */
   function report(input: KobraXReport, context: { infoQuery?: boolean } = {}) {
-    if (reportRefusal(input) !== null) return
+    const refused = reportRefusal(input) !== null
+    announceUpload(
+      input,
+      context.infoQuery === true && input.action === 'report',
+      refused,
+    )
+    if (refused) return
     if (input.type === 'print' && input.action === 'getSliceParam') return
     const { data } = input
     const previous = facts
@@ -251,24 +291,6 @@ export function createKobraXFacts(
           next.jobActive = false
           next.jobPhase = phase
         }
-      }
-    }
-    // The upload address. A report without the field says nothing about it.
-    if (input.type === 'info' && Object.hasOwn(data, 'urls')) {
-      const { urls } = data
-      const fields =
-        urls && typeof urls === 'object' && !Array.isArray(urls)
-          ? (urls as Record<string, unknown>)
-          : undefined
-      // Other `urls` entries without this field leave the token alone.
-      if (!fields || Object.hasOwn(fields, 'fileUploadurl')) {
-        const announced = parseUploadToken(fields?.fileUploadurl, destination)
-        // Only the reply to this session's open info query may set the
-        // token. Any other report can only take it away: an unusable or
-        // different address withdraws it, the same address keeps it.
-        if (context.infoQuery === true && input.action === 'report')
-          uploadToken = announced
-        else if (announced !== uploadToken) uploadToken = undefined
       }
     }
     if (input.type === 'multiColorBox') {

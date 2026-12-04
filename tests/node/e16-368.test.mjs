@@ -4,9 +4,6 @@ import test from 'node:test'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { connectKobraX } from '../../packages/connector/src/kobra-x/index.ts'
-import { createKobraXControl } from '../../packages/connector/src/kobra-x/control.ts'
-import { createKobraXFacts } from '../../packages/connector/src/kobra-x/facts.ts'
-import { parseKobraXReport } from '../../packages/connector/src/kobra-x/requests.ts'
 import {
   bookKobraXUsage,
   createKobraXBookingLedger,
@@ -722,62 +719,87 @@ test('E16.21 print start: upload, slot mapping, task settings and the printer-en
 })
 
 test('E16.21 upload without a readable result is received, not success', async (t) => {
-  installNetworkGuard()
-  t.after(uninstallNetworkGuard)
-  const mock = await startKobraXMock({ reportIntervalMs: 0 })
-  t.after(() => mock.close())
-  const facts = createKobraXFacts({
-    upload: { address, httpPort: mock.httpPort },
-  })
-  // The token comes from the reply to this session's own info query.
-  facts.report(
-    parseKobraXReport('info', {
-      action: 'report',
-      msgid: 'info-query',
-      state: 'done',
-      code: 200,
-      data: {
-        urls: {
-          fileUploadurl: `http://${address}:${mock.httpPort}/gcode_upload?s=${mock.credentials.token}`,
-        },
+  // The token comes from the mock's own reply to the info query the actual
+  // adapter issued: no synthetic report or trust context is injected.
+  const replies = []
+  const { mock, adapter } = await open(
+    t,
+    {},
+    {
+      onReport: (report, _snapshot, _facts, source) => {
+        if (report.type === 'info')
+          replies.push({ msgid: report.msgid, source })
       },
-    }),
-    { infoQuery: true },
+    },
   )
-  const control = createKobraXControl({
-    requests: { send: () => assert.fail('upload sends no MQTT request') },
-    facts,
-    state: () => 'idle',
-    address,
-    httpPort: mock.httpPort,
-    token: mock.credentials.token,
-    fetch: async () => new Response('stored', { status: 200 }),
+  const control = adapter.control
+  const { modeId, deviceId } = mock.credentials
+  const queries = `anycubic/anycubicCloud/v1/slicer/printer/${modeId}/${deviceId}/info`
+  // The adapter's info queries, as the broker received them.
+  const issued = () =>
+    mock.calls.all
+      .filter((message) => message.topic === queries)
+      .map((message) => JSON.parse(message.payload.toString()).msgid)
+  // Refused before anything is sent: the reason shows whether a token is held.
+  const held = async () =>
+    (
+      await control.files.upload(
+        { filename: 'x.gcode', content: new Blob(['G28']) },
+        { beforeSend: () => false },
+      )
+    ).reason === 'not-authorized'
+  await until(held, 'upload token from the info query reply')
+  assert.ok(
+    replies.some(
+      (reply) => reply.source === 'query' && issued().includes(reply.msgid),
+    ),
+    'the token came from the echoed reply to an issued info query',
+  )
+  const before = sent(mock)
+  const uploads = () =>
+    mock.calls.http.filter(
+      (call) =>
+        call.method === 'POST' && call.url.split('?')[0] === '/gcode_upload',
+    )
+
+  // The printer answers 200 with a body that is not a readable result.
+  mock.control.faults.addFault({
+    fault: { type: 'refuse', statusCode: 200, message: 'stored' },
+    path: '/gcode_upload',
+    method: 'POST',
+    count: 1,
   })
   const outcome = await control.files.upload(
     { filename: 'x.gcode', content: new Blob(['G28']) },
     signed,
   )
   assert.equal(outcome.kind, 'received')
-  const down = createKobraXControl({
-    requests: {},
-    facts,
-    state: () => 'idle',
-    address,
-    httpPort: mock.httpPort,
-    token: mock.credentials.token,
-    fetch: async () => {
-      throw new Error('network')
-    },
+  // Sent once, to the announced address with the announced token.
+  assert.equal(uploads().length, 1)
+  assert.equal(
+    new URL(uploads()[0].url, 'http://127.0.0.1').searchParams.get('s'),
+    mock.credentials.token,
+  )
+  // The connection drops before any answer.
+  mock.control.faults.addFault({
+    fault: { type: 'drop' },
+    path: '/gcode_upload',
+    method: 'POST',
+    count: 1,
   })
   assert.equal(
     (
-      await down.files.upload(
+      await control.files.upload(
         { filename: 'x.gcode', content: new Blob(['G28']) },
         signed,
       )
     ).kind,
     'unanswered',
   )
+  // Neither upload published an MQTT command, and neither stored a file.
+  assert.equal(sent(mock), before, 'upload sends no MQTT request')
+  assert.equal(uploads().length, 1)
+  assert.equal(mock.control.getFiles().length, 0)
 })
 
 test('E16.21 one command at a time; a foreign report of the same action settles, a wrong one does not', async (t) => {

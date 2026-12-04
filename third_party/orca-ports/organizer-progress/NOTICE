@@ -1,0 +1,7 @@
+Ported from bloodf/orca_organizer@c22d4d34cf408bccfe095c7208592604d95680ac
+Source file: shape_arrange.py
+Copyright (C) 2026 Heitor Ramon
+Upstream SPDX-License-Identifier: GPL-3.0-or-later
+
+This TypeScript port adapts the _Job progress and finish lifecycle.
+The accompanying LICENSE is the exact upstream license.

@@ -44,21 +44,23 @@ export type MoonrakerDetailStream = ReturnType<
 /**
  * One lazy, reference-counted detail connection for one printer. The
  * connection (and its object subscription) exists only while at least one
- * listener is subscribed; the last unsubscribe tears it down.
+ * subscription is live; the last unsubscribe tears it down. A listener
+ * subscribed more than once is counted once per subscription.
  */
 export function createMoonrakerDetailStream(input: {
   printerKey: string
   origin: string
   limits: MoonrakerLimits
 }) {
-  const listeners = new Set<DetailListener>()
+  const listeners = new Map<DetailListener, number>()
+  let subscriptions = 0
   let lifetime: AbortController | undefined
   let latest: unknown
   let seq = 0
   let rpc: ((method: string, params?: Fields) => Promise<unknown>) | undefined
 
   const emit = (frame: unknown) => {
-    for (const listener of [...listeners]) listener(frame)
+    for (const listener of [...listeners.keys()]) listener(frame)
   }
 
   async function connect(signal: AbortSignal): Promise<boolean> {
@@ -331,7 +333,8 @@ export function createMoonrakerDetailStream(input: {
   return {
     /** Start (or share) the detail connection. Returns an idempotent stop. */
     subscribe(listener: DetailListener) {
-      listeners.add(listener)
+      listeners.set(listener, (listeners.get(listener) ?? 0) + 1)
+      subscriptions++
       if (!lifetime) {
         lifetime = new AbortController()
         void run(lifetime.signal)
@@ -341,8 +344,11 @@ export function createMoonrakerDetailStream(input: {
       return () => {
         if (stopped) return
         stopped = true
-        listeners.delete(listener)
-        if (listeners.size) return
+        subscriptions--
+        const remaining = (listeners.get(listener) ?? 1) - 1
+        if (remaining > 0) listeners.set(listener, remaining)
+        else listeners.delete(listener)
+        if (subscriptions) return
         lifetime?.abort()
         lifetime = undefined
         rpc = undefined

@@ -28,6 +28,19 @@ export class JobFileError extends Error {
   }
 }
 
+/** A destination that cannot be parsed is refused before it is ever used. */
+function parseDestination(
+  value: string,
+  base: string | undefined,
+  reason: JobFileError['reason'],
+): URL {
+  try {
+    return base ? new URL(value, base) : new URL(value)
+  } catch {
+    throw new JobFileError(reason)
+  }
+}
+
 function isUnsafeAddress(address: string): boolean {
   const version = isIP(address)
   if (version === 4) {
@@ -89,7 +102,7 @@ export async function fetchJobFile(input: {
     AbortSignal.timeout(input.timeoutMs ?? 60_000),
   ])
   try {
-    let url = new URL(job.file_url)
+    let url = parseDestination(job.file_url, undefined, 'download-failed')
     let redirects = 0
     for (;;) {
       if (url.protocol !== 'https:' || url.username || url.password)
@@ -145,15 +158,16 @@ export async function fetchJobFile(input: {
           request.on('error', reject)
         },
       )
+      const location = response.headers.location
       if (
         response.statusCode &&
         response.statusCode >= 300 &&
         response.statusCode < 400 &&
-        response.headers.location
+        location
       ) {
         response.destroy()
         if (++redirects > 5) throw new JobFileError('download-refused')
-        url = new URL(response.headers.location, url)
+        url = parseDestination(location, url.href, 'download-refused')
         continue
       }
       if (response.statusCode !== 200) {

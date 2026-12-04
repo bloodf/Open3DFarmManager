@@ -243,10 +243,15 @@ export class ZipArchive {
     )
     let data: Buffer
     if (entry.method === 0) data = raw
-    else if (entry.uncompressedSize === 0) data = Buffer.alloc(0)
+    // No stream to check. A declared size of zero alone proves nothing.
+    else if (entry.compressedSize === 0 && entry.uncompressedSize === 0)
+      data = Buffer.alloc(0)
     else {
       try {
-        data = inflateRawSync(raw, { maxOutputLength: entry.uncompressedSize })
+        // zlib rejects a zero ceiling; the length check below still applies.
+        data = inflateRawSync(raw, {
+          maxOutputLength: Math.max(1, entry.uncompressedSize),
+        })
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') {
           throw new ZipError(

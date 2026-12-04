@@ -8,6 +8,7 @@ import {
   checkBody,
   type FieldSpec,
 } from '../../apps/farm/server/utils/spool-library/legacy-api/validation.ts'
+import { spoolmanDateTime } from '../../apps/farm/server/utils/spool-library/legacy-api/compat.ts'
 
 const loc = ['body', 'value']
 const value = (checked: ReturnType<typeof asInt>) =>
@@ -24,8 +25,20 @@ const tooLate = (input: unknown) => ({
   },
 })
 
+const invalid = (input: unknown) => ({
+  ok: false,
+  issue: {
+    type: 'datetime_parsing',
+    loc,
+    msg: 'Input should be a valid datetime',
+    input,
+  },
+})
+
 /** Last millisecond of year 9999, UTC. */
 const LAST_MS = 253_402_300_799_999
+/** Largest instant a JS `Date` can hold. */
+const DATE_MAX_MS = 8_640_000_000_000_000
 
 describe('Spoolman legacy numeric coercion', () => {
   it.each([
@@ -119,12 +132,39 @@ describe('Spoolman legacy datetime coercion', () => {
     })
   })
 
-  it.each([LAST_MS + 1, 9e15, 1e300, '253402300800000'])(
-    'rejects %j, which is after year 9999',
-    (input) => {
-      expect(asDateTime(loc, input)).toEqual(tooLate(input))
-    },
-  )
+  it.each([
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    Number.NaN,
+    '9'.repeat(400),
+  ])('rejects the non-finite timestamp %j', (input) => {
+    expect(asDateTime(loc, input)).toEqual(tooLate(input))
+  })
+
+  it.each([
+    [LAST_MS + 1, LAST_MS + 1],
+    ['253402300800000', 253_402_300_800_000],
+    [DATE_MAX_MS, DATE_MAX_MS],
+    [String(DATE_MAX_MS), DATE_MAX_MS],
+  ])('accepts %j, which a Date can still format', (input, expected) => {
+    const checked = asDateTime(loc, input)
+    expect(checked).toEqual({ ok: true, value: expected })
+    if (checked.ok)
+      expect(() => spoolmanDateTime(checked.value)).not.toThrow()
+  })
+
+  it.each([
+    DATE_MAX_MS + 1000,
+    9e15,
+    Number.MAX_SAFE_INTEGER,
+    2 ** 53,
+    1e300,
+    '9000000000000000',
+  ])('rejects %j, which a Date cannot format', (input) => {
+    expect(asDateTime(loc, input)).toEqual(invalid(input))
+    // The bound exists because serializing such a value throws.
+    expect(() => spoolmanDateTime(Number(input))).toThrow(RangeError)
+  })
 
   it('echoes a rejected numeric string as the client sent it', () => {
     expect(asDateTime(loc, '-5')).toEqual({

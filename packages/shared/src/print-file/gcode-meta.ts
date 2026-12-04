@@ -1,3 +1,14 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Preflight exports: Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
+export {
+  GCODE_PREFLIGHT_HEAD_BYTES,
+  GCODE_PREFLIGHT_TAIL_BYTES,
+  parseGcodePreflight,
+  readGcodePreflight,
+  type GcodePreflightFinding,
+  type GcodePreflightResult,
+} from './orca-preflight/structural.ts'
+
 import {
   MAX_TEXT,
   MAX_THUMBNAIL_BASE64_CHARS,

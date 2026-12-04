@@ -1,0 +1,3 @@
+Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
+Source: src/embedder/session.py, _settings, _global_blocks, _object_block
+Licensed under GNU GPL version 3; see LICENSE.

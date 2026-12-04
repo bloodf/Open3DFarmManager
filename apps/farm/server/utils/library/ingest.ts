@@ -1,6 +1,7 @@
 import { readThreeMf } from '../../../../../packages/shared/src/print-file/3mf-meta.ts'
 import type { ThreeMfProject } from '../../../../../packages/shared/src/print-file/3mf-meta.ts'
 import {
+  mergeProjectTools,
   PrintFileMetadata,
   readLibraryGcodeMetadata,
 } from '../../../../../packages/shared/src/print-file/metadata.ts'
@@ -52,16 +53,15 @@ export const defined = <T extends object>(
 /** One plate drives the card: the first startable one, else the first. */
 function threeMfMetadata(project: ThreeMfProject): PrintFileMetadata {
   const plate = project.plates.find((p) => p.startable) ?? project.plates[0]
-  const nozzle = project.nozzleDiameter ?? plate?.nozzleDiameter
-  const tools = project.filaments.map((f) =>
-    defined({
-      nozzleDiameter: nozzle,
+  const tools = mergeProjectTools(plate?.gcode?.tools, {
+    nozzleDiameter: project.nozzleDiameter ?? plate?.nozzleDiameter,
+    filaments: project.filaments.map((f) => ({
       filamentType: f.type,
       filamentColour: f.colour,
       filamentGrams:
         f.usedGrams ?? plate?.filaments.find((x) => x.id === f.id)?.usedGrams,
-    }),
-  )
+    })),
+  })
   return {
     ...plate?.gcode,
     ...defined({
@@ -76,11 +76,7 @@ function threeMfMetadata(project: ThreeMfProject): PrintFileMetadata {
         ? plate.objects.filter((o) => !o.skipped).length
         : undefined,
     }),
-    ...(tools.length
-      ? { tools }
-      : nozzle !== undefined
-        ? { tools: [{ nozzleDiameter: nozzle }] }
-        : {}),
+    ...(tools && { tools }),
   }
 }
 
@@ -93,7 +89,7 @@ export async function ingest(
   let plateCount = 1
   if (kind === 'gcode') raw = await readLibraryGcodeMetadata(source)
   else {
-    const result = await readThreeMf(source)
+    const result = await readThreeMf(source, {}, true)
     if (!result.ok) return { ok: false, reason: result.reason }
     raw = threeMfMetadata(result.project)
     plateCount = result.project.plates.length

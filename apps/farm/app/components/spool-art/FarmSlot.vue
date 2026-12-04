@@ -1,9 +1,12 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 bloodf
-// Ported from bloodf/orca-ui-foundation src/components/OuiSlot.vue @ e4d93af0cf576660ad4b80ac5d5a1cdef4a5c795
-// (MIT, see THIRD_PARTY_NOTICES.md). Changes: OpenFarm --ops-* tokens, pt-BR copy, the level comes from
-// resolveSpoolLevel (Spoolman weights, then the printer percentage, else unknown), and a missing colour is stated in text.
+// Ported from bloodf/orca-ui-foundation@e4d93af0cf576660ad4b80ac5d5a1cdef4a5c795:src/components/OuiSlot.vue
+// MIT licence text: notices/orca-ui-foundation-MIT.txt (see THIRD_PARTY_NOTICES.md). Changes: OpenFarm --ops-* tokens,
+// pt-BR copy, the level comes from resolveSpoolLevel (Spoolman weights, then the printer percentage, else unknown), and
+// a missing colour is stated in text.
+// Compared with f665bded26366b1ca5b23906f5d4b7ba83570723, not ported: the one-row empty slot without a drawn spool
+// (OpenFarm draws the bare reel in an empty slot) and the `#name` slot (no caller).
 import { computed } from 'vue'
 import { resolveSpoolLevel } from '../../utils/spool-level.ts'
 import { formatPercentage, formatWeight } from '../../utils/ui-format.ts'

@@ -37,6 +37,7 @@ import {
   U1_MAX_TOOL_C,
   U1_TOOL_OBJECTS,
 } from './u1-marker.ts'
+import { isU1Fan, U1_FAN_OBJECTS, u1FanCommand } from './orca-u1-fans.ts'
 /**
  * Moonraker extended command builder and capability inspection.
  * Translates extended printer actions into Moonraker JSON-RPC calls.
@@ -177,6 +178,28 @@ export function buildMoonrakerCommand(
 const unavailable = (message: string) =>
   new DriverRefusalError('unsupported-action', message)
 
+/**
+ * U1 part or aux fan: an explicit fan and integer percent only, never the
+ * `on` shortcut, chamber or another name. Every refusal writes nothing.
+ */
+function snapmakerU1FanCall(
+  args: Record<string, unknown>,
+  objects: readonly string[],
+): MoonrakerRpcCall {
+  const names = Object.keys(args)
+  if (
+    names.length !== 2 ||
+    !names.includes('fan') ||
+    !names.includes('percent') ||
+    !isU1Fan(args.fan) ||
+    !objects.includes(U1_FAN_OBJECTS[args.fan])
+  )
+    throw new SnapmakerU1CommandRefused('set_fan')
+  const script = u1FanCommand(args.fan, args.percent)
+  if (script === undefined) throw new SnapmakerU1CommandRefused('set_fan')
+  return { method: 'printer.gcode.script', params: { script } }
+}
+
 function composeMoonrakerCommand(
   action: string,
   args: Record<string, unknown>,
@@ -202,6 +225,7 @@ function composeMoonrakerCommand(
       },
     }
   }
+  if (u1 && action === 'set_fan') return snapmakerU1FanCall(args, objects)
   const keys = (allowed: string[]) => {
     for (const key of Object.keys(args)) {
       if (!allowed.includes(key)) {

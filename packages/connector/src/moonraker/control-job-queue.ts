@@ -112,14 +112,18 @@ export type QueueStatus = Readonly<{
   jobIds: ReadonlySet<string>
 }>
 
-/** Anything but a well-formed status is "unknown state", which refuses. */
+/**
+ * Anything but a well-formed status is "unknown state", which refuses. So is a
+ * repeated job id: it names no single job and would understate the length that
+ * bounds `add`.
+ */
 export function parseQueueStatus(result: unknown): QueueStatus {
   const status = Status.safeParse(result)
   if (!status.success) throw new QueueRefused('state')
-  return Object.freeze({
-    state: status.data.queue_state,
-    jobIds: new Set(status.data.queued_jobs.map(({ job_id }) => job_id)),
-  })
+  const jobIds = new Set(status.data.queued_jobs.map(({ job_id }) => job_id))
+  if (jobIds.size !== status.data.queued_jobs.length)
+    throw new QueueRefused('state')
+  return Object.freeze({ state: status.data.queue_state, jobIds })
 }
 
 /**

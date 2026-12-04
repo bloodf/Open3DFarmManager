@@ -18,10 +18,12 @@ const MAX_RECEIPT_BYTES = 64 * 1024
 const UPLOAD_PREFIX = '/server/files/gcodes/'
 
 // Relative path under the gcodes root; no absolute, empty, dot or control parts.
+// A lone surrogate would be sent as U+FFFD and stored under another name.
 function uploadPath(name: string): string[] | undefined {
   const filename = name.replace(/[\r\n"\\]/g, '_')
   const parts = filename.split('/')
   return /[\x00-\x1f\x7f]/.test(filename) ||
+    /\p{Surrogate}/u.test(filename) ||
     parts.some((part) => part === '' || part === '.' || part === '..')
     ? undefined
     : parts
@@ -113,6 +115,8 @@ export async function uploadMoonrakerFile(input: {
   const filename = parts.join('/')
   const boundary = `----connector-${randomUUID()}`
   const file = createReadStream(input.filePath)
+  // An open can fail before the body is read; the body iterator still throws it.
+  file.on('error', () => {})
   const timeout = AbortSignal.timeout(30_000)
   const signal = AbortSignal.any([input.signal, timeout])
   const digest = createHash('sha256')

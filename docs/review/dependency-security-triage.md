@@ -1,6 +1,6 @@
 # Dependency security triage (issue #576)
 
-Status: static triage complete; Slice A (terser) is applied, see [Remediation record](#remediation-record-terser-slice-a). Slices B to E are open. The sections before that record describe the base commit, not the current lockfile.
+Status: static triage complete; Slice A ([terser](#remediation-record-terser-slice-a)) and Slice B ([nested minimatch](#remediation-record-nested-minimatch-slice-b)) are applied. Slices C to E are open. The sections before those records describe the base commit, not the current lockfile.
 
 ## Identity and method
 
@@ -161,6 +161,42 @@ The disclosure reproduces through the public `minify` and `minify_sync` API with
 - The reproduction shows the upstream API behaviour. It does not show that this project's build or any deployment disclosed source.
 - The artifacts inspected are the local farm `.output` and `packages/connector/dist`. No farm or Connector container image was built or inspected here, and the farm image observations above say nothing about the Connector image.
 - No runtime, integration, security, Playwright or e2e suite was run. They remain deferred until project completion.
+
+## Remediation record: nested minimatch (Slice B)
+
+### Change
+
+- `package.json`: one scoped override, `"overrides": { "readdir-glob": { "minimatch": "11.0.10" } }`.
+- `package-lock.json`, from `npm install --package-lock-only --ignore-scripts` (npm 11.19.1): only `node_modules/readdir-glob/node_modules/minimatch` changed, 10.2.6 → 11.0.10 (`version`, `resolved`, `integrity`, `dependencies`, `engines`). Its dependencies, `@isaacs/nonrecursive-glob-match@1.1.0` and `brace-expansion@5.1.0`, were already at the root and did not change. The root `minimatch@11.0.9`, `tar`, `nuxt`, `archiver` and `readdir-glob` are unchanged. New lockfile SHA-256: `456a015bac6658fe9f859dcb850a9c10fc2850759c3a770504bc23711a3dfdc7`.
+- Registry metadata for 11.0.10: licence BlueOak-1.0.0, `engines.node` `20 || >=22` (10.2.6: `18 || 20 || >=22`), integrity equal to the lockfile's. `LICENSE.md` is byte-identical in 10.2.6 and 11.0.10. The package was not listed in either notices file, so no notice changed.
+- The Node floor rises from 18 to 20 for this subtree. The project's `engines` (`^22.22.3 || >=24.22.2 <25`) already excludes both, so the project contract is unchanged. `readdir-glob@3.0.0` still declares `>=18`.
+
+### Compatibility
+
+- `readdir-glob@3.0.0` uses only `new Minimatch(pattern, options)` with `dot`, `noglobstar`, `matchBase` and `nocase`, and `.match(path)`, from both its CommonJS and ESM entries. Both exist in 11.0.10, which ships both builds.
+- A one-off script outside the repository compared 10.2.6 and 11.0.10 through those calls: 48 patterns × 16 option sets over 52 paths. 45 patterns matched identically. Three differed: `dir/?(x)`, `dir/sub/*(x)` and `**/*(x)` no longer match directory entries (paths that end in `/`). 11.0.10 matched nothing that 10.2.6 did not.
+- This is the documented 11.0 change: an empty last path portion only matches an empty pattern portion ([changelog](https://github.com/isaacs/minimatch/blob/main/changelog.md)). It means the Slice B condition "identical match results" holds for the ordinary patterns, not for extglobs that can match an empty string.
+- The only `archiver` consumer found outside `archiver` itself is nitropack's Azure preset, which globs `**/*` with `nodir`. The farm builds with the `node-server` preset. The project source does not import `archiver` or `readdir-glob`.
+
+### Regression
+
+`tests/node/nested-minimatch-boundaries.test.ts` resolves `minimatch` through `archiver` → `readdir-glob`, for the CommonJS and ESM builds. It covers the literal-only cases of `GHSA-c859-jr93-m5j4`, the `**/..` limit of `GHSA-g3hv-75wg-m249` at optimization level 2 (not an option `readdir-glob` sets), and `readdir-glob` pattern, `ignore`, `skip` and escaped-name behaviour on a temporary directory that the test creates and removes.
+
+Run by explicit path: 17 of 17 pass on 11.0.10. Before the override, on 10.2.6, 4 passed (the normal pattern, `ignore` and `skip` cases) and 13 failed.
+
+### Checks on the new lockfile
+
+- `npm ci` (install scripts disabled by the repository `.npmrc`), `npm run lint`, `npm run typecheck` and `npm run build` passed on Node v24.22.3. These gates are not unit tests.
+- Static `npm audit --omit=dev --package-lock-only`: 10 affected nodes before (9 moderate, 1 high), 1 after (`tar`, high). The `minimatch`, `readdir-glob`, `archiver`, `nitropack`, `nuxt` and `@nuxt/*` entries left the list.
+
+### Remaining advisories and scope of the proof
+
+- `tar@7.5.23` is still reported (high). Slice C is open and no `tar` or native RTC dependency changed. Not all advisories are resolved.
+- The artifacts inspected are the local farm `.output` and `packages/connector/dist`. `.output` holds no `minimatch`, `readdir-glob` or `archiver` directory. The only name matches in it are an `archiver` development dependency line in the `package.json` of `openid-client` and of `oauth4webapi`. In `packages/connector/dist`, the only match is `cli.js`, which embeds the root manifest text, including the new override. No package code was found.
+- The `.output` and `dist` contents were not compared byte for byte with a build of the previous lockfile, so the Slice B "`.output` unchanged" condition is not verified.
+- No farm or Connector container image was built or inspected. No farm image observation applies to the Connector image.
+- The tests show library behaviour. They do not show that any deployment was exploitable. The Azure preset path was not executed.
+- Node 22 was not executed. No runtime, integration, security, Playwright or e2e suite was run. They remain deferred until project completion.
 
 ## Limits
 

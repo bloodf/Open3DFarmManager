@@ -1,4 +1,7 @@
 <script setup lang="ts">
+/* SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
+ * Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+ */
 import { computed, nextTick, ref, watch } from 'vue'
 import Button from '../ui/Button.vue'
 import Dialog from '../ui/Dialog.vue'
@@ -11,6 +14,7 @@ import {
   spoolDisplayTitle,
   spoolTareWeight,
 } from '../../utils/spool-library-format.ts'
+import { parseSpoolAmount } from '../../utils/orca-spool-measure/parse.ts'
 import type { SpoolItem } from '../../utils/spool-library-types.ts'
 
 const props = defineProps<{
@@ -30,6 +34,7 @@ const useUnit = ref<'weight' | 'length'>('weight')
 const amount = ref('')
 const localError = ref('')
 const errorBox = ref<HTMLElement | null>(null)
+const form = ref<HTMLFormElement | null>(null)
 
 const title = computed(() => {
   if (!props.spool)
@@ -39,13 +44,10 @@ const title = computed(() => {
     : `Registrar pesagem · Bobina #${props.spool.id}`
 })
 
-const parsedNumber = computed(() => {
-  const cleaned = String(amount.value ?? '')
-    .trim()
-    .replace(',', '.')
-  if (!cleaned) return null
-  const value = Number(cleaned)
-  return Number.isFinite(value) ? value : Number.NaN
+const parsedNumber = computed(() => parseSpoolAmount(amount.value))
+
+watch(amount, () => {
+  localError.value = ''
 })
 
 const usePreview = computed(() => {
@@ -93,14 +95,18 @@ async function submit() {
         ? 'Informe a quantidade consumida.'
         : 'Informe o peso bruto medido na balança.'
     await nextTick()
-    errorBox.value?.focus()
+    form.value
+      ?.querySelector<HTMLInputElement>('input[aria-invalid="true"]')
+      ?.focus()
     return
   }
   if (props.mode === 'use') {
     if (value === 0) {
       localError.value = 'Informe um valor diferente de zero.'
       await nextTick()
-      errorBox.value?.focus()
+      form.value
+        ?.querySelector<HTMLInputElement>('input[aria-invalid="true"]')
+        ?.focus()
       return
     }
     emit(
@@ -115,14 +121,18 @@ async function submit() {
   if (value < 0) {
     localError.value = 'Informe um peso maior ou igual a zero.'
     await nextTick()
-    errorBox.value?.focus()
+    form.value
+      ?.querySelector<HTMLInputElement>('input[aria-invalid="true"]')
+      ?.focus()
     return
   }
   const preview = estimateAfterMeasure(props.spool, value)
   if ('error' in preview) {
     localError.value = preview.error
     await nextTick()
-    errorBox.value?.focus()
+    form.value
+      ?.querySelector<HTMLInputElement>('input[aria-invalid="true"]')
+      ?.focus()
     return
   }
   emit('submitMeasure', { weight: value })
@@ -130,8 +140,28 @@ async function submit() {
 </script>
 
 <template>
-  <Dialog v-model="open" :title="title">
-    <form v-if="spool" class="entity-form" novalidate @submit.prevent="submit">
+  <Dialog
+    :model-value="open"
+    :title="title"
+    :aria-busy="busy || undefined"
+    @update:model-value="
+      (value) => {
+        if (!busy) open = value
+      }
+    "
+    @cancel="
+      (event: Event) => {
+        if (busy) event.preventDefault()
+      }
+    "
+  >
+    <form
+      v-if="spool"
+      ref="form"
+      class="entity-form"
+      novalidate
+      @submit.prevent="submit"
+    >
       <p class="summary">
         <SpoolIllustration :spool="spool" compact />
         <strong>{{ spoolDisplayTitle(spool) }}</strong>
@@ -139,19 +169,19 @@ async function submit() {
       </p>
 
       <div
-        v-if="serverError || localError"
+        v-if="serverError"
         ref="errorBox"
         role="alert"
         tabindex="-1"
         class="dialog-error"
       >
-        {{ serverError || localError }}
+        {{ serverError }}
       </div>
 
       <template v-if="mode === 'use'">
         <Field label="Unidade de consumo">
           <template #default="{ control }">
-            <select v-bind="control" v-model="useUnit">
+            <select v-bind="control" v-model="useUnit" :disabled="busy">
               <option value="weight">Peso em gramas (g)</option>
               <option value="length">Comprimento em milímetros (mm)</option>
             </select>
@@ -165,6 +195,7 @@ async function submit() {
               : 'Comprimento consumido (mm)'
           "
           hint="Use valores positivos para consumo ou negativos para estorno."
+          :error="localError"
         >
           <template #default="{ control }">
             <input
@@ -174,6 +205,7 @@ async function submit() {
               step="0.1"
               inputmode="decimal"
               required
+              :disabled="busy"
             />
           </template>
         </Field>
@@ -190,6 +222,7 @@ async function submit() {
         <Field
           label="Peso bruto na balança (g)"
           :hint="`Tara do carretel considerada: ${tareLabel}.`"
+          :error="localError"
         >
           <template #default="{ control }">
             <input
@@ -200,6 +233,7 @@ async function submit() {
               min="0"
               inputmode="decimal"
               required
+              :disabled="busy"
             />
           </template>
         </Field>
@@ -214,6 +248,7 @@ async function submit() {
         </p>
       </template>
 
+      <p v-if="busy" role="status">Registrando…</p>
       <div class="dialog-actions">
         <Button :disabled="busy" @click="open = false">Cancelar</Button>
         <Button type="submit" class="primary" :disabled="busy">
@@ -231,6 +266,10 @@ async function submit() {
 </template>
 
 <style scoped>
+:deep(dialog[aria-busy='true'] > button:last-child) {
+  visibility: hidden;
+}
+
 .entity-form {
   display: grid;
   gap: var(--space-3);

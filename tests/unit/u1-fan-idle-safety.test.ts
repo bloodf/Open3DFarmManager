@@ -21,6 +21,7 @@ import {
 } from '../../packages/connector/src/control/printer-binding.ts'
 import { detectMoonrakerObjects } from '../../packages/connector/src/moonraker/control-support.ts'
 import { openFixedMoonrakerPause } from '../../packages/connector/src/moonraker/pause-driver.ts'
+import { SnapmakerU1CommandRefused } from '../../packages/connector/src/moonraker/u1-marker.ts'
 import { declareSnapmakerU1Printers } from '../../packages/connector/src/moonraker/u1-tools.ts'
 
 interface FakeRequest {
@@ -188,7 +189,8 @@ function makePrinter(
     if (request.method === 'printer.objects.query') {
       const answer = answers[Math.min(query, answers.length - 1)]
       query++
-      const outcome = answer(request)
+      // An exhausted answer list leaves the read unanswered, never assumed.
+      const outcome = answer?.(request) ?? { lost: true as const }
       if ('lost' in outcome) return
       if ('error' in outcome) {
         socket.error(request.id)
@@ -388,6 +390,26 @@ describe('U1 fan idle safety', () => {
       expect(attempt.scripts()).toEqual([
         'SET_FAN_SPEED FAN=cavity_fan SPEED=0.30',
       ])
+    }
+  })
+
+  it('refuses malformed fan arguments before any state read', async () => {
+    for (const args of [
+      { fan: 'chamber', percent: 30 },
+      { fan: 'part', on: true },
+      { fan: 'aux', percent: 30.5 },
+    ]) {
+      const label = JSON.stringify(args)
+      const attempt = await prepared({
+        answers: () => [state(100), state(200)],
+      })
+      const error = await rejection(attempt.dispatch({ ...args }))
+      expect(error, label).toBeInstanceOf(SnapmakerU1CommandRefused)
+      expect(error, label).toMatchObject({ refusal: 'unsupported-action' })
+      expectNoWrite(attempt)
+      // Only the readiness read of the attempt: the argument refusal is decided
+      // before the gate's own state read.
+      expect(attempt.queries(), label).toBe(1)
     }
   })
 

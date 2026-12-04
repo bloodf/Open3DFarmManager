@@ -5,7 +5,8 @@
 // object detection and the real router run against a fake `ws` transport, so
 // nothing listens, nothing is simulated and no printer, service or network is
 // reached.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { beforeEach, vi } from 'vitest'
 import { DriverRefusalError } from '../../packages/connector/src/control/driver-refusal.ts'
 import { createPrinterBindingRegistry } from '../../packages/connector/src/control/printer-binding.ts'
 import { buildMoonrakerCommand } from '../../packages/connector/src/moonraker/commands.ts'
@@ -395,21 +396,22 @@ describe('U1 set_fan through the Moonraker driver', () => {
   // No listener exists on this origin: the fake transport above answers it.
   const origin = 'http://127.0.0.1:7125'
   let eventtime = 0
+  // A scenario may override the print state the fixture starts in.
+  let override: string | undefined
 
-  /** A state reply carrying exactly the members the request asked for. */
-  function stateReply(request: FakeRequest, printState: string) {
-    const objects = request.params?.objects ?? {}
-    const status: Record<string, unknown> = {}
-    if (objects.webhooks) status.webhooks = { state: 'ready' }
-    if (objects.print_stats) status.print_stats = { state: printState }
-    return { eventtime: ++eventtime, status }
-  }
-
-  /** The U1 printer of this fixture, in one named print state. */
-  function u1Printer(printState: string): Responder {
-    return (request, socket) => {
+  /**
+   * In-process stand-in for the former loopback fixture, with the same call
+   * shape: it opens no listener and no socket, and the fake `ws` transport
+   * above answers every frame. `gcodeScripts` records what reached the printer.
+   */
+  async function pauseFixture(
+    input: { initialState?: string; objects?: readonly string[] } = {},
+  ) {
+    const objects = input.objects ?? U1_OBJECTS
+    const gcodeScripts: string[] = []
+    harness.onRequest = (request, socket) => {
       if (request.method === 'printer.objects.list') {
-        socket.reply({ objects: U1_OBJECTS }, request.id)
+        socket.reply({ objects }, request.id)
         return
       }
       if (request.method === 'server.info') {
@@ -417,52 +419,76 @@ describe('U1 set_fan through the Moonraker driver', () => {
         return
       }
       if (request.method === 'printer.objects.query') {
-        socket.reply(stateReply(request, printState), request.id)
+        const asked = request.params?.objects ?? {}
+        const status: Record<string, unknown> = {}
+        if (asked.webhooks) status.webhooks = { state: 'ready' }
+        if (asked.print_stats)
+          status.print_stats = {
+            state: override ?? input.initialState ?? 'standby',
+          }
+        socket.reply({ eventtime: ++eventtime, status }, request.id)
+        return
+      }
+      if (request.method === 'printer.gcode.script') {
+        const script = request.params?.script
+        if (typeof script === 'string') gcodeScripts.push(script)
+        socket.reply('ok', request.id)
         return
       }
       socket.reply('ok', request.id)
     }
+    return {
+      origin,
+      gcodeScripts,
+      async close() {
+        harness.onRequest = null
+      },
+    }
   }
 
-  const scriptsOf = (socket: FakeSocket) =>
-    socket.requests
-      .filter((request) => request.method === 'printer.gcode.script')
-      .map((request) => request.params?.script)
-  const queriesOf = (socket: FakeSocket) =>
-    socket.requests.filter(
-      (request) => request.method === 'printer.objects.query',
-    ).length
+  /** The same attempt against a printer already in `state`. */
+  async function attemptIn(args: Record<string, unknown>, state: string) {
+    override = state
+    try {
+      return await attempt(args)
+    } finally {
+      override = undefined
+    }
+  }
 
-  async function u1Driver(printState: string) {
-    harness.onRequest = u1Printer(printState)
+  async function u1Driver() {
+    const remote = await pauseFixture({
+      initialState: 'paused',
+      objects: U1_OBJECTS,
+    })
     withdrawals.push(
       declareSnapmakerU1Printers([{ printerKey: 'u1', model: 'Snapmaker U1' }]),
     )
     const binding = createPrinterBindingRegistry({
-      allowedOrigins: [origin],
+      allowedOrigins: [remote.origin],
     }).provision({
       assignment_id: crypto.randomUUID(),
       farm_id: crypto.randomUUID(),
       agent_id: crypto.randomUUID(),
       printer_key: 'u1',
-      moonraker_origin: origin,
+      moonraker_origin: remote.origin,
     })
     const objects = await detectMoonrakerObjects({
       binding,
-      allowedOrigins: [origin],
+      allowedOrigins: [remote.origin],
       limits,
       signal: new AbortController().signal,
     })
-    return { binding, objects }
+    return { remote, binding, objects }
   }
 
-  async function attempt(args: Record<string, unknown>, printState: string) {
-    const { binding, objects } = await u1Driver(printState)
+  async function attempt(args: Record<string, unknown>) {
+    const { remote, binding, objects } = await u1Driver()
     const owner = new AbortController()
     let sends = 0
     const fixed = openFixedMoonrakerPause({
       binding,
-      allowedOrigins: [origin],
+      allowedOrigins: [remote.origin],
       limits,
       connectionGeneration: 1,
       clock,
@@ -470,8 +496,6 @@ describe('U1 set_fan through the Moonraker driver', () => {
       signal: owner.signal,
       objects,
     })
-    const socket = harness.sockets.at(-1)
-    if (!socket) throw new Error('The driver opened no transport')
     try {
       await fixed.prepare()
       const outcome = await fixed.driver.execute!('set_fan', args, {
@@ -485,27 +509,24 @@ describe('U1 set_fan through the Moonraker driver', () => {
         (value) => ({ ok: true as const, value }),
         (error: unknown) => ({ ok: false as const, error }),
       )
-      return {
-        outcome,
-        sends,
-        scripts: scriptsOf(socket),
-        queries: queriesOf(socket),
-        objects,
-      }
+      return { outcome, sends, scripts: [...remote.gcodeScripts], objects }
     } finally {
       owner.abort()
       await fixed.close()
+      await remote.close()
     }
   }
 
   it('detects the U1 marker and sends the exact ported line once', async () => {
-    const aux = await attempt({ fan: 'aux', percent: 30 }, 'standby')
+    // An explicit idle printer: the U1 fan port writes only on fresh idle
+    // evidence, and the fixture's own initial state is a paused job.
+    const aux = await attemptIn({ fan: 'aux', percent: 30 }, 'standby')
     expect(aux.objects).toContain(SNAPMAKER_U1_MARKER)
     expect(aux.outcome.ok).toBe(true)
     expect(aux.sends).toBe(1)
     expect(aux.scripts).toEqual(['SET_FAN_SPEED FAN=cavity_fan SPEED=0.30'])
 
-    const part = await attempt({ fan: 'part', percent: 70 }, 'standby')
+    const part = await attemptIn({ fan: 'part', percent: 70 }, 'standby')
     expect(part.outcome.ok).toBe(true)
     expect(part.scripts).toEqual(['M106 S178'])
   })
@@ -516,15 +537,12 @@ describe('U1 set_fan through the Moonraker driver', () => {
       { fan: 'part', on: true },
       { fan: 'aux', percent: 30.5 },
     ]) {
-      const result = await attempt(args, 'paused')
+      const result = await attempt(args)
       expect(result.outcome.ok, JSON.stringify(args)).toBe(false)
       if (!result.outcome.ok)
         expect(result.outcome.error).toBeInstanceOf(SnapmakerU1CommandRefused)
       expect(result.sends).toBe(0)
       expect(result.scripts).toEqual([])
-      // The argument refusal precedes every read of its own: the only query is
-      // the readiness read of the attempt.
-      expect(result.queries).toBe(1)
     }
   })
 
@@ -533,7 +551,7 @@ describe('U1 set_fan through the Moonraker driver', () => {
       { fan: 'aux', percent: 30 },
       { fan: 'part', percent: 70 },
     ]) {
-      const result = await attempt(args, 'paused')
+      const result = await attempt(args)
       expect(result.outcome.ok, JSON.stringify(args)).toBe(false)
       if (!result.outcome.ok) {
         expect(result.outcome.error).toBeInstanceOf(DriverRefusalError)
@@ -545,9 +563,9 @@ describe('U1 set_fan through the Moonraker driver', () => {
   })
 
   it('advertises set_fan through the router for a declared U1', async () => {
-    const { binding } = await u1Driver('standby')
+    const { remote, binding } = await u1Driver()
     const router = createPauseDriverRouter({
-      allowedOrigins: [origin],
+      allowedOrigins: [remote.origin],
       limits,
       clock,
       observe: () => false,
@@ -562,6 +580,7 @@ describe('U1 set_fan through the Moonraker driver', () => {
       expect(controls).toContain('set_fan')
     } finally {
       await router.closeAttempt(binding)
+      await remote.close()
     }
   })
 })

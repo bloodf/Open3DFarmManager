@@ -1,0 +1,4 @@
+SPDX-License-Identifier: GPL-3.0-only
+Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
+Source: src/embedder/geometry.py (cylinder_mesh and SEGMENTS)
+Licensed under GPL-3.0-only; see LICENSE in this directory.

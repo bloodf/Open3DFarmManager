@@ -13,6 +13,8 @@ const notFound = () =>
   createError({ status: 404, message: 'Recurso não encontrado.' })
 const invalid = () =>
   createError({ status: 400, message: 'Configuração do provedor inválida.' })
+// A misspelled or unsupported setting must not be dropped behind a 200.
+const WRITE_FIELDS = new Set(['enabled', 'clientId', 'clientSecret'])
 
 export async function signInProvidersGet(event: RequestEvent) {
   const runtime = authRuntime()
@@ -53,7 +55,11 @@ export async function signInProvidersGooglePut(event: RequestEvent) {
     throw invalid()
   }
   const parsed = parseGoogleProviderWrite(body)
-  if (!parsed.ok) throw invalid()
+  if (
+    !parsed.ok ||
+    !Object.keys(body as object).every((key) => WRITE_FIELDS.has(key))
+  )
+    throw invalid()
   const current = await runtime.signInProviders.adminGet(
     accountId,
     runtime.origin,

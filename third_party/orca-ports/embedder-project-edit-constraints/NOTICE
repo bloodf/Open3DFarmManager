@@ -1,0 +1,10 @@
+Portions adapted from bloodf/embedder at cd06ce1b4120f8e991b632108892edbef760eaee.
+Source: https://github.com/bloodf/embedder/blob/cd06ce1b4120f8e991b632108892edbef760eaee/src/embedder/threemf.py
+Source functions: _layers, _indexes, _has_layer_range, _has_connectors; Package.profile, Package.ranges, Package.cut; Package.variable_layers and Package.has_cut_connectors.
+Ported file: packages/shared/src/orca-embedder/embedder-project-edit-constraints.ts
+License: GPL-3.0-only (see LICENSE).
+
+This port reads supplied snapshots only. It does not open an archive, extract entries, write a
+project or edit one. Upstream `_read` resolves `Metadata/layer_config_ranges.xml`,
+`Metadata/cut_information.xml`, `Metadata/custom_gcode_per_layer.xml` and
+`Metadata/layer_heights_profile.txt` from a zip file; here the caller supplies those bytes as data.

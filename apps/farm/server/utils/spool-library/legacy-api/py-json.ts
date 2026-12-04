@@ -81,7 +81,7 @@ function parseMemberKey(text: string, at: number): number {
  * Scans one value and returns the index after it. Open containers live on a
  * heap stack instead of the call stack, so nesting depth is unbounded.
  */
-function parseValue(text: string, at: number): number {
+function parseValue(text: string, at: number, maxDepth: number): number {
   const open: Array<'{' | '['> = []
   let i = at
   for (;;) {
@@ -92,6 +92,8 @@ function parseValue(text: string, at: number): number {
       i = skip(text, i + 1)
       if (text[i] === close) end = i + 1
       else {
+        if (open.length >= maxDepth)
+          throw new RangeError('JSON nesting too deep')
         open.push(ch)
         if (ch === '{') i = parseMemberKey(text, i)
         continue
@@ -128,10 +130,13 @@ const codePoints = (text: string): number =>
   text.length - (text.match(/[\ud800-\udbff][\udc00-\udfff]/g)?.length ?? 0)
 
 /** What Python's `json.loads` raises for `text`, or null if it is valid. */
-export function pyJsonDecodeError(text: string): PyJsonError | null {
+export function pyJsonDecodeError(
+  text: string,
+  maxDepth = Infinity,
+): PyJsonError | null {
   try {
     const start = skip(text, 0)
-    const end = skip(text, parseValue(text, start))
+    const end = skip(text, parseValue(text, start, maxDepth))
     if (end !== text.length) throw new Failure('Extra data', end)
     return null
   } catch (error) {

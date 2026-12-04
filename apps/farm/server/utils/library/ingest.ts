@@ -89,7 +89,7 @@ export async function ingest(
   let plateCount = 1
   if (kind === 'gcode') raw = await readLibraryGcodeMetadata(source)
   else {
-    const result = await readThreeMf(source)
+    const result = await readThreeMf(source, {}, true)
     if (!result.ok) return { ok: false, reason: result.reason }
     raw = threeMfMetadata(result.project)
     plateCount = result.project.plates.length

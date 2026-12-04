@@ -75,12 +75,17 @@ export interface ThreeMfProject {
 
 export type ThreeMfResult =
   | { ok: true; project: ThreeMfProject }
-  | { ok: false; code: ZipErrorCode | 'not-3mf'; reason: string }
+  | {
+      ok: false
+      code: ZipErrorCode | 'not-3mf' | 'invalid-metadata'
+      reason: string
+    }
 
 /** Reads a .3mf project without inflating anything beyond the configured zip limits. */
 export async function readThreeMf(
   input: Uint8Array | ZipSource,
   limits: Partial<ZipLimits> = {},
+  rejectNegativeUsage = false,
 ): Promise<ThreeMfResult> {
   try {
     const zip = await ZipArchive.open(
@@ -93,17 +98,31 @@ export async function readThreeMf(
         code: 'not-3mf',
         reason: 'O arquivo não é um projeto 3MF: falta 3D/3dmodel.model.',
       }
-    return { ok: true, project: await readProject(zip) }
+    return { ok: true, project: await readProject(zip, rejectNegativeUsage) }
   } catch (error) {
+    if (error instanceof InvalidUsageError)
+      return {
+        ok: false,
+        code: 'invalid-metadata',
+        reason: 'Os metadados do arquivo são inválidos.',
+      }
     if (error instanceof ZipError)
       return { ok: false, code: error.code, reason: error.message }
     throw error
   }
 }
 
-async function readProject(zip: ZipArchive): Promise<ThreeMfProject> {
+class InvalidUsageError extends Error {}
+
+async function readProject(
+  zip: ZipArchive,
+  rejectNegativeUsage: boolean,
+): Promise<ThreeMfProject> {
   const sliceInfo = zip.has(SLICE_INFO)
-    ? parseSliceInfo(decode(await zip.read(SLICE_INFO, CONFIG_MAX_BYTES)))
+    ? parseSliceInfo(
+        decode(await zip.read(SLICE_INFO, CONFIG_MAX_BYTES)),
+        rejectNegativeUsage,
+      )
     : { header: new Map<string, string>(), plates: [] }
   const settings = zip.has(PROJECT_SETTINGS)
     ? parseSettings(decode(await zip.read(PROJECT_SETTINGS, CONFIG_MAX_BYTES)))
@@ -226,7 +245,10 @@ interface SliceInfoPlate extends Omit<
   'startable' | 'gcodePath' | 'thumbnail' | 'gcode'
 > {}
 
-function parseSliceInfo(xml: string): {
+function parseSliceInfo(
+  xml: string,
+  rejectNegativeUsage: boolean,
+): {
   header: Map<string, string>
   plates: SliceInfoPlate[]
 } {
@@ -258,6 +280,12 @@ function parseSliceInfo(xml: string): {
       const colour = attrs.get('color')
       const meters = number(attrs.get('used_m'))
       const grams = number(attrs.get('used_g'))
+      if (
+        rejectNegativeUsage &&
+        ((meters !== undefined && meters < 0) ||
+          (grams !== undefined && grams < 0))
+      )
+        throw new InvalidUsageError()
       if (type) filament.type = type
       if (colour) filament.colour = colour
       if (meters !== undefined && meters >= 0) filament.usedMeters = meters

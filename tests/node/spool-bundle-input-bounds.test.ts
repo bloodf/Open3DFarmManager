@@ -251,3 +251,205 @@ test('reported problems are capped with an explicit marker', () => {
   assert.equal(paths.length, 21)
   assert.equal(paths.at(-1), '...')
 })
+
+test('derived vendors and filaments count against the same limits', () => {
+  const range = (n: number) => Array.from({ length: n }, (_, i) => i + 1)
+  // Vendors derived only from nested filament copies: boundary and one more.
+  const nestedVendors = (n: number) => ({
+    filaments: range(n).map((i) => filament(i, { vendor: vendor(i) })),
+  })
+  assert.equal(
+    accepted(nestedVendors(LIMITS.vendors)).vendors.length,
+    LIMITS.vendors,
+  )
+  assert.deepEqual(refusedPaths(nestedVendors(LIMITS.vendors + 1)), ['vendors'])
+  // Explicit plus derived vendors are one total, refused rather than cut short.
+  assert.deepEqual(
+    refusedPaths({
+      vendors: range(LIMITS.vendors).map((i) => vendor(i)),
+      filaments: [filament(1, { vendor: vendor(LIMITS.vendors + 1) })],
+    }),
+    ['vendors'],
+  )
+  // A nested copy of an explicit vendor is the same record, not one more.
+  assert.equal(
+    accepted({
+      vendors: range(LIMITS.vendors).map((i) => vendor(i)),
+      filaments: [filament(1, { vendor: vendor(LIMITS.vendors) })],
+    }).vendors.length,
+    LIMITS.vendors,
+  )
+  // Filaments derived only from spools: boundary and one more.
+  const nestedFilaments = (n: number) => ({
+    spools: range(n).map((i) => ({ id: i, filament: filament(i) })),
+  })
+  assert.equal(
+    accepted(nestedFilaments(LIMITS.filaments)).filaments.length,
+    LIMITS.filaments,
+  )
+  assert.deepEqual(refusedPaths(nestedFilaments(LIMITS.filaments + 1)), [
+    'filaments',
+  ])
+  assert.deepEqual(
+    refusedPaths({
+      filaments: range(LIMITS.filaments).map((i) => filament(i)),
+      spools: [{ id: 1, filament: filament(LIMITS.filaments + 1) }],
+    }),
+    ['filaments'],
+  )
+})
+
+test('identical nested copies of one record are accepted once', () => {
+  const nested = () =>
+    filament(' 3', { name: 'PLA', vendor: vendor(2, 'Acme') })
+  const bundle = accepted({
+    spools: [
+      { id: 1, filament: nested() },
+      // Different spelling, same normalized record.
+      {
+        id: 2,
+        filament: filament(3, { name: ' PLA ', vendor: vendor('2', 'Acme ') }),
+      },
+      { id: 3, filament: nested() },
+    ],
+  })
+  assert.deepEqual(ids(bundle.vendors), ['2'])
+  assert.deepEqual(ids(bundle.filaments), ['3'])
+  assert.equal(bundle.vendors[0]?.name, 'Acme')
+  assert.equal(bundle.filaments[0]?.name, 'PLA')
+  assert.equal(bundle.truncated, 0)
+})
+
+test('conflicting nested copies of one record are refused', () => {
+  assert.deepEqual(
+    refusedPaths({
+      spools: [
+        { id: 1, filament: filament(3, { name: 'PLA' }) },
+        { id: 2, filament: filament(3, { name: 'PETG' }) },
+      ],
+    }),
+    ['spools[1].filament'],
+  )
+  assert.deepEqual(
+    refusedPaths({
+      filaments: [
+        filament(1, { vendor: vendor(2, 'Acme') }),
+        filament(4, { vendor: vendor(2, 'Other') }),
+      ],
+    }),
+    ['filaments[1].vendor'],
+  )
+  assert.deepEqual(
+    refusedPaths({
+      spools: [
+        { id: 1, filament: filament(3, { vendor: vendor(2, 'Acme') }) },
+        { id: 2, filament: filament(4, { vendor: vendor(2, 'Other') }) },
+      ],
+    }),
+    ['spools[1].filament.vendor'],
+  )
+  // A nested copy that is invalid where the first is valid is still a conflict, never dropped.
+  assert.ok(
+    refusedPaths({
+      spools: [
+        { id: 1, filament: filament(3) },
+        { id: 2, filament: filament(3, { density: 'x' }) },
+      ],
+    }).includes('spools[1].filament'),
+  )
+  // Truncation inside a conflicting copy is not counted and adds no problem of its own.
+  const long = 'x'.repeat(300)
+  const result = normalizeBundle({
+    spools: [
+      { id: 1, filament: filament(3, { name: 'PLA' }) },
+      { id: 2, filament: filament(3, { name: long, density: 'bad' }) },
+    ],
+  })
+  assert.equal(result.ok, false)
+  assert.deepEqual(result.ok ? [] : result.problems.map((p) => p.path), [
+    'spools[1].filament',
+  ])
+})
+
+test('an explicit top-level record stays authoritative over differing nested copies', () => {
+  const bundle = accepted({
+    vendors: [vendor(2, 'Explicit vendor')],
+    filaments: [
+      filament(3, { name: 'Explicit', vendor: vendor(2, 'Nested A') }),
+    ],
+    spools: [
+      {
+        id: 1,
+        filament: filament(3, {
+          name: 'Nested A',
+          vendor: vendor(2, 'Nested B'),
+        }),
+      },
+      { id: 2, filament: filament(3, { name: 'Nested B', density: 2 }) },
+    ],
+  })
+  assert.equal(bundle.vendors[0]?.name, 'Explicit vendor')
+  assert.equal(bundle.filaments[0]?.name, 'Explicit')
+  assert.equal(bundle.filaments[0]?.density, 1.24)
+  assert.equal(bundle.truncated, 0)
+})
+
+test('whitespace-only numbers are absent, explicit zero is kept', () => {
+  for (const blank of ['', ' ', '\t', ' \n ']) {
+    const bundle = accepted({
+      filaments: [
+        filament(1, { weight: blank, spool_weight: blank, price: blank }),
+      ],
+      spools: [
+        spool(1, {
+          initial_weight: blank,
+          spool_weight: blank,
+          used_weight: blank,
+          price: blank,
+        }),
+      ],
+    })
+    const f = bundle.filaments[0]
+    const s = bundle.spools[0]
+    assert.equal(f?.weight, null)
+    assert.equal(f?.spoolWeight, null)
+    assert.equal(f?.price, null)
+    assert.equal(s?.initialWeight, null)
+    assert.equal(s?.spoolWeight, null)
+    assert.equal(s?.usedWeight, 0)
+    assert.equal(s?.price, null)
+    // Required numbers left blank are missing, not an invalid zero.
+    const result = normalizeBundle({
+      filaments: [filament(1, { density: blank, diameter: blank })],
+    })
+    assert.equal(result.ok, false)
+    assert.deepEqual(result.ok ? [] : result.problems, [
+      { path: 'filaments[0].density', problem: 'density is required' },
+      { path: 'filaments[0].diameter', problem: 'diameter is required' },
+    ])
+  }
+  for (const zero of [0, '0', ' 0 ']) {
+    const bundle = accepted({
+      filaments: [filament(1, { spool_weight: zero, price: zero })],
+      spools: [
+        spool(1, {
+          initial_weight: zero,
+          spool_weight: zero,
+          used_weight: zero,
+          price: zero,
+        }),
+      ],
+    })
+    assert.equal(bundle.filaments[0]?.spoolWeight, 0)
+    assert.equal(bundle.filaments[0]?.price, 0)
+    assert.equal(bundle.spools[0]?.initialWeight, 0)
+    assert.equal(bundle.spools[0]?.spoolWeight, 0)
+    assert.equal(bundle.spools[0]?.usedWeight, 0)
+    assert.equal(bundle.spools[0]?.price, 0)
+    // Zero is still not a valid required positive number.
+    assert.deepEqual(
+      refusedPaths({ filaments: [filament(1, { density: zero })] }),
+      ['filaments[0].density'],
+    )
+  }
+})

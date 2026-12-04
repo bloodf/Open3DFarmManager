@@ -52,11 +52,8 @@ function parseString(text: string, start: number): number {
   }
 }
 
-function parseValue(text: string, at: number): number {
-  const ch = text[at]
-  if (ch === '"') return parseString(text, at)
-  if (ch === '{') return parseObject(text, at)
-  if (ch === '[') return parseArray(text, at)
+function parseScalar(text: string, at: number): number {
+  if (text[at] === '"') return parseString(text, at)
   for (const literal of [
     'null',
     'true',
@@ -71,30 +68,51 @@ function parseValue(text: string, at: number): number {
   throw new Failure('Expecting value', at)
 }
 
-function parseObject(text: string, start: number): number {
-  let i = skip(text, start + 1)
-  if (text[i] === '}') return i + 1
-  for (;;) {
-    if (text[i] !== '"')
-      throw new Failure('Expecting property name enclosed in double quotes', i)
-    i = skip(text, parseString(text, i))
-    if (text[i] !== ':') throw new Failure("Expecting ':' delimiter", i)
-    i = skip(text, i + 1)
-    i = skip(text, parseValue(text, i))
-    if (text[i] === '}') return i + 1
-    if (text[i] !== ',') throw new Failure("Expecting ',' delimiter", i)
-    i = skip(text, i + 1)
-  }
+/** Reads `"key" :` and returns where the member's value starts. */
+function parseMemberKey(text: string, at: number): number {
+  if (text[at] !== '"')
+    throw new Failure('Expecting property name enclosed in double quotes', at)
+  const i = skip(text, parseString(text, at))
+  if (text[i] !== ':') throw new Failure("Expecting ':' delimiter", i)
+  return skip(text, i + 1)
 }
 
-function parseArray(text: string, start: number): number {
-  let i = skip(text, start + 1)
-  if (text[i] === ']') return i + 1
+/**
+ * Scans one value and returns the index after it. Open containers live on a
+ * heap stack instead of the call stack, so nesting depth is unbounded.
+ */
+function parseValue(text: string, at: number): number {
+  const open: Array<'{' | '['> = []
+  let i = at
   for (;;) {
-    i = skip(text, parseValue(text, i))
-    if (text[i] === ']') return i + 1
-    if (text[i] !== ',') throw new Failure("Expecting ',' delimiter", i)
-    i = skip(text, i + 1)
+    let end: number
+    const ch = text[i]
+    if (ch === '{' || ch === '[') {
+      const close = ch === '{' ? '}' : ']'
+      i = skip(text, i + 1)
+      if (text[i] === close) end = i + 1
+      else {
+        open.push(ch)
+        if (ch === '{') i = parseMemberKey(text, i)
+        continue
+      }
+    } else end = parseScalar(text, i)
+
+    // Close every container this value completes, then find the next value.
+    for (;;) {
+      const top = open[open.length - 1]
+      if (top === undefined) return end
+      i = skip(text, end)
+      if (text[i] === (top === '{' ? '}' : ']')) {
+        open.pop()
+        end = i + 1
+        continue
+      }
+      if (text[i] !== ',') throw new Failure("Expecting ',' delimiter", i)
+      i = skip(text, i + 1)
+      if (top === '{') i = parseMemberKey(text, i)
+      break
+    }
   }
 }
 

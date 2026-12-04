@@ -87,6 +87,82 @@ describe('Python JSON invalid and unusual text', () => {
   })
 })
 
+describe('Python JSON deep nesting', () => {
+  // Containers are tracked on the heap, so depth alone never overflows.
+  const at = (msg: string, char: number) =>
+    `${msg}: line 1 column ${char + 1} (char ${char})`
+
+  it('reports the missing value inside 5000 unclosed brackets', () => {
+    expect(decodeText('['.repeat(5000))).toBe(at('Expecting value', 5000))
+    expect(decodeText(`${'['.repeat(5000)},`)).toBe(at('Expecting value', 5000))
+    expect(decodeText(`${'['.repeat(5000)}]}`)).toBe(
+      at("Expecting ',' delimiter", 5001),
+    )
+  })
+
+  it('reports mismatched closers deep inside nested brackets', () => {
+    const input = `${'['.repeat(5000)}1}`
+    expect(decodeText(input)).toBe(at("Expecting ',' delimiter", 5001))
+  })
+
+  it('accepts deeply nested objects, arrays and a mix of both', () => {
+    for (const depth of [5000, 100_000]) {
+      expect(
+        pyJsonDecodeError(`${'{"a":'.repeat(depth)}1${'}'.repeat(depth)}`),
+      ).toBeNull()
+      expect(
+        pyJsonDecodeError(`${'['.repeat(depth)}${']'.repeat(depth)}`),
+      ).toBeNull()
+      expect(
+        pyJsonDecodeError(
+          `${'[0, {"k": '.repeat(depth)}"v"${'}]'.repeat(depth)}`,
+        ),
+      ).toBeNull()
+    }
+  })
+
+  it('reports the first defect in deeply nested malformed objects', () => {
+    const open = '{"a":'.repeat(5000)
+    expect(decodeText(`${open}1`)).toBe(
+      at("Expecting ',' delimiter", open.length + 1),
+    )
+    expect(decodeText(`${open}1${'}'.repeat(5000)}}`)).toBe(
+      at('Extra data', open.length + 5001),
+    )
+    expect(decodeText(`${open}{"b" 1}`)).toBe(
+      at("Expecting ':' delimiter", open.length + 5),
+    )
+    expect(decodeText(`${open}{"b":1,}`)).toBe(
+      at('Expecting property name enclosed in double quotes', open.length + 7),
+    )
+    expect(decodeText(`${open}{}${'}'.repeat(5000)},`)).toBe(
+      at('Extra data', open.length + 2 + 5000),
+    )
+    expect(decodeText(`${open}{}${'}'.repeat(4999)},`)).toBe(
+      at(
+        'Expecting property name enclosed in double quotes',
+        open.length + 2 + 4999 + 1,
+      ),
+    )
+  })
+
+  it('reports the first defect in deeply mixed malformed text', () => {
+    const open = '[{"k": '.repeat(5000)
+    expect(decodeText(`${open}1]`)).toBe(
+      at("Expecting ',' delimiter", open.length + 1),
+    )
+    expect(decodeText(`${open}1}, ]`)).toBe(
+      at('Expecting value', open.length + 4),
+    )
+    expect(decodeText(`${open}1}]`.concat('x'))).toBe(
+      at("Expecting ',' delimiter", open.length + 3),
+    )
+    expect(decodeText(`${open}"😀" x`)).toBe(
+      at("Expecting ',' delimiter", open.length + 4),
+    )
+  })
+})
+
 describe('Python json.dumps serialization boundaries', () => {
   it('escapes everything outside printable ASCII', () => {
     expect(pyJsonDumps(' ~"\\/')).toBe('" ~\\"\\\\/"')

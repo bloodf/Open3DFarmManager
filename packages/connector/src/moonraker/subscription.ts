@@ -18,6 +18,8 @@ import {
   snapmakerU1Materials,
 } from './u1-tools.ts'
 import { snapmakerU1ToolHeaters } from './u1-marker.ts'
+// GPL-3.0-only port from bloodf/spooler; see that file's header.
+import { MMU_STATUS_FIELDS, moonrakerFrameMaterials } from './mmu-gates.ts'
 import {
   MoonrakerClientError,
   openMoonrakerClient,
@@ -193,6 +195,13 @@ export function createMoonrakerSubscription(input: {
   /** Request job fields and report the last job this subscription watched end. */
   jobFields?: boolean
   /**
+   * Read Happy Hare MMU gates as generic materials when Moonraker's object
+   * list reports an "mmu" object. Read-only; never used for a declared U1,
+   * whose toolheads take precedence. Costs one HTTP object-list read per
+   * connection; a failed list read only leaves the gates unknown.
+   */
+  mmuGates?: boolean
+  /**
    * Whether OpenFarm has a pending dispatch for this printer. Defaults to the
    * registered resolvers (see `pending-dispatch.ts`).
    */
@@ -286,6 +295,15 @@ export function createMoonrakerSubscription(input: {
       // watched job ran (`null` when the printer did not say).
       const toolStatus: Record<string, Record<string, unknown>> = {}
       const jobTools = new Set<string | null>()
+      // Happy Hare only: latest "mmu" fields, when the object list had one.
+      let mmuListed = false
+      let mmuStatus: Record<string, unknown> | undefined
+      function observeMmu(status: unknown) {
+        if (!mmuListed || !status || typeof status !== 'object') return
+        const value = (status as Record<string, unknown>).mmu
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return
+        mmuStatus = { ...mmuStatus, ...value }
+      }
       function observeTools(status: unknown) {
         if (!snapmakerU1 || !status || typeof status !== 'object') return
         for (const [name, value] of Object.entries(status)) {
@@ -346,6 +364,9 @@ export function createMoonrakerSubscription(input: {
           },
         )
         const materials = u1Materials()
+        // U1 toolheads win over MMU gates; the two are never combined. Only the
+        // U1 list feeds the job tool attribution below.
+        const frameMaterials = moonrakerFrameMaterials(materials, mmuStatus)
         const toolHeaters = snapmakerU1
           ? snapmakerU1ToolHeaters(Object.keys(toolStatus))
           : []
@@ -361,7 +382,7 @@ export function createMoonrakerSubscription(input: {
                 epoch: currentEpoch,
                 printer: Object.freeze({
                   ...parsed.printer,
-                  ...(materials ? { materials } : {}),
+                  ...(frameMaterials ? { materials: frameMaterials } : {}),
                   ...(toolHeaters.length ? { toolHeaters } : {}),
                   ...(chamberReading === undefined
                     ? {}
@@ -468,7 +489,7 @@ export function createMoonrakerSubscription(input: {
           parsed.printer.printDuration,
           stableTemperatures,
           durableChamber !== undefined,
-          materials,
+          frameMaterials,
           lastJob?.endedAt,
         ])
         const now = performance.now()
@@ -508,7 +529,7 @@ export function createMoonrakerSubscription(input: {
         const printer = {
           ...parsed.printer,
           ...temperatures,
-          ...(materials ? { materials } : {}),
+          ...(frameMaterials ? { materials: frameMaterials } : {}),
         }
         emit({
           kind: 'snapshot',
@@ -532,6 +553,16 @@ export function createMoonrakerSubscription(input: {
             }
           : undefined
         if (signal.aborted) break
+        if (!snapmakerU1 && input.mmuGates) {
+          const listed = await readMoonrakerObjects(clientInput).catch(
+            (): string[] => [],
+          )
+          mmuListed = listed.includes('mmu')
+        }
+        if (signal.aborted) break
+        const mmuObjects = mmuListed
+          ? { extraObjects: { mmu: [...MMU_STATUS_FIELDS] } }
+          : {}
         client = openMoonrakerClient({
           ...clientInput,
           ...(input.linkHealth
@@ -546,9 +577,10 @@ export function createMoonrakerSubscription(input: {
                   heater_bed: ['temperature', 'target'],
                 },
               }
-            : input.discoverObjects
-              ? { discoverObjects: true }
-              : {}),
+            : {
+                ...mmuObjects,
+                ...(input.discoverObjects ? { discoverObjects: true } : {}),
+              }),
           ...(input.onRawObservation
             ? {
                 onInvalidated: invalidate,
@@ -557,6 +589,7 @@ export function createMoonrakerSubscription(input: {
                 ) {
                   const complete = TemperatureSnapshot.parse(observation.result)
                   observeTools(complete.status)
+                  observeMmu(complete.status)
                   const value = Snapshot.parse(complete)
                   const stamp = observation.requestStartedAtMonoMs
                   const fields = parseTemperatureFields(
@@ -633,7 +666,10 @@ export function createMoonrakerSubscription(input: {
           onStatus(params) {
             const [delta, eventtime] = Delta.parse(params)
             if (!baseline) throw new Error('No baseline')
-            if (eventtime >= baseline.eventtime) observeTools(delta)
+            if (eventtime >= baseline.eventtime) {
+              observeTools(delta)
+              observeMmu(delta)
+            }
             const optional = OptionalTelemetry.parse(delta)
             const optionalStatus = OptionalTelemetry.parse(baseline.status)
             for (const [name, fields] of Object.entries(optional)) {
@@ -711,6 +747,7 @@ export function createMoonrakerSubscription(input: {
         const raw = await client.snapshot
         const initial = Snapshot.parse(raw)
         observeTools((raw as { status?: unknown }).status)
+        observeMmu((raw as { status?: unknown }).status)
         if (!input.onRawObservation) publish(initial)
         backoff = limits.reconnectMinMs
         const reason = await client.closed

@@ -146,7 +146,7 @@ export function stationTrayIndex(slot: string): number | undefined {
   return station ? Number(station[1]) : undefined
 }
 
-/** The slot name as shown to people: AMS trays, ACE slots, holders, external. */
+/** The slot name as shown to people: AMS trays, ACE slots, MMU gates, holders, external. */
 export function farmSlotLabel(slot: string): string {
   const tray = amsTrayIndex(slot)
   if (tray !== undefined)
@@ -157,6 +157,9 @@ export function farmSlotLabel(slot: string): string {
   if (station !== undefined) return `Compartimento ${station + 1}`
   // The second external holder of a dual-extruder Bambu printer.
   if (slot === 'external:254') return 'Bobina externa 2'
+  // A Happy Hare MMU gate, numbered from zero as the MMU itself counts them.
+  const mmu = /^mmu:(\d{1,3})$/.exec(slot)
+  if (mmu) return `MMU, canal ${Number(mmu[1])}`
   const kobra = /^(-1|0):([0-3])$/.exec(slot)
   if (kobra)
     return `${kobra[1] === '-1' ? 'Suporte' : 'ACE'} ${Number(kobra[2]) + 1}`

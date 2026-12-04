@@ -438,6 +438,23 @@ the server's library directory and Connector mode needs the Connector online;
 an upload that cannot keep the bytes answers 503 `service-unavailable`. An
 upload that finds the farm's library busy answers the same 503 with
 `library-busy`; send it again.
+An upload may carry an optional `clientReference`: any JSON string of at most
+2048 UTF-8 bytes, the empty string included, without NUL or unpaired
+surrogates. Anything else, including `null`, a non-string or a body that is not
+valid UTF-8, answers 400 `invalid-request` before any bytes are stored. The
+reference is opaque: it is kept and returned exactly as sent, never trimmed,
+normalized, parsed or fetched, and it grants no access, job or print authority.
+It belongs to the calling app, the farm and the resolved version, and is
+returned as `clientReference` on that app's version objects only (`version` of
+the upload, `latest` of `GET /library` and `GET /library/{itemId}`, and the
+entries of `GET /library/{itemId}/versions`); it is omitted when the app has
+none, and other apps never see it. The app's first reference for a version
+wins: a repeated upload of the same content returns the original reference
+unchanged, an upload without one keeps it, and a version uploaded without one
+can receive one later. Attaching a reference creates no version and no event,
+and content deduplication ignores it. A server whose library storage cannot
+keep references answers 503 `service-unavailable` for an upload that names one,
+before storing any bytes.
 Uploading the same bytes again restores a missing file, including one that
 retention removed. Uploads count against the library quota; one that does not
 fit answers 413 `payload-too-large` with `quota-exceeded`. In Connector mode a
@@ -447,6 +464,182 @@ when the replay is submitted: both Connectors must be online for the first copy
 Connector prints the stored file and refuses a printer the file does not fit.
 Operator approval of a held replay sends the same `start_library_print` command,
 and rejects the job if its library version was removed meanwhile.
+
+### Library version thumbnails
+
+`GET /library/versions/{versionId}/thumbnail` is an additive v1 route. It
+needs `library:read` on a farm-wide grant for the version's farm, like
+`GET /library/{itemId}`; `library:write` alone answers 403 and a printer-only
+grant answers 404. It returns the PNG or JPEG thumbnail stored with the
+version, as the original bytes with its exact `Content-Type`
+(`image/png` or `image/jpeg`, at most 256 KiB). Other image types are never
+served.
+
+| Status | When                                                                                   |
+| ------ | -------------------------------------------------------------------------------------- |
+| 200    | Thumbnail bytes.                                                                       |
+| 304    | `If-None-Match` matches the `ETag` (exact tag, a list containing it, or `*`). No body. |
+| 400    | `invalid-request`: the version ID is not a UUID, or a query string is present.         |
+| 401    | `invalid-token`.                                                                       |
+| 403    | `insufficient-scope`: the token lacks `library:read`.                                  |
+| 404    | `not-found`: unknown, other-farm, deleted, or no valid stored thumbnail.               |
+| 503    | `service-unavailable`: library storage is unavailable.                                 |
+
+The token and grant are checked before any image metadata, `ETag` or `304`,
+including for `If-None-Match: *`. The `ETag` is the quoted SHA-256 of the
+version's immutable file (its `sha256`), not a hash of the image. Responses
+carry `Cache-Control: private, no-cache`, `Vary: Authorization` and
+`X-Content-Type-Options: nosniff`, so every reuse revalidates and a revoked
+grant stops a cached copy.
+
+The thumbnail comes from stored version metadata in both storage modes; no
+file, Connector or printer is contacted. A non-deleted version keeps its
+thumbnail after retention purges its file, while a replay of that version is
+still refused. `POST /library` stores the thumbnail embedded in a new G-code
+or 3MF upload. Versions stored earlier are not rewritten and answer 404. The
+JSON shapes of `GET /library`, `GET /library/{itemId}` and `POST /library`
+are unchanged and never include thumbnail data.
+
+### Library item metadata
+
+`GET /library/{itemId}/metadata` (`library:read`) and
+`PATCH /library/{itemId}/metadata` (`library:write`) are additive v1 routes
+for the item's mutable title, tags and notes, the same fields the farm
+library's item editor changes. Both need a farm-wide grant for the item's
+farm. Responses are `Cache-Control: no-store` and carry exactly:
+
+```json
+{
+  "id": "…",
+  "farmId": "…",
+  "title": "Bracket",
+  "tags": ["PLA"],
+  "notes": "Brim on",
+  "metadataRevision": 3
+}
+```
+
+A change sends `expectedMetadataRevision` from the last read and at least one
+of `title`, `tags` and `notes`; omitted fields are kept. The rules match the
+item editor: the title is trimmed to 1-200 characters, tags are trimmed with
+empty and exact duplicate tags removed (at most 32, each at most 64
+characters), notes are at most 2000 characters, and control or surrogate
+characters are refused in the title and tags. The body is JSON of at most
+32 KiB.
+
+| Status | When                                                                                                       |
+| ------ | ---------------------------------------------------------------------------------------------------------- |
+| 200    | Current metadata (`GET`), or the metadata after the change (`PATCH`).                                      |
+| 400    | `invalid-request`: item ID not a UUID, query string, unknown field, no field to change, or a limit broken. |
+| 401    | `invalid-token`.                                                                                           |
+| 403    | `insufficient-scope`: the token lacks the route's scope.                                                   |
+| 404    | `not-found`: unknown, archived or other-farm item, or a printer-only grant. Existence is not revealed.     |
+| 409    | `metadata-revision-stale` (`PATCH`): the revision changed. Nothing was changed; read the item again.       |
+| 413    | `payload-too-large` (`PATCH`): body over 32 KiB.                                                           |
+| 415    | `unsupported-media-type` (`PATCH`): not `application/json`.                                                |
+| 503    | `service-unavailable`: library storage, or the change's audit entry, could not be stored.                  |
+
+Each change increments `metadataRevision` by one and stores an app audit entry
+(`library.changed` on the item, with the prior and new revision and the
+changed field names, never the notes) in the same transaction; without the
+audit entry nothing changes. The compare-and-set revision replaces an
+`Idempotency-Key`. A change is never retried automatically: after a lost
+response, read the item again and decide whether to send a new change.
+Versions, hashes, sizes and extracted file metadata never change, and no file
+or Connector is read, in either storage mode.
+
+### Library item versions
+
+`GET /library/{itemId}/versions` (`library:read`) is an additive v1 route
+that lists an item's immutable versions. It needs a farm-wide grant for the
+item's farm, checked before any version is read. Each entry has exactly the
+`LibraryVersion` shape of `latest`; raw file metadata, thumbnails, file
+locations, Connector IDs and file bytes are never included.
+
+```json
+{
+  "data": [
+    {
+      "id": "…",
+      "itemId": "…",
+      "versionNumber": 3,
+      "sha256": "…",
+      "sizeBytes": 128,
+      "storageLocation": "server",
+      "originalName": "bracket.gcode",
+      "kind": "gcode",
+      "plateCount": 1,
+      "createdAt": 1767225600000
+    }
+  ],
+  "nextCursor": "…"
+}
+```
+
+Versions are ordered by `versionNumber` descending, with `id` descending
+breaking ties. Deleted versions are not listed. `limit` is 1-100 (default 50)
+and `cursor` is the previous page's `nextCursor`; no other query parameter is
+accepted and each may appear once. `nextCursor` is `null` on the last page,
+and a page past the last version has an empty `data`. Pages are keyset
+pages: a version uploaded while paging appears only when the list is read
+from the start again and never repeats an earlier row, and a version deleted
+while paging is skipped. A cursor is bound to its item, and its version
+number must be 1-2147483647 (the stored integer range); any other cursor
+answers 400.
+
+| Status | When                                                                                                                                     |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 200    | One page of versions, possibly empty.                                                                                                    |
+| 400    | `invalid-request`: item ID not a UUID, unknown or repeated query parameter, bad `limit`, or a malformed cursor or one from another item. |
+| 401    | `invalid-token`.                                                                                                                         |
+| 403    | `insufficient-scope`: the token lacks `library:read`.                                                                                    |
+| 404    | `not-found`: unknown, archived or other-farm item, or a printer-only grant. Existence is not revealed.                                   |
+| 503    | `service-unavailable`: library storage is unavailable.                                                                                   |
+
+The list reads version metadata only, in both storage modes; no file,
+Connector or printer is contacted. A listed version's file may already have
+been purged by retention, so a listing never promises the file is still
+available: a replay of such a version is still refused. Item metadata changes
+do not change versions.
+
+### Delete a library version
+
+`DELETE /library/items/{itemId}/versions/{versionId}` (`library:write`) is an additive v1
+route that soft-deletes one version. It needs a farm-wide grant for the
+version's farm and takes no query and no body. Both path IDs must be UUIDs.
+The version must belong to the item in the URL; the soft-delete transaction
+binds both that item and the authorized farm. Only the deletion mark changes,
+with an app audit entry (`library.changed` on the version, `operation`
+`version.deleted`) in the same transaction. No file, Connector copy, print or
+printer command is touched; the farm's retention purges the file after its
+retention window and keeps files that unresolved jobs still use.
+
+A version is in use while an integration print job that names it is held
+(until rejected or expired), or submitted without its original job envelope,
+or with that envelope pending, sending, sent, delivered, started or
+`outcome-unknown`. A `failed` envelope whose detail is `outcome-unknown`, and
+any other or future state, also keep it. Only a known final state of the
+original job envelope (`completed`, `cancelled`, `refused`, `rejected`,
+`expired` or a known `failed`) releases a job; acknowledgements of actions such
+as cancel do not. Every matching job must be released.
+
+| Status | When                                                                                                      |
+| ------ | --------------------------------------------------------------------------------------------------------- |
+| 204    | The version is marked deleted. Empty body, `Cache-Control: no-store`.                                     |
+| 400    | `invalid-request`: item or version ID not a UUID, or a query string.                                      |
+| 401    | `invalid-token`.                                                                                          |
+| 403    | `insufficient-scope`: the token lacks `library:write`.                                                    |
+| 404    | `not-found`: wrong item, unknown, already deleted or other-farm version, or a printer-only grant.         |
+| 409    | `library-version-in-use`: an unresolved print job uses the version. Nothing changed; retry after it ends. |
+| 429    | `rate-limited`.                                                                                           |
+| 503    | `service-unavailable`: library storage, or the deletion's audit entry, could not be stored.               |
+
+Example, using the item and version IDs returned by the library API:
+
+```sh
+curl --cacert "$CA" -X DELETE -H "Authorization: Bearer $TOKEN" \
+  "$API/library/items/$ITEM_ID/versions/$VERSION_ID"
+```
 
 ### Resin artifacts
 
@@ -633,6 +826,28 @@ export function verifyWebhook(
 }
 ```
 
+### `library.version.created`
+
+The existing `library.version.created` event (`LibraryVersionCreatedEvent`) is
+captured durably by migration `0133`. When `POST /library` inserts a new
+library version, the same database transaction queues one event per eligible
+subscription in the webhook outbox, all sharing one event `id`. `data` carries
+only `farmId`, `itemId`, `versionId`, `storageMode` and `sha256`, plus
+`clientReference` when the subscription's own app attached one to that version
+in that upload (migration `0135`); another app's reference is never sent. It
+has no file bytes, URLs, thumbnails, notes or other metadata. A subscription is
+eligible only when its app holds a farm-wide `events:subscribe` grant for the
+version's farm; printer-only, foreign-farm, disabled and revoked grants, and a
+sandbox app on a production farm, receive nothing. Delivery rechecks the grant.
+
+A repeated upload that returns an existing version (`deduplicated: true`)
+creates no version and sends no event. A rolled-back upload queues nothing.
+Versions created in the web app, by the sandbox seed or before `0133` produce
+no event, and existing versions are not replayed. The capture's PostgreSQL
+tests in `tests/unit/rv-940f.test.ts` and
+`tests/unit/library-client-reference-postgres.test.ts` have not run yet; treat
+this event and its `clientReference` as pending acceptance until they pass.
+
 ## Sandbox and reference client
 
 Use a sandbox app and sandbox farm for development. Sandbox credentials can
@@ -666,6 +881,50 @@ The fixture uses in-memory stores and a test inbox. The Compose sandbox,
 production WebSocket inbox and physical printers require separate
 validation. The Node contract entry point runs the Vitest suite and
 propagates failures.
+
+### Sandbox library demo
+
+A newly created Compose sandbox seeds one demo library item with two versions.
+Both files are synthetic and recorded as purged from the Connector: no file is
+stored, neither version can be replayed, and no printer is involved. Version 1
+(`sandbox-thumbnail.gcode`) has a stored thumbnail; version 2
+(`sandbox-thumbnail-v2.gcode`) has none. The demo is seeded only when a sandbox is
+newly created. Restarting an existing sandbox does not add version 2, and the
+existing sandbox's data must be preserved.
+
+The commands below are examples for a later manual acceptance run; they were not
+executed when this section was written. Set `API` to the sandbox's
+`/api/integrations/v1` base URL, `CA` to its TLS certificate, `FARM_ID` to
+`farmId` from the sandbox's `client.json`, and `TOKEN` to an access token for
+that client (see [Authenticate](#authenticate)).
+
+```sh
+# 1. Find the item: its latest.originalName is sandbox-thumbnail-v2.gcode.
+#    Follow nextCursor if it is not on the first page, then set ITEM_ID.
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" "$API/library?farmId=$FARM_ID"
+
+# 2. Read the metadata, then change it with the metadataRevision just read.
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" "$API/library/$ITEM_ID/metadata"
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" -X PATCH \
+  -H 'Content-Type: application/json' \
+  -d "{\"expectedMetadataRevision\":$REVISION,\"notes\":\"Sandbox acceptance\"}" \
+  "$API/library/$ITEM_ID/metadata"
+
+# 3. First page: version 2 and a nextCursor. Set CURSOR to it.
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" "$API/library/$ITEM_ID/versions?limit=1"
+
+# 4. Second page: version 1 and a null nextCursor. Set VERSION_ID to its id.
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" \
+  "$API/library/$ITEM_ID/versions?limit=1&cursor=$CURSOR"
+
+# 5. Fetch version 1's thumbnail.
+curl --cacert "$CA" -H "Authorization: Bearer $TOKEN" \
+  --output thumbnail.png "$API/library/versions/$VERSION_ID/thumbnail"
+```
+
+The page results assume nobody has added or deleted versions of the demo item.
+A run of these commands exercises the sandbox API only; it is not evidence of
+hardware behaviour or file delivery.
 
 ## Versioning and compatibility
 

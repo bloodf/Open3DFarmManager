@@ -8,6 +8,51 @@ import {
 } from '../../apps/farm/server/utils/webhooks/secret.ts'
 
 describe('webhook signing secret at rest', () => {
+  it('opens retained legacy and key-id payloads and rejects tampering and wrong keys', () => {
+    const legacyKey = 'l'.repeat(32)
+    const previousKey = 'p'.repeat(32)
+    const currentKey = 'c'.repeat(32)
+    const previous = credentialKeyring({
+      credentialEncryptionKey: previousKey,
+      sessionSecret: legacyKey,
+    })
+    const rotated = credentialKeyring({
+      credentialEncryptionKey: currentKey,
+      credentialEncryptionPreviousKey: previousKey,
+      sessionSecret: legacyKey,
+    })
+    const wrong = credentialKeyring({
+      credentialEncryptionKey: 'w'.repeat(32),
+      sessionSecret: 'z'.repeat(32),
+    })
+    for (const master of [legacyKey, previous, rotated]) {
+      // A short secret also covers legacy payloads shorter than the key-id header.
+      const sealed = sealWebhookSecret('key', master)
+      expect(openWebhookSecret(sealed, rotated)).toEqual({
+        secret: 'key',
+        legacy: false,
+      })
+      expect(() => openWebhookSecret(sealed, wrong)).toThrow()
+      const packed = Buffer.from(sealed.slice('O3W1.'.length), 'base64url')
+      for (const offset of [packed.length - 17, packed.length - 1]) {
+        const corrupt = Buffer.from(packed)
+        corrupt[offset] = corrupt[offset]! ^ 1
+        expect(() =>
+          openWebhookSecret('O3W1.' + corrupt.toString('base64url'), rotated),
+        ).toThrow()
+      }
+      const headerLength = master === legacyKey ? 0 : 20
+      const truncated = packed.subarray(0, headerLength + 27)
+      expect(() =>
+        openWebhookSecret('O3W1.' + truncated.toString('base64url'), rotated),
+      ).toThrow('invalid sealed webhook secret')
+    }
+    expect(openWebhookSecret('retained-plaintext', rotated)).toEqual({
+      secret: 'retained-plaintext',
+      legacy: true,
+    })
+  })
+
   it('stores an encrypted secret and returns the usable key only for delivery', async () => {
     const secret = 'webhook-secret-that-must-not-be-stored'
     const statements: unknown[][] = []

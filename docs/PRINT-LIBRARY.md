@@ -1,6 +1,6 @@
 # Print library: storage, retention and replay rules
 
-Status: rule set for [E17.1, #373](https://github.com/bloodf/Open3DFarmManager/issues/373). Nothing in this document is implemented on this branch. Values marked **proposed** are conservative starting values chosen for this rule set; the implementing issue may change them only by amending this file.
+Status: rule set for [E17.1, #373](https://github.com/bloodf/Open3DFarmManager/issues/373). The original rule set below includes proposals. The farm manager decisions and session API sections describe implemented behavior. Values marked **proposed** are conservative starting values chosen for this rule set; the implementing issue may change them only by amending this file.
 
 Scope boundary: [E7, #204](https://github.com/bloodf/Open3DFarmManager/issues/204) excludes server-side print file storage. A library and replay need stored files, so this document is the only place that permits them, and only under the two modes below. The integration API keeps its existing rule: the Connector fetches a job file from an HTTPS `fileUrl`, and the server does not host it (see [INTEGRATION-API.md](INTEGRATION-API.md)).
 
@@ -148,7 +148,7 @@ starting. A blocked version cannot be replayed.
 ### Session API
 
 Routes live under `/api/farms/{farmId}/library`. Viewers read; operators and
-above upload; owners and admins delete and change settings. A farm the caller
+above upload; owners and admins edit item metadata, delete versions, and change settings. A farm the caller
 does not belong to answers 404 on reads and 403 on writes.
 
 - `POST /` uploads a raw `application/octet-stream` body (`.gcode` or `.3mf`,
@@ -159,12 +159,152 @@ does not belong to answers 404 on reads and 403 on writes.
 - `GET /` lists items newest first. Filters `title`, `tag`, `printerModel`,
   `nozzle`, `material` and `slicer` combine; `limit` (max 100) and `cursor`
   page without skipping or repeating items when new ones arrive.
+- `GET /tags` suggests the farm's existing tags for the metadata editor,
+  optionally filtered by `prefix` and bounded by `limit` (see "Tag suggestions
+  API").
 - `GET /versions/{id}`, `GET /versions/{id}/thumbnail` (immutable cache
   headers, `ETag` is the file hash), `DELETE /versions/{id}` (soft delete),
   `GET /items/{id}/versions`.
 - `GET`/`PUT /settings` read and change `storageMode`, `quotaBytes` and
   `retentionDays`. Both answers include `locations`: how many files and bytes
   stay on the server and on each Connector. Nothing is migrated.
+
+### Item metadata API
+
+The backend core of [#993](https://github.com/bloodf/Open3DFarmManager/issues/993)
+adds `GET` and `PATCH /api/farms/{farmId}/library/items/{itemId}`. It does not
+complete #993 or provide the #994 UI.
+
+`GET` returns `{ item }` with `id`, `title`, `tags`, `archived`, `createdAt`,
+`notes`, and `metadataRevision`. All farm members can read it. Existing list,
+item, and version responses retain their contracts. Item notes are separate
+from immutable version notes. A new item starts with revision `0` and the
+upload's notes. Adding a version preserves the item's edited metadata and
+stores that version's own notes as its original snapshot.
+
+`PATCH` accepts a strict JSON object with `expectedMetadataRevision` and at
+least one of `title`, `tags`, or `notes`. The revision is a non-negative safe
+integer. Only owners and admins can edit. Operators retain upload and read
+access, and viewers retain read access. Unknown fields, including identity,
+role, storage, version, hash, and extracted metadata fields, are refused.
+
+Titles are trimmed and contain 1 to 200 characters. Tags are trimmed, empty
+tags are removed, and exact duplicates are removed with case preserved.
+The normalized result permits at most 32 tags of at most 64 characters each.
+Notes permit at most 2000 characters and preserve whitespace. Empty notes
+and an empty tag list are valid. Existing text validation also applies.
+The body requires `application/json` and is bounded to 32 KiB.
+
+A successful edit returns the updated metadata DTO and advances its revision,
+including when supplied values are identical to the current values. A stale
+revision returns HTTP 409 without an audit entry or metadata change. The API
+does not retry it. The store locks the item row and conditionally updates the
+expected revision inside the existing session and farm authorization transaction.
+The same transaction inserts an audit row with the trusted account identity,
+prior and new revision, applied field names, and time. Applied field names
+identify accepted input fields, not a claim that their values changed.
+Loss of session authority rejects the transaction callback, including metadata
+and audit writes. SQL failures remain `storage-unavailable`.
+
+Both storage modes use the same item metadata. An edit does not read or write
+file bytes, call a Connector, change a version's digest, size, extracted metadata
+or notes, or change the item's `createdAt`. Updated tags use the existing search
+filter. Pagination retains its `createdAt` and item ID ordering.
+
+Migration `0129_library_item_metadata` adds item notes and revision columns and
+an append-only metadata audit table. Existing item notes are seeded from the
+latest live version without rewriting versions or truncating notes. The
+application library role receives only the required column update and audit
+insert privileges. Integration credentials receive no additional privileges.
+The down migration refuses to discard populated metadata or audit evidence.
+A code rollback can retain the additive schema.
+
+The exact-file `tests/unit/library-routes.test.ts` checks production handlers
+with the existing FakeLibrary and production store callbacks with a SQL mock.
+Fake concurrent requests do not prove PostgreSQL locking or races. The SQL mock
+checks callback rejection and audit statement behavior, not a live database
+rollback. Real PostgreSQL assertions are retained in
+`scripts/test-postgres-library.ts` for the deferred integration gate. No migration,
+PostgreSQL, browser, journey, hardware, or final acceptance run is part of this
+backend slice. Item deletion, replay audit, and UI callers remain separate work,
+and #993 stays open.
+
+### Existing version soft-delete audit
+
+A successful explicit `DELETE /versions/{id}` inserts one receipt in
+`farm.library_version_delete_audit` in the same scoped SQL transaction as the
+conditional `deleted_at` UPDATE. The receipt records farm, returned version and
+item identities, the authenticated account from `scoped()`, and its trusted
+clock reading. Client actor and time properties are not used. Existing
+responses, roles, farm/session checks, retention and physical deletion behavior
+are unchanged. Automatic retention marking does not create this explicit-delete
+receipt. No replay, printer or source authorization is added here.
+
+Denied, unauthorized, missing and already-deleted requests create no successful
+deletion receipt. An audit INSERT failure rejects the transaction callback and
+retains the existing `storage-unavailable` response. Authority loss or clock
+regression after the mutation and audit also rejects that callback before
+translation to `unauthorized`. There is no automatic retry.
+
+Additive migration `0130_library_version_delete_audit` follows existing
+append-only audit patterns and stable farm/item/version foreign keys. The
+application library role receives INSERT only, with no SELECT, UPDATE, DELETE
+or TRUNCATE privilege. Integration credentials gain no privilege. Receipts
+contain no bearer/session secrets or file bytes. The down migration locks the
+table and refuses to discard populated evidence; a code rollback can leave the
+additive table in place.
+
+The production-store SQL mocks in `tests/unit/library-routes.test.ts` cover
+trusted receipt values, refused/repeated deletion, audit failure and rejection
+after mutation/audit on authority loss. They prove callback and SQL statement
+behavior, not live PostgreSQL locking or durable rollback. Real database
+assertions in `scripts/test-postgres-library.ts` remain held for the deferred
+integration gate, including actual audit failure and authority-loss rollback
+and role privileges. No PostgreSQL or migration execution is claimed. #993
+remains open.
+
+### Tag suggestions API
+
+The backend core of [#993](https://github.com/bloodf/Open3DFarmManager/issues/993)
+also adds `GET /api/farms/{farmId}/library/tags`. It completes no part of #993
+and provides no #994 UI caller.
+
+The answer is `{ tags: string[] }`. Every authenticated member of the farm
+reads it. A farm the caller does not belong to answers 404, and a missing or
+expired session answers 401, as for the other library reads.
+
+`prefix` is optional. It is trimmed, accepts at most 64 characters, and
+refuses control and surrogate characters. An empty prefix offers every
+suggestion the farm has. `limit` defaults to 20 and must be an integer from 1
+to 50. Unknown or repeated query fields and invalid values answer 400.
+
+The prefix matches from the beginning of the tag, case-insensitively, as literal
+text: `%` and `_` are ordinary characters and never wildcard syntax. Exact
+duplicate tags are removed while the stored casing is kept, so `PLA` and `pla`
+are both offered when both are stored. The answer is ordered by the case-folded
+tag and then by the tag itself, with an explicit SQL `C` collation for the
+tie order, and the limit is applied in SQL.
+
+Suggestions come only from the items of that farm that the current list can
+expose: an item counts when it has a live, non-deleted version with its
+matching library blob, through the same tenant joins the search uses. The list
+does not exclude archived items or purged blob references, and this read
+invents no extra filter. An item whose versions are all deleted, and every item
+of another farm, suggest nothing. The read stores no file bytes, calls no
+Connector and no printer, changes no metadata revision and writes no receipt.
+The existing read grants already cover the query, so no schema or grant change
+was needed.
+
+The exact-file `tests/unit/library-routes.test.ts` proves the HTTP contract
+with the existing FakeLibrary and the store SQL with a SQL mock. That mock
+proves the farm scope, the visible-item joins, the literal prefix predicate,
+the collation order and the SQL bound. It does not prove PostgreSQL locking, a
+live database collation, or a real rollback. Real PostgreSQL expectations for
+this endpoint are retained in `scripts/test-postgres-library.ts` for the
+deferred integration gate and were not executed in this slice. No migration,
+PostgreSQL, browser, journey, hardware, or final acceptance run is part of this
+backend slice. The UI suggestion caller, item deletion and replay audit remain
+separate work, and #993 stays open.
 
 Connector mode goes through the Connector relay. The server cannot dial a
 Connector, so the Connector asks: it long-polls
@@ -217,3 +357,53 @@ The retention job (`libraryRetention`, off by default, login in
   without the disk or a Connector transport the purge is deferred;
 - version rows are kept: a purged version shows "arquivo removido" instead of
   being replayed, and uploading the same bytes again restores the file.
+
+### Browser requested-intent audit (#993)
+
+Before the existing WebRTC replay callback starts, the browser resolves the exact
+stored version with `GET /api/farms/{farmId}/library/versions/{versionId}`.
+Legacy callers without a version ID use the existing `replay-source?sha256`
+lookup for the same bytes. An explicit missing version never switches versions.
+The browser checks the source hash, deletion/purge state and plate bound, freezes
+the farm, view epoch, assignment and arguments, and checks selection after every
+await and immediately before dispatch.
+
+`POST /api/farms/{farmId}/library/replay-requests` accepts only bounded JSON
+`{versionId, sha256, printerAssignmentId, plate}`. It uses the existing session,
+origin and role boundaries and exactly `controlRoleAllowed(role,
+'start_library_print')`. In the existing scoped transaction, it matches the
+nondeleted, unpurged stored source and plate with an unrevoked farm assignment
+and approved enrollment at the stored snapshot. It records trusted account,
+time, version, item, hash, assignment and plate in `farm.library_replay_requests`.
+It returns `{requestId, versionId, sha256, printerAssignmentId, plate,
+outcome: 'requested'}`. No file bytes are read or stored by this endpoint.
+
+The request ID is an audit receipt only. It is never authentication,
+authorization, a command capability, a readiness guarantee or proof that a
+command was sent, accepted, completed or physically printed. Existing
+Integration Jobs `job.submitted` and library replay records describe the API job
+accepted/held path. The browser receipt describes only requested intent.
+Connector and physical outcomes remain unverified by this receipt.
+
+A failed, refused, timed-out or malformed/mismatched receipt stops before the
+RTC callback, so no printer command has been attempted by that send. A lost
+response may still have persisted an audit row. The browser never automatically
+retries the POST or continues without a confirmed matching receipt. There is
+one intent per explicit user send, independent of existing confirmed-unsent
+reconnect attempts inside the RTC callback. Once that callback starts, its
+result passes through unchanged, especially `outcome-unknown`. Signed-session,
+Connector role, freshness, hold and delivery checks remain in their existing
+paths. SQL/audit failures reject the scoped callback; authority loss keeps the
+existing rollback and unauthorized translation.
+
+Additive migration `0131_library_replay_requests` grants the library role only
+INSERT on the evidence table and minimal assignment identity column SELECT.
+It adds no command or printer write authority. Its down migration refuses to
+discard populated requested-intent evidence.
+
+The narrow helper and route tests are unit evidence for orchestration and SQL
+callback behavior, not database, WebRTC, Connector or physical verification.
+The synthetic PostgreSQL fixture includes requested-receipt values, refusal,
+least-privilege and rollback assertions but remains held and unexecuted.
+Coordinator qualification is pending. #993 remains open pending owner acceptance;
+the whole project is not declared complete, and hardware outcomes are not claimed.

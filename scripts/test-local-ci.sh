@@ -1,6 +1,160 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+
+# Exact-file unit gate for pull requests, pushes and local runs:
+#   bash scripts/test-local-ci.sh --changed-tests [--plan] [--only <path>]... <base-sha> <head-sha>
+# Runs only the test files added or modified between merge-base(base, head) and
+# head. Unchanged contracts, related files and whole suites are not run.
+# --only narrows the selection to the intersection with the listed exact paths.
+# Go test files have no exact-file runner, so they are reported as unsupported
+# and never widened to `go test ./...` or a -run filter.
+# The same exact selection runs after the owner declares whole-project
+# completion; completion never widens it to check:all or a whole unit suite.
+# When no test file changed, the gate reports an explicit skip. Postgres, E2E,
+# journey, RTSP framing, simulator and other acceptance tests stay defined but
+# are held until that declaration (the default-closed guard in
+# .github/workflows/ci.yml). They are listed as deferred, never reported as
+# covered.
+held_acceptance='Postgres, E2E, journey, RTSP framing, simulator, image and desktop acceptance are held until the owner declares whole-project completion; deferred, not waived.'
+pg_marker='OPENFARM_PG_BIN|initdb|pg_ctl|helpers/[A-Za-z0-9_./-]*postgres'
+fail_closed() {
+  printf 'FAIL CLOSED: %s\n' "$1" >&2
+  return 2
+}
+classify_test() {
+  local path=$1
+  case "$path" in
+    scripts/test-local-ci.sh) printf selftest; return ;;
+    scripts/test-local-ci-regression.mjs) printf node; return ;;
+    tests/node/pause-control-rtc.test.ts)
+      printf 'deferred:DEFERRED/NOT_RUN actual RTC integration, owner-held acceptance'; return ;;
+    tests/unit/api-v1-contract.test.ts)
+      printf 'deferred:runs under the Postgres suite'; return ;;
+    *_test.go)
+      printf 'unsupported:Go has no exact-file runner; not run, not covered'; return ;;
+    tests/node/*/* | tools/rtsp-ingest/supervisor/*/*) ;;
+    tests/node/*.test.ts | tests/unit/pause-authority-tooling.test.ts | \
+      tests/unit/pause-authority-timeout.test.ts | \
+      tests/helpers/kobralink-rtc/cdp-body.test.ts | \
+      tools/rtsp-ingest/supervisor/*.test.ts)
+      if grep -Eq "$pg_marker" "$path"; then printf 'deferred:Postgres-dependent'; else printf node; fi
+      return ;;
+    tests/unit/*.test.ts | infra/sandbox/docs-drift.test.ts)
+      if grep -Eq "$pg_marker" "$path"; then printf 'deferred:Postgres-dependent'; else printf vitest; fi
+      return ;;
+  esac
+  printf 'deferred:outside the exact-file unit gate (acceptance, E2E, journey, Go, RTSP or simulator)'
+}
+safe_path() {
+  [[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && $1 != *..* ]]
+}
+changed_tests() {
+  local plan=0
+  local -a only=()
+  if [[ ${1:-} == --plan ]]; then plan=1; shift; fi
+  while [[ ${1:-} == --only ]]; do
+    (($# >= 2)) && safe_path "$2" || { fail_closed "unsafe --only path $(printf '%q' "${2:-}")."; return; }
+    only+=("$2"); shift 2
+  done
+  (($# == 2)) || { printf '%s\n' 'Usage: bash scripts/test-local-ci.sh --changed-tests [--plan] [--only <path>]... <base-sha> <head-sha>' >&2; return 2; }
+  local base=$1 head=$2 sha merge_base
+  for sha in "$base" "$head"; do
+    if [[ ! $sha =~ ^[0-9a-f]{40}$ || $sha =~ ^0+$ ]] || ! git -C "$root" cat-file -e "$sha^{commit}" 2>/dev/null; then
+      fail_closed "unknown base or head commit $(printf '%q' "$sha"); refusing to guess a test selection."
+      return
+    fi
+  done
+  merge_base=$(git -C "$root" merge-base "$base" "$head") || { fail_closed 'base and head share no history.'; return; }
+  cd "$root"
+  local list
+  list=$(mktemp "${TMPDIR:-/tmp}/open3d-changed-tests.XXXXXXXX")
+  # Renames count as additions; deletions are skipped.
+  if ! git diff --name-only -z --no-renames --diff-filter=d "$merge_base" "$head" -- > "$list"; then
+    rm -f "$list"; fail_closed 'git diff failed.'; return
+  fi
+  local -a node_files=() vitest_files=() selftest=() report=()
+  local path kind wanted in_scope
+  while IFS= read -r -d '' path; do
+    case "$path" in
+      *.test.ts | *.test.mjs | *.test.js | *.spec.ts | *_test.go | scripts/test-*) ;;
+      *) continue ;;
+    esac
+    if ((${#only[@]})); then
+      in_scope=0
+      for wanted in "${only[@]}"; do if [[ $path == "$wanted" ]]; then in_scope=1; fi; done
+      ((in_scope)) || continue
+    fi
+    # Node's test runner expands globs and Vitest treats arguments as filters.
+    if ! safe_path "$path"; then
+      rm -f "$list"; fail_closed "unsafe test path $(printf '%q' "$path")."; return
+    fi
+    if [[ ! -f $path || -L $path ]] || [[ ! $(git ls-tree "$head" -- "$path") =~ ^100(644|755)\ blob\  ]]; then
+      rm -f "$list"; fail_closed "changed test $path is not a regular file at head and in the worktree."; return
+    fi
+    kind=$(classify_test "$path")
+    case "$kind" in
+      node) node_files+=("$path") ;;
+      vitest) vitest_files+=("$path") ;;
+      selftest) selftest+=("$path") ;;
+    esac
+    report+=("$kind $path")
+  done < "$list"
+  rm -f "$list"
+  printf 'Changed-test selection %s..%s\n' "$merge_base" "$head"
+  if ((!${#report[@]})); then
+    if ((${#only[@]})); then
+      report=("SKIPPED: none of ${only[*]} was added or modified; no test ran.")
+    else
+      report=('SKIPPED: no test file was added or modified; no unit test ran.')
+    fi
+  fi
+  printf '%s\n' "${report[@]}" "$held_acceptance"
+  if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+    { printf '### Changed-test selection\n\n'; printf -- '- `%s`\n' "${report[@]}"
+      printf '\n%s\n' "$held_acceptance"; } >> "$GITHUB_STEP_SUMMARY"
+  fi
+  ((plan)) && return 0
+  if ((${#vitest_files[@]})); then
+    local listed
+    listed=$(mktemp "${TMPDIR:-/tmp}/open3d-vitest-list.XXXXXXXX")
+    npx --no-install vitest list --filesOnly --json="$listed" "${vitest_files[@]}" || { rm -f "$listed"; return 1; }
+    # Vitest arguments are substring filters: prove they select exactly these files.
+    node --input-type=module - "$root" "$listed" "${vitest_files[@]}" <<'EOF' || { rm -f "$listed"; return 1; }
+import { readFileSync } from 'node:fs';
+import { relative, resolve } from 'node:path';
+const [root, listed, ...expected] = process.argv.slice(2);
+const entries = JSON.parse(readFileSync(listed, 'utf8'));
+if (!Array.isArray(entries) || entries.some(entry => typeof entry?.file !== 'string')) {
+  throw new Error('Unrecognised vitest list output');
+}
+const actual = [...new Set(entries.map(entry => relative(root, resolve(root, entry.file))))].sort();
+const wanted = [...expected].sort();
+if (JSON.stringify(actual) !== JSON.stringify(wanted)) {
+  throw new Error(`Vitest selected ${JSON.stringify(actual)}, expected exactly ${JSON.stringify(wanted)}`);
+}
+EOF
+    rm -f "$listed"
+    npx --no-install vitest run "${vitest_files[@]}" || return
+  fi
+  if ((${#node_files[@]})); then
+    node --test --test-concurrency=1 --test-timeout=120000 --test-force-exit "${node_files[@]}" || return
+  fi
+  if ((${#selftest[@]})); then
+    bash "$root/scripts/test-local-ci.sh" || return
+  fi
+  return 0
+}
+if [[ ${1:-} == --changed-tests ]]; then
+  shift
+  changed_tests "$@"
+  exit
+fi
+if (($#)); then
+  printf '%s\n' 'Usage: bash scripts/test-local-ci.sh [--changed-tests [--plan] [--only <path>]... <base-sha> <head-sha>]' >&2
+  exit 2
+fi
+
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/open3d-local-ci-test.XXXXXXXX")
 fake_modules=0
 if [[ ! -d "$root/node_modules" ]]; then

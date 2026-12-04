@@ -84,7 +84,9 @@ export function recordFromRow(row: ResinLedgerRow): ResinLedgerRecord | null {
             }
           : row.kind === 'film'
             ? { kind: 'film', layers: row.layers, source: row.source }
-            : { kind: 'lcd', hours: row.hours, source: row.source },
+            : row.kind === 'lcd'
+              ? { kind: 'lcd', hours: row.hours, source: row.source }
+              : null,
   )
   return parsed.success
     ? { id: row.id, recordedAt: row.recordedAt, entry: parsed.data }

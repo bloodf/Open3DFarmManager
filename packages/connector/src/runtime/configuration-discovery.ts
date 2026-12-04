@@ -13,6 +13,13 @@ import { startDiscoveryScan } from './background-discovery.ts'
 
 export type DiscoveryScanner = typeof discoverPrinters
 
+/**
+ * Marks the deadline branch. A scan that settled without a usable result is
+ * a failure, never a timeout: only the expiry of the deadline itself may be
+ * reported as one.
+ */
+const DEADLINE = Symbol('configuration-discovery-deadline')
+
 /** Signed sessions always supply the runtime network policy. */
 export async function scanConfigurationDiscovery(
   _authority: ConfigurationAuthority,
@@ -36,11 +43,11 @@ export async function scanConfigurationDiscovery(
   try {
     const results = await Promise.race([
       work,
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), DISCOVERY_TIMEOUT_MS)
+      new Promise<typeof DEADLINE>((resolve) => {
+        timer = setTimeout(() => resolve(DEADLINE), DISCOVERY_TIMEOUT_MS)
       }),
     ])
-    if (results === null)
+    if (results === DEADLINE)
       return { request_id: requestId, ok: false, reason: 'timeout' }
     const unique = new Map<string, DiscoveryPrinterValue>()
     for (const result of results) {

@@ -33,10 +33,7 @@ describe('Elegoo Jupiter 2 catalog record', () => {
   it('cites official ELEGOO sources for every stated fact', () => {
     expect(entry.sources).toEqual([
       'https://www.elegoo.com/products/elegoo-jupiter-2',
-      'https://download.elegoo.com/04%20LCD%20Printer/25%20Jupiter%202/User%20Manual/Jupiter%202-User%20Manual-EN-20260903-V1.pdf',
       'https://wiki.elegoo.com/jupiter/jupiter-2',
-      'https://wiki.elegoo.com/faq/jupiter-2',
-      'https://wiki.elegoo.com/en/software/matrix/how-to-connect-an-lcd-printer-to-the-matrix-app',
     ])
     for (const source of entry.sources) {
       expect(source).toMatch(/^https:\/\/([a-z0-9-]+\.)*elegoo\.com\//)

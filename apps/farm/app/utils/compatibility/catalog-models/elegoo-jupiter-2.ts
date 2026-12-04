@@ -1,16 +1,11 @@
 // Elegoo Jupiter 2, resin MSLA.
 //
-// Evidence comes from official ELEGOO pages only. The product page and the
-// ELEGOO user manual page "3D Printer Tech Specs" give the build volume
-// (302 × 162 × 300 mm), the 16K panel with 20 × 26 μm XY resolution and the
-// COB light source with a Fresnel collimating lens; the same manual states
-// USB and Wi-Fi connectivity. The ELEGOO wiki lists the Fresnel lens, the LCD
-// screen and the Wi-Fi module as service parts, and documents that the
-// printer is driven remotely through the ELEGOO Matrix app and the SatelLite
-// slicer.
+// The repository's resin catalog attributes the specifications to ELEGOO's
+// product page. The ELEGOO wiki also lists a Wi-Fi module and Fresnel lens
+// among this model's service parts.
 //
-// ELEGOO publishes no printer-side protocol or port for this model. Wi-Fi and
-// USB are network hardware only, so the protocol stays unverified and no
+// No official printer-side protocol or port was found. Wi-Fi and USB describe
+// connectivity only, so the protocol stays unverified and no
 // capability is claimed: nothing here was observed on hardware.
 import type { FleetModel } from '../fleet-catalog'
 
@@ -27,10 +22,7 @@ export const catalogEntry: FleetModel = {
   protocolGrade: 'unverified',
   sources: [
     'https://www.elegoo.com/products/elegoo-jupiter-2',
-    'https://download.elegoo.com/04%20LCD%20Printer/25%20Jupiter%202/User%20Manual/Jupiter%202-User%20Manual-EN-20260903-V1.pdf',
     'https://wiki.elegoo.com/jupiter/jupiter-2',
-    'https://wiki.elegoo.com/faq/jupiter-2',
-    'https://wiki.elegoo.com/en/software/matrix/how-to-connect-an-lcd-printer-to-the-matrix-app',
   ],
   capabilities: [],
 }

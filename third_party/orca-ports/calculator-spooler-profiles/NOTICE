@@ -1,0 +1,17 @@
+orca_print_calculator
+Copyright (c) 2026 bloodf
+SPDX-License-Identifier: MIT
+Ported from bloodf/orca_print_calculator@6c72bfbb161a3f6a34e0a970b5d88d45de6f44cc
+Source: src/orca_print_calculator/core.py (_invert_profiles, read_spooler_files, _read_small_json, SPOOLER_FILES, JSON_FILE_CAP)
+License: MIT. See LICENSE in this directory.
+
+Deviations (packages/shared/src/orca-calculator/calculator-spooler-profiles.ts):
+- No disk reads. Callers supply one record per Spooler file: absent (is_file false),
+  unreadable (read failed), or file with sizeBytes and a parsed-JSON outcome.
+- normalize_base_url is not repeated; spooler_settings.json `spoolman_url` is returned as an
+  explicit `needs-normalization` candidate for the base-URL policy port.
+- Iteration follows JavaScript own-key order (integer-like keys ascending first), not file order;
+  first-id-wins conflicts can differ from the Python file order.
+- Profile keys made of non-ASCII digit-like characters are refused instead of mirroring
+  Python int()/isdigit() behaviour; ids beyond Number.MAX_SAFE_INTEGER are refused.
+- Port-only bounds: at most 10000 ids and 50000 printer presets per section.

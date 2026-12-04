@@ -99,6 +99,15 @@ test('an unusable speed or flow gives a note and no arguments', () => {
   }
 })
 
+test('a blank flow blocks a speed-only change until 100 is typed', () => {
+  assert.deepEqual(factorRequest('120', ''), { note: FLOW_NOTE })
+  assert.deepEqual(factorRequest('', '100'), { note: SPEED_NOTE })
+  assert.deepEqual(factorRequest('100', '100'), {
+    speedPct: 100,
+    flowPct: 100,
+  })
+})
+
 test('the stated factor limits match what the command schema accepts', () => {
   const schema = (speed: number, flow: number) =>
     accepted('set_factor', { speed_pct: speed, flow_pct: flow })

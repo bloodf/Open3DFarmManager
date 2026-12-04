@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+// SPDX-License-Identifier: GPL-3.0-only
+// Ported from bloodf/spooler@084e3da36b57d3cbe24fe173d6a4cb448cba7030, plugin/spooler/stats.py.
+import { ref, watch } from 'vue'
+import {
+  REPORT_PERIODS,
+  loadConsumptionReport,
+  type ConsumptionReport,
+} from '../../utils/spool-reports-reference.ts'
 import Button from '../../components/ui/Button.vue'
 import EmptyState from '../../components/ui/EmptyState.vue'
 import ErrorState from '../../components/ui/ErrorState.vue'
@@ -36,11 +43,40 @@ interface InventoryReport {
 
 const report = ref<InventoryReport | null>(null)
 
-async function load(farmId: string) {
-  report.value = await featureFetch<InventoryReport>(
-    farmId,
-    'reports/inventory',
-  )
+const period = ref('30')
+const consumption = ref<ConsumptionReport>({ kind: 'unavailable' })
+
+async function load(
+  farmId: string,
+  current: () => boolean,
+  signal: AbortSignal,
+) {
+  report.value = null
+  consumption.value = { kind: 'unavailable' }
+  const selectedPeriod = period.value
+  await Promise.all([
+    (async () => {
+      const inventory = await featureFetch<InventoryReport>(
+        farmId,
+        'reports/inventory',
+        { signal },
+      )
+      if (current()) report.value = inventory
+    })(),
+    loadConsumptionReport({
+      fetchUsage: () =>
+        featureFetch<unknown>(farmId, 'usage', {
+          signal,
+          query: { limit: 1000 },
+        }),
+      current,
+      publish: (value) => {
+        consumption.value = value
+      },
+      period: selectedPeriod,
+      now: Date.now(),
+    }),
+  ])
 }
 
 const page = useSpoolFeaturePage(load)
@@ -56,6 +92,18 @@ const {
   statusMessage,
   selectFarm,
 } = page
+
+watch(period, () => {
+  void page.reload()
+})
+watch(
+  farmId,
+  () => {
+    report.value = null
+    consumption.value = { kind: 'unavailable' }
+  },
+  { flush: 'sync' },
+)
 
 const columns = [
   { id: 'material', label: 'Material' },
@@ -114,6 +162,66 @@ const columns = [
           </a>
         </li>
       </ul>
+    </FeaturePanel>
+
+    <FeaturePanel
+      title="Consumo registrado"
+      description="Somente leitura. Totais calculados a partir dos registros autorizados desta farm."
+    >
+      <label for="consumption-period">Período do consumo</label>
+      <select id="consumption-period" v-model="period">
+        <option
+          v-for="option in REPORT_PERIODS"
+          :key="option.value"
+          :value="option.value"
+        >
+          {{ option.label }}
+        </option>
+      </select>
+      <p v-if="loading" role="status">Carregando consumo…</p>
+      <p v-else-if="consumption.kind === 'unavailable'" role="status">
+        Consumo não informado. Os registros estão indisponíveis, inválidos ou
+        incompletos.
+      </p>
+      <template v-else>
+        <p>
+          Período:
+          {{
+            consumption.start === 0
+              ? 'Início do histórico'
+              : formatStamp(consumption.start)
+          }}
+          até {{ formatStamp(consumption.end) }}.
+        </p>
+        <p>Total no período: {{ formatGrams(consumption.grams) }}.</p>
+        <p>
+          Taxa média nas últimas quatro semanas, ajustada à idade do histórico,
+          com mínimo de uma semana. Semanas e ano seguem o fuso local deste
+          navegador.
+        </p>
+        <p v-if="!consumption.rates.length">
+          Nenhum consumo registrado nas últimas quatro semanas.
+        </p>
+        <ul v-else aria-label="Taxas semanais por bobina">
+          <li v-for="rate in consumption.rates" :key="rate.spoolId">
+            Bobina {{ rate.spoolId }}: {{ formatGrams(rate.grams) }}/semana
+          </li>
+        </ul>
+        <FeatureTable
+          caption="Totais semanais registrados, independentes do período selecionado"
+          :columns="[
+            { id: 'start', label: 'Início da semana' },
+            { id: 'end', label: 'Fim da semana (exclusivo)' },
+            { id: 'grams', label: 'Consumo (g)' },
+          ]"
+        >
+          <tr v-for="week in consumption.weeks" :key="week.start">
+            <td>{{ formatStamp(week.start) }}</td>
+            <td>{{ formatStamp(week.end) }}</td>
+            <td>{{ formatGrams(week.grams) }}</td>
+          </tr>
+        </FeatureTable>
+      </template>
     </FeaturePanel>
 
     <div v-if="loading" aria-busy="true">

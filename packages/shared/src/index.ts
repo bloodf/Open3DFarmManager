@@ -11,5 +11,12 @@ export type { Logger, LogLevel } from './log.ts'
 
 export { checkCompatibility } from './print-file/compatibility.ts'
 
-export { cylinder_mesh, triangle_normal } from './orca-embedder/embedder-cylinder.ts'
-export type { CylinderMesh, CylinderTriangle, CylinderVertex } from './orca-embedder/embedder-cylinder.ts'
+export {
+  cylinder_mesh,
+  triangle_normal,
+} from './orca-embedder/embedder-cylinder.ts'
+export type {
+  CylinderMesh,
+  CylinderTriangle,
+  CylinderVertex,
+} from './orca-embedder/embedder-cylinder.ts'

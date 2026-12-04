@@ -5,7 +5,15 @@ import type {
 
 type Material = NonNullable<PrinterState['materials']>[number]
 
-/** Convert Moonraker's total filament length using the one selected spool. */
+/**
+ * Convert Moonraker's total filament length using the one selected spool.
+ *
+ * A material slot may be blank: `PrinterState` accepts an empty slot to mean
+ * "no tool identified" (the same rule `activeSpoolsFromMaterials` applies).
+ * Such a slot carries no tool identity, so the usage keeps the `unknown`
+ * identity the ambiguous cases use. An empty tool name would break the
+ * `FilamentUsage` contract and cost the farm its whole snapshot.
+ */
 export function moonrakerFilamentUsage(
   millimetres: number,
   materials: readonly Material[] | undefined,
@@ -23,8 +31,9 @@ export function moonrakerFilamentUsage(
     diameter !== undefined && density !== undefined
       ? (millimetres * Math.PI * (diameter / 2) ** 2 * density) / 1000
       : undefined
+  const slot = material?.slot
   return {
-    tool: material?.slot ?? 'unknown',
+    tool: slot ? slot : 'unknown',
     millimetres,
     ...(grams === undefined || !Number.isFinite(grams) ? {} : { grams }),
   }

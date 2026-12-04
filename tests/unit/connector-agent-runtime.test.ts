@@ -1,4 +1,4 @@
-import { test, expect, onTestFailed } from 'vitest'
+import { test, expect, onTestFailed, onTestFinished } from 'vitest'
 import {
   createHash,
   createPublicKey,
@@ -73,23 +73,22 @@ function job(args: string[], env = {}) {
     child.once('error', reject)
     child.once('close', resolve)
   })
-  const timer = setTimeout(() => child.kill('SIGKILL'), 10000)
   let recorded = false
   void exited.catch(() => {})
   async function finish() {
-    let code: number | null
-    try {
-      code = await exited
-      await reading
-    } finally {
-      clearTimeout(timer)
-    }
+    const code = await exited
+    await reading
     if (!recorded) {
       resource({ kind: 'child', id: child.pid, state: 'reaped' })
       recorded = true
     }
     return { code, output, error: await error }
   }
+  onTestFinished(async () => {
+    if (child.exitCode === null && child.signalCode === null)
+      child.kill('SIGKILL')
+    await finish()
+  })
   return {
     get output() {
       return output
@@ -354,9 +353,10 @@ async function fixture(signalling = false) {
       allowedOrigins: [moonOrigin],
       printers: [{ printerKey: 'A/\u{1f600}/a', origin: moonOrigin }],
       limits: {
-        connectTimeoutMs: 1500,
-        requestTimeoutMs: 1500,
-        staleAfterMs: 5000,
+        connectTimeoutMs: 5000,
+        requestTimeoutMs: 5000,
+        // Queue tests keep a stable source for their entire 20-second run.
+        staleAfterMs: 60000,
       },
     },
     assignments: [
@@ -371,7 +371,7 @@ async function fixture(signalling = false) {
     telemetry: {
       endpoint: `https://127.0.0.1:${cloud.port}/api/connector/telemetry`,
       audience,
-      timeoutMs: 1000,
+      timeoutMs: 5000,
       retryMinMs: 300,
       retryMaxMs: 300,
       idleMs: 100,

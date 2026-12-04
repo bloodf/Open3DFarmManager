@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from 'vue'
 import Button from '../../components/ui/Button.vue'
 import EmptyState from '../../components/ui/EmptyState.vue'
 import ErrorState from '../../components/ui/ErrorState.vue'
@@ -8,6 +16,7 @@ import Skeleton from '../../components/ui/Skeleton.vue'
 import StatusBadge from '../../components/ui/StatusBadge.vue'
 import ColorSwatch from '../../components/spool-library/ColorSwatch.vue'
 import SpoolArt from '../../components/spool-library/SpoolArt.vue'
+import SelectedSpoolDetail from '../../components/spool-library/SelectedSpoolDetail.vue'
 import ConfirmDeleteDialog from '../../components/spool-library/ConfirmDeleteDialog.vue'
 import SpoolFormDialog from '../../components/spool-library/SpoolFormDialog.vue'
 import SpoolLibraryShell from '../../components/spool-library/SpoolLibraryShell.vue'
@@ -80,6 +89,42 @@ const deleteBusy = ref(false)
 const deleteError = ref('')
 
 const archivingId = ref<number | null>(null)
+const selectedSpoolId = ref<number | null>(null)
+const selectedAvailable = ref(false)
+const unavailableSpools = reactive(new Set<number>())
+function detailAvailability(id: number, available: boolean) {
+  if (id !== selectedSpoolId.value) return
+  selectedAvailable.value = available
+  if (available) unavailableSpools.delete(id)
+  else unavailableSpools.add(id)
+}
+let selectedTrigger: HTMLElement | null = null
+function selectSpoolDetail(spool: SpoolItem, event?: Event) {
+  if (selectedSpoolId.value === spool.id) return
+  selectedTrigger =
+    event && event.currentTarget instanceof HTMLElement
+      ? event.currentTarget
+      : null
+  selectedAvailable.value = false
+  selectedSpoolId.value = spool.id
+}
+async function closeSpoolDetail() {
+  selectedSpoolId.value = null
+  await nextTick()
+  selectedTrigger?.focus()
+}
+
+function availableForAction(spool: SpoolItem | null): boolean {
+  return (
+    !!spool &&
+    !unavailableSpools.has(spool.id) &&
+    (spool.id !== selectedSpoolId.value || selectedAvailable.value) &&
+    canWrite.value &&
+    !loadingList.value &&
+    !listError.value &&
+    spools.value.some((item) => item.id === spool.id && !item.archived)
+  )
+}
 
 let listController: AbortController | undefined
 let scopeController = new AbortController()
@@ -143,6 +188,8 @@ async function loadCatalogOptions() {
 
 async function loadSpools() {
   if (!farmId.value) return
+  selectedSpoolId.value = null
+  selectedAvailable.value = false
   const request = scope()
   listController?.abort()
   const signal = (listController = new AbortController()).signal
@@ -160,6 +207,8 @@ async function loadSpools() {
     )
     if (!request.current() || signal.aborted) return
     spools.value = response.items
+    if (!response.items.some((item) => item.id === selectedSpoolId.value))
+      selectedSpoolId.value = null
     total.value = response.total
     canWrite.value = response.canWrite
     canImport.value = response.canImport
@@ -191,6 +240,7 @@ function openCreate() {
 }
 
 function openEdit(spool: SpoolItem) {
+  if (!availableForAction(spool)) return
   editingSpool.value = spool
   formError.value = ''
   formOpen.value = true
@@ -200,6 +250,7 @@ async function saveSpool(payload: Record<string, unknown>) {
   if (!farmId.value || formBusy.value) return
   const request = scope()
   const editingId = editingSpool.value?.id
+  if (editingId !== undefined && !availableForAction(editingSpool.value)) return
   formBusy.value = true
   formError.value = ''
   try {
@@ -244,6 +295,7 @@ async function saveSpool(payload: Record<string, unknown>) {
 }
 
 function openUseMeasure(spool: SpoolItem, mode: 'use' | 'measure') {
+  if (!availableForAction(spool)) return
   actionSpool.value = spool
   actionMode.value = mode
   actionError.value = ''
@@ -254,7 +306,13 @@ async function handleUse(payload: {
   use_weight?: number
   use_length?: number
 }) {
-  if (!farmId.value || !actionSpool.value || actionBusy.value) return
+  if (
+    !farmId.value ||
+    !actionSpool.value ||
+    actionBusy.value ||
+    !availableForAction(actionSpool.value)
+  )
+    return
   const request = scope()
   const id = actionSpool.value.id
   actionBusy.value = true
@@ -286,7 +344,13 @@ async function handleUse(payload: {
 }
 
 async function handleMeasure(payload: { weight: number }) {
-  if (!farmId.value || !actionSpool.value || actionBusy.value) return
+  if (
+    !farmId.value ||
+    !actionSpool.value ||
+    actionBusy.value ||
+    !availableForAction(actionSpool.value)
+  )
+    return
   const request = scope()
   const id = actionSpool.value.id
   actionBusy.value = true
@@ -318,7 +382,13 @@ async function handleMeasure(payload: { weight: number }) {
 }
 
 async function toggleArchive(spool: SpoolItem) {
-  if (!farmId.value || archivingId.value !== null) return
+  if (
+    !farmId.value ||
+    archivingId.value !== null ||
+    !canWrite.value ||
+    (!spool.archived && !availableForAction(spool))
+  )
+    return
   const request = scope()
   archivingId.value = spool.id
   listError.value = ''
@@ -351,13 +421,20 @@ async function toggleArchive(spool: SpoolItem) {
 }
 
 function openDelete(spool: SpoolItem) {
+  if (!availableForAction(spool)) return
   deletingSpool.value = spool
   deleteError.value = ''
   deleteOpen.value = true
 }
 
 async function confirmDelete() {
-  if (!farmId.value || !deletingSpool.value || deleteBusy.value) return
+  if (
+    !farmId.value ||
+    !deletingSpool.value ||
+    deleteBusy.value ||
+    !availableForAction(deletingSpool.value)
+  )
+    return
   const request = scope()
   deleteBusy.value = true
   deleteError.value = ''
@@ -412,6 +489,10 @@ watch(
     scopeController.abort()
     scopeController = new AbortController()
     listController?.abort()
+    selectedSpoolId.value = null
+    selectedAvailable.value = false
+    selectedTrigger = null
+    unavailableSpools.clear()
     spools.value = []
     filaments.value = []
     vendors.value = []
@@ -720,27 +801,42 @@ onBeforeUnmount(() => {
             </div>
           </dl>
 
+          <div class="card-actions">
+            <Button
+              :aria-label="`Ver detalhes da bobina #${spool.id}`"
+              :aria-expanded="selectedSpoolId === spool.id"
+              aria-controls="selected-spool-detail"
+              @click="selectSpoolDetail(spool, $event)"
+              >Ver detalhes</Button
+            >
+          </div>
           <div v-if="canWrite" class="card-actions">
             <Button
+              :disabled="!availableForAction(spool)"
               :aria-label="`Registrar uso da bobina #${spool.id}`"
               @click="openUseMeasure(spool, 'use')"
             >
               Registrar uso
             </Button>
             <Button
+              :disabled="!availableForAction(spool)"
               :aria-label="`Pesar bobina #${spool.id}`"
               @click="openUseMeasure(spool, 'measure')"
             >
               Pesar
             </Button>
             <Button
+              :disabled="!availableForAction(spool)"
               :aria-label="`Editar bobina #${spool.id}`"
               @click="openEdit(spool)"
             >
               Editar
             </Button>
             <Button
-              :disabled="archivingId === spool.id"
+              :disabled="
+                archivingId === spool.id ||
+                (!spool.archived && !availableForAction(spool))
+              "
               :aria-label="
                 spool.archived
                   ? `Desarquivar bobina #${spool.id}`
@@ -752,6 +848,7 @@ onBeforeUnmount(() => {
             </Button>
             <Button
               class="danger"
+              :disabled="!availableForAction(spool)"
               :aria-label="`Excluir bobina #${spool.id}`"
               @click="openDelete(spool)"
             >
@@ -761,6 +858,15 @@ onBeforeUnmount(() => {
         </article>
       </div>
     </section>
+
+    <SelectedSpoolDetail
+      v-if="farmId && selectedSpoolId !== null"
+      :key="`${farmId}:${selectedSpoolId}`"
+      :farm-id="farmId"
+      :spool-id="selectedSpoolId"
+      @availability="detailAvailability"
+      @close="closeSpoolDetail"
+    />
 
     <SpoolFormDialog
       v-model="formOpen"

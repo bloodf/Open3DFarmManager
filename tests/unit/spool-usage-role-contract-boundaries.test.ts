@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { Sql } from 'postgres'
-import { SPOOL_USAGE_ROLES, validateSpoolUsageRole } from '../../apps/farm/server/services/spool-usage-role'
+import {
+  SPOOL_USAGE_ROLES,
+  validateSpoolUsageRole,
+} from '../../apps/farm/server/services/spool-usage-role'
 
-type Call = { text: string, values: unknown[] }
+type Call = { text: string; values: unknown[] }
 
-function recordingSql(rows: unknown[]): { sql: Sql, calls: Call[] } {
+function recordingSql(rows: unknown[]): { sql: Sql; calls: Call[] } {
   const calls: Call[] = []
   const sql = ((strings: TemplateStringsArray, ...values: unknown[]) => {
     calls.push({ text: strings.join('$?').replace(/\s+/g, ' '), values })
@@ -24,8 +27,12 @@ describe('spool usage role contract boundaries', () => {
   it('rejects column-level REFERENCES grants, not only table-level ones', async () => {
     const { text } = await recordedQuery()
     // has_table_privilege(...,'REFERENCES') is false when only GRANT REFERENCES (col) exists.
-    expect(text).toContain(`has_any_column_privilege(current_user,c.oid,'REFERENCES')`)
-    expect(text).not.toContain(`has_table_privilege(current_user,c.oid,'REFERENCES')`)
+    expect(text).toContain(
+      `has_any_column_privilege(current_user,c.oid,'REFERENCES')`,
+    )
+    expect(text).not.toContain(
+      `has_table_privilege(current_user,c.oid,'REFERENCES')`,
+    )
   })
 
   it('keeps the remaining forbidden privileges, ownership and elevated attributes checked', async () => {
@@ -33,7 +40,7 @@ describe('spool usage role contract boundaries', () => {
     for (const fragment of [
       `has_table_privilege(current_user,c.oid,'TRUNCATE')`,
       `has_table_privilege(current_user,c.oid,'TRIGGER')`,
-      'pg_has_role(current_user,c.relowner,\'MEMBER\')',
+      "pg_has_role(current_user,c.relowner,'MEMBER')",
       'r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls',
       'rolcanlogin',
       `NOT has_column_privilege(current_user,'farm.spools','farm_id','UPDATE')`,
@@ -74,7 +81,9 @@ describe('spool usage role contract boundaries', () => {
     ['no rows', []],
   ])('fails closed when the check returns %s', async (_label, rows) => {
     const { sql } = recordingSql(rows)
-    await expect(validateSpoolUsageRole(sql)).rejects.toThrow('Invalid spool usage database role')
+    await expect(validateSpoolUsageRole(sql)).rejects.toThrow(
+      'Invalid spool usage database role',
+    )
   })
 
   it('accepts only an explicit true result', async () => {

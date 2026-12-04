@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import { libraryPreflightView } from '../../utils/library-preflight-view.ts'
 import { formatNumber, formatWeight } from '../../utils/ui-format.ts'
 import {
   formatDuration,
@@ -10,7 +12,8 @@ import {
 } from '../../utils/library-view.ts'
 import FarmSpool from '../spool-art/FarmSpool.vue'
 
-defineProps<{ metadata: LibraryMetadata }>()
+const props = defineProps<{ metadata: LibraryMetadata }>()
+const preparation = computed(() => libraryPreflightView(props.metadata))
 </script>
 
 <template>
@@ -74,9 +77,31 @@ defineProps<{ metadata: LibraryMetadata }>()
       <dd class="num">{{ formatNumber(metadata.layerHeight) }} mm</dd>
     </div>
   </dl>
+  <section
+    class="preparation"
+    aria-label="Avisos de preparação do arquivo"
+    aria-live="polite"
+  >
+    <h3>Avisos de preparação do arquivo</h3>
+    <p>{{ preparation.summary }}</p>
+    <ul v-if="preparation.warnings.length">
+      <li v-for="warning in preparation.warnings" :key="warning">
+        {{ warning }}
+      </li>
+    </ul>
+    <p>{{ preparation.preset }}</p>
+    <p>{{ preparation.scope }}</p>
+  </section>
 </template>
 
 <style scoped>
+.preparation {
+  margin-top: var(--ops-space-4);
+  overflow-wrap: anywhere;
+}
+.preparation h3 {
+  font-size: inherit;
+}
 .meta {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));

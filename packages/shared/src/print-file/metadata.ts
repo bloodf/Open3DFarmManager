@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { readGcodePreflight } from './orca-preflight/structural.ts'
 import {
   parseGcodeMetadata,
   readGcodeMetadata,
@@ -14,6 +15,31 @@ const ToolMetadata = z.object({
 })
 
 export const PrintFileMetadata = z.object({
+  preparation: z
+    .discriminatedUnion('status', [
+      z.object({
+        revision: z.literal(1),
+        status: z.literal('checked'),
+        findings: z
+          .array(
+            z.object({
+              severity: z.literal('warning'),
+              code: z.enum([
+                'missing-config-block',
+                'missing-thumbnail',
+                'non-png-thumbnail',
+              ]),
+            }),
+          )
+          .max(3),
+      }),
+      z.object({
+        revision: z.literal(1),
+        status: z.literal('unavailable'),
+        reason: z.enum(['invalid-size', 'read-failed', 'short-read']),
+      }),
+    ])
+    .optional(),
   slicer: z.string().optional(),
   slicerVersion: z.string().optional(),
   printerModel: z.string().optional(),
@@ -101,7 +127,10 @@ export function fromGcodeMetadata(meta: GcodeMetadata): PrintFileMetadata {
 export async function readLibraryGcodeMetadata(
   source: GcodeByteSource,
 ): Promise<PrintFileMetadata> {
-  return fromGcodeMetadata(await readGcodeMetadata(source))
+  return {
+    ...fromGcodeMetadata(await readGcodeMetadata(source)),
+    preparation: { revision: 1, ...(await readGcodePreflight(source)) },
+  }
 }
 
 /** Parses bounded G-code header/footer text into the library shape. */

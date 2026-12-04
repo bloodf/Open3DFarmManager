@@ -1,0 +1,8 @@
+Ported from bloodf/orca_organizer@c22d4d34cf408bccfe095c7208592604d95680ac
+Source: https://github.com/bloodf/orca_organizer/blob/c22d4d34cf408bccfe095c7208592604d95680ac/shape_arrange.py, _enclosed
+Copyright (C) 2026 Heitor Ramon
+Upstream SPDX-License-Identifier: GPL-3.0-or-later
+
+This port supports non-empty rectangular boolean masks up to 1,000,000 cells.
+Numeric NumPy masks, empty dimensions, UI and runtime integration are not supported.
+The accompanying LICENSE is the upstream license.

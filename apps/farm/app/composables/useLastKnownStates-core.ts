@@ -40,7 +40,8 @@ export type LastKnownState = {
   groupName?: string | null
   location?: string | null
   sortOrder?: number | null
-  state: LastKnownPrinterState['state']
+  /** The status summary also publishes `unknown`; the stored states do not. */
+  state: LastKnownPrinterState['state'] | 'unknown'
   alarms?: LastKnownPrinterState['alarms']
   progress: number | undefined
   temperatures: {

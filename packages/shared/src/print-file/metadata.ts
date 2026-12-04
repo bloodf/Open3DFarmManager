@@ -97,6 +97,46 @@ export function fromGcodeMetadata(meta: GcodeMetadata): PrintFileMetadata {
   }
 }
 
+export type LibraryToolMetadata = z.infer<typeof ToolMetadata>
+
+/** One project tool slot; undefined fields leave the G-code value in place. */
+export type ProjectToolFields = {
+  [K in keyof LibraryToolMetadata]?: LibraryToolMetadata[K] | undefined
+}
+
+/**
+ * Merges 3MF project tool fields onto the plate G-code tools by position only:
+ * project filament id `i + 1` and G-code `tools[tool.index]` both land on
+ * index `i`. The result is as long as the longer list; at each index the
+ * G-code fields stay and only project fields that are defined replace them.
+ * With no project filaments, a project nozzle alone describes index 0.
+ * Nothing is matched by material or colour and nothing is reordered.
+ */
+export function mergeProjectTools(
+  gcodeTools: readonly LibraryToolMetadata[] | undefined,
+  project: {
+    nozzleDiameter?: number | undefined
+    filaments: readonly Omit<ProjectToolFields, 'nozzleDiameter'>[]
+  },
+): LibraryToolMetadata[] | undefined {
+  const { nozzleDiameter } = project
+  const projectTools: ProjectToolFields[] = project.filaments.length
+    ? project.filaments.map((filament) => ({ ...filament, nozzleDiameter }))
+    : nozzleDiameter !== undefined
+      ? [{ nozzleDiameter }]
+      : []
+  const base = gcodeTools ?? []
+  const length = Math.max(base.length, projectTools.length)
+  const tools: LibraryToolMetadata[] = []
+  for (let i = 0; i < length; i++) {
+    const tool: LibraryToolMetadata = { ...base[i] }
+    for (const [key, value] of Object.entries(projectTools[i] ?? {}))
+      if (value !== undefined) (tool as Record<string, unknown>)[key] = value
+    tools.push(tool)
+  }
+  return tools.length ? tools : undefined
+}
+
 /** Reads a G-code source with readGcodeMetadata and returns the library shape. */
 export async function readLibraryGcodeMetadata(
   source: GcodeByteSource,

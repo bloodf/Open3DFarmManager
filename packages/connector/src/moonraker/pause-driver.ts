@@ -805,8 +805,50 @@ export function openFixedMoonrakerPause(input: {
     }
   }
   /**
+   * One fresh read of the printer's own readiness and print state on this
+   * connection. It publishes nothing, so the attempt keeps the single
+   * observation the dispatcher admitted it with. Missing, malformed or stale
+   * evidence, a retired attempt and cancellation all throw instead of
+   * answering, so the caller never sees a default or cached state.
+   */
+  async function freshPrintState(deadline: number) {
+    const result = await request(11, queryWire(11), deadline)
+    const snapshot = Snapshot.parse(result)
+    const received = now()
+    current()
+    if (received >= deadline || snapshot.eventtime <= sourceTime)
+      throw failure()
+    sourceTime = snapshot.eventtime
+    return Object.freeze({
+      ready: snapshot.status.webhooks.state === 'ready',
+      printState: snapshot.status.print_stats.state,
+    })
+  }
+  /**
+   * The U1 fan port writes only while the printer is ready and no job owns it,
+   * as the pinned upstream `cmd_fan` does. One fresh read decides it: nothing
+   * is cached, defaulted to idle or retried, and a cancelled command never
+   * reaches the read. `cancelled` is the same stopped printer the other U1
+   * state-dependent guards admit.
+   */
+  async function u1FanAdmitted(signal: AbortSignal): Promise<boolean> {
+    try {
+      if (signal.aborted) return false
+      const state = await freshPrintState(lifetimeDeadline)
+      return (
+        !signal.aborted &&
+        state.ready &&
+        ['standby', 'complete', 'cancelled'].includes(state.printState)
+      )
+    } catch {
+      return false
+    }
+  }
+  /**
    * Named fans, LEDs and pins: the name is checked against the object list
-   * before the single write; a refusal sends nothing and is never retried.
+   * before the single write; a refusal sends nothing and is never retried. A
+   * declared U1 fan additionally needs the fresh idle evidence above, decided
+   * before any fan script is built for the wire.
    */
   async function output(
     action: ExtendedControlAction,
@@ -821,6 +863,14 @@ export function openFixedMoonrakerPause(input: {
       stop()
       await closed
       throw dispatchError(error)
+    }
+    if (u1 && action === 'set_fan' && !(await u1FanAdmitted(request.signal))) {
+      stop()
+      await closed
+      throw new DriverRefusalError(
+        'state',
+        'Snapmaker U1 fan requires a ready idle printer',
+      )
     }
     extended = action
     return send(extendedWire(action, args), request, 5000)

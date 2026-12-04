@@ -47,8 +47,13 @@ export function describeLegacyBody(
   try {
     if (JSON.parse(raw) === null) out.jsonNull = true
   } catch {
-    const failure = pyJsonDecodeError(raw)
-    if (failure) out.error = failure.msg
+    try {
+      const failure = pyJsonDecodeError(raw, 1000)
+      if (failure) out.error = failure.msg
+    } catch (error) {
+      // Deeply nested invalid bodies retain no decode message.
+      if (!(error instanceof RangeError)) throw error
+    }
   }
   return out
 }

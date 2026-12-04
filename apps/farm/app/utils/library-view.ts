@@ -97,15 +97,33 @@ export function nozzleError(value: string): string | undefined {
     : 'Informe um diâmetro entre 0,1 e 10 mm.'
 }
 
+// Rows come over the wire, so a declared type is not proof of a value.
+const isAmount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0
+
+const isText = (value: unknown): value is string =>
+  typeof value === 'string' && value !== ''
+
+const isRecord = (value: unknown): value is object =>
+  typeof value === 'object' && value !== null
+
+/** Unreadable entries stay as empty tools: positions are tool numbers. */
+const toolList = (metadata: LibraryMetadata): LibraryTool[] =>
+  Array.isArray(metadata?.tools)
+    ? metadata.tools.map((tool) => (isRecord(tool) ? tool : {}))
+    : []
+
 export function formatDuration(seconds: number | undefined): string {
+  // Checked before rounding, which would turn null or -1 into zero minutes.
   return (
     sharedDuration(
-      seconds === undefined ? undefined : Math.round(seconds / 60) * 60,
+      isAmount(seconds) ? Math.round(seconds / 60) * 60 : undefined,
     ) ?? 'não informado'
   )
 }
 
 export function formatBytes(bytes: number): string {
+  if (!isAmount(bytes)) return 'não informado'
   if (bytes < 1024) return `${bytes} B`
   const units = ['KiB', 'MiB', 'GiB', 'TiB']
   let value = bytes
@@ -118,35 +136,40 @@ export function formatBytes(bytes: number): string {
 }
 
 export function totalGrams(metadata: LibraryMetadata): number | undefined {
-  const grams = (metadata.tools ?? []).flatMap((tool) =>
-    tool.filamentGrams === undefined ? [] : [tool.filamentGrams],
-  )
-  return grams.length
-    ? Math.round(grams.reduce((sum, g) => sum + g, 0) * 10) / 10
-    : undefined
+  const grams = toolList(metadata)
+    .map((tool) => tool.filamentGrams)
+    .filter(isAmount)
+  const total = Math.round(grams.reduce((sum, g) => sum + g, 0) * 10) / 10
+  return grams.length && Number.isFinite(total) ? total : undefined
 }
 
 export const nozzles = (metadata: LibraryMetadata): number[] => [
   ...new Set(
-    (metadata.tools ?? []).flatMap((tool) =>
-      tool.nozzleDiameter === undefined ? [] : [tool.nozzleDiameter],
-    ),
+    toolList(metadata)
+      .map((tool) => tool.nozzleDiameter)
+      .filter(isAmount)
+      .filter((diameter) => diameter > 0),
   ),
 ]
 
 export const materials = (metadata: LibraryMetadata) =>
-  (metadata.tools ?? []).flatMap((tool) =>
-    tool.filamentType || tool.filamentColour
-      ? [{ type: tool.filamentType, colour: tool.filamentColour }]
-      : [],
-  )
+  toolList(metadata).flatMap((tool) => {
+    const type = isText(tool.filamentType) ? tool.filamentType : undefined
+    const colour = isText(tool.filamentColour) ? tool.filamentColour : undefined
+    return type || colour ? [{ type, colour }] : []
+  })
 
 /** Only a six-digit hex colour is painted; the text is always shown too. */
 export const safeColour = (colour: string | undefined) =>
-  colour && /^#[0-9a-f]{6}$/i.test(colour) ? colour : undefined
+  isText(colour) && /^#[0-9a-f]{6}$/i.test(colour) ? colour : undefined
 
+/** An unknown location is never presented as server storage. */
 export const locationLabel = (mode: StorageMode) =>
-  mode === 'connector' ? 'Connector' : 'Servidor'
+  mode === 'connector'
+    ? 'Connector'
+    : mode === 'server'
+      ? 'Servidor'
+      : 'não informado'
 
 export function versionStatus(version: LibraryVersion): string {
   if (version.purgedAt !== null) return 'arquivo removido'
@@ -154,7 +177,10 @@ export function versionStatus(version: LibraryVersion): string {
   return 'disponível'
 }
 
-/** "Compatível com": hides only the files the printer's profile blocks. */
+/**
+ * "Compatível com": hides only the files the printer's profile blocks. With a
+ * profile to compare against, only G-code and 3MF can be offered.
+ */
 export function compatibleWith(
   items: readonly LibraryItem[],
   profile: PrinterProfile | undefined,
@@ -162,9 +188,14 @@ export function compatibleWith(
   const { model, nozzleDiameterMm } = profile?.effective.values ?? {}
   if (!profile || !model) return [...items]
   return items.filter(({ latest }) => {
-    if (latest.kind === 'resin') return false
+    if (latest.kind !== 'gcode' && latest.kind !== '3mf') return false
+    const tools = latest.metadata?.tools
     const result = checkCompatibility(
-      { ...latest.metadata, format: latest.kind },
+      {
+        ...latest.metadata,
+        tools: Array.isArray(tools) ? toolList(latest.metadata) : undefined,
+        format: latest.kind,
+      },
       {
         model,
         compatibleModels: profile.effective.compatibleModels,
@@ -208,6 +239,15 @@ export type UploadInput = {
   agentId?: string
 }
 
+/** A 201 only counts when it says which version now exists. */
+const hasVersionIdentity = (version: Partial<LibraryVersion> | undefined) =>
+  isRecord(version) &&
+  isText(version.id) &&
+  isText(version.itemId) &&
+  Number.isSafeInteger(version.versionNumber) &&
+  version.versionNumber! > 0 &&
+  isRecord(version.metadata)
+
 /** fetch has no upload progress, so the bytes go through XMLHttpRequest. */
 export function uploadFile(
   input: UploadInput,
@@ -235,8 +275,10 @@ export function uploadFile(
       } catch {
         body = undefined
       }
-      if (xhr.status === 201)
-        resolve(body as { version: LibraryVersion; deduplicated: boolean })
+      const created = body as
+        { version: LibraryVersion; deduplicated: boolean } | undefined
+      if (xhr.status === 201 && hasVersionIdentity(created?.version))
+        resolve(created!)
       else reject(new Error('Não foi possível enviar o arquivo.'))
     }
     xhr.send(input.file)

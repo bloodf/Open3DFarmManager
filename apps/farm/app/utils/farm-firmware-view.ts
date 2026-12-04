@@ -9,13 +9,16 @@ export function firmwareView(
   firmware?: FirmwareStatus,
   identityFirmware?: string | null,
 ) {
+  const current =
+    firmware?.current?.trim() || identityFirmware?.trim() || 'não identificado'
+  const latest = firmware?.latest?.trim() || undefined
+  const updateAvailable = firmware?.updateAvailable === true
   return {
-    current:
-      firmware?.current?.trim() ||
-      identityFirmware?.trim() ||
-      'não identificado',
-    latest: firmware?.latest?.trim() || undefined,
-    updateAvailable: firmware?.updateAvailable === true,
+    current,
+    // The update flag can come from another component: never offer the running
+    // version as the update.
+    latest: updateAvailable && latest === current ? undefined : latest,
+    updateAvailable,
     components: firmware?.components ?? [],
   }
 }

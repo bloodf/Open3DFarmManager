@@ -1924,7 +1924,7 @@ export async function startMoonrakerMock(
     const device = powerDevices.get(name)
     if (!device) return { error: `Unknown device ${name}` }
     if (method === 'machine.device_power.get_device')
-      return { result: { device: name, status: device.status } }
+      return { result: { [name]: device.status } }
     const action = params.action
     const next =
       action === 'toggle'
@@ -1938,7 +1938,7 @@ export async function startMoonrakerMock(
     const result = setPowerDevices([name], next)
     if (typeof result.error === 'string' && !(name in result))
       return { error: result.error }
-    return { result: { device: name, status: device.status } }
+    return { result: { [name]: device.status } }
   }
 
   function getDirectoryResult(rawPath: string) {

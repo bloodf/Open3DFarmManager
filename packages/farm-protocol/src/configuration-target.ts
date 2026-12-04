@@ -350,9 +350,34 @@ export type ConfigurationImmutableTarget = z.infer<
   typeof ConfigurationImmutableTarget
 >
 
+/**
+ * The target as the wire carries it. `undefined` is not a JSON value, so a
+ * field explicitly set to `undefined` is exactly as absent as a missing field
+ * once the target is encoded. Mirrors `JSON.stringify`: undefined object
+ * properties are dropped and undefined array items become null.
+ */
+function wireProjection(value: unknown): unknown {
+  if (Array.isArray(value))
+    return value.map((item) =>
+      item === undefined ? null : wireProjection(item),
+    )
+  if (value === null || typeof value !== 'object') return value
+  const projected: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (item === undefined) continue
+    projected[key] = wireProjection(item)
+  }
+  return projected
+}
+
+/**
+ * The identity of one target. It depends only on the wire-visible content of
+ * the target, so the browser and the Connector hash the same printer to the
+ * same digest even when one of them left an optional field unset in memory.
+ */
 export async function configurationTargetHash(input: unknown): Promise<string> {
   return configurationHash(
     CONFIGURATION_DOMAINS.targetHash,
-    canonicalize(ConfigurationTarget.parse(input)),
+    canonicalize(wireProjection(ConfigurationTarget.parse(input))),
   )
 }

@@ -12,6 +12,9 @@ import {
 import type { ObservedPrinterIdentity } from '../../utils/compatibility/match'
 
 const props = defineProps<{
+  configuredLabel?: string
+  connectionLabel?: string
+  stateLabel?: string
   identity?: ObservedPrinterIdentity | null
   firmware?: FirmwareStatus
 }>()
@@ -23,6 +26,9 @@ const firmware = computed(() =>
 
 <template>
   <div>
+    <p v-if="configuredLabel">Nome configurado: {{ configuredLabel }}</p>
+    <p v-if="connectionLabel">{{ connectionLabel }}</p>
+    <p v-if="stateLabel">Último estado informado: {{ stateLabel }}</p>
     <p v-if="identity?.vendor?.trim()">
       Fabricante informado: {{ identity.vendor.trim() }}
     </p>

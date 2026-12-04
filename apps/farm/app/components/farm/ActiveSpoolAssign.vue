@@ -12,10 +12,12 @@ import {
 import FarmSpool from '../spool-art/FarmSpool.vue'
 import FarmMaterials from '../FarmMaterials.vue'
 import type { SpoolSummary } from '../../../../../packages/farm-protocol/src/inventory.ts'
+import { selectionChange } from '../../utils/orca-farm-materials/selection.ts'
 import {
-  pickerSpools,
-  selectionChange,
-} from '../../utils/orca-farm-materials/selection.ts'
+  assignmentOptionLabel,
+  assignmentSpoolOptions,
+  availableAssignmentValue,
+} from '../../utils/assignment-spool-options.ts'
 import { safeWriteStored, sameSlots } from '../../utils/spool-form-state.ts'
 
 const props = defineProps<{
@@ -36,6 +38,7 @@ const emit = defineEmits<{
 
 const draft = ref<Record<string, string>>({})
 const errors = ref<Record<string, string>>({})
+const staleDrafts = ref<Record<string, boolean>>({})
 const assignments = ref<Record<string, number>>({})
 
 function readStored(): Record<string, number> {
@@ -58,9 +61,19 @@ function syncDraft() {
   const next: Record<string, string> = {}
   for (const slot of props.slots) {
     const id = assignments.value[slot]
-    next[slot] = id === undefined ? '' : String(id)
+    next[slot] = props.availableSpools
+      ? availableAssignmentValue(id, options.value)
+      : id === undefined
+        ? ''
+        : String(id)
   }
   draft.value = next
+  staleDrafts.value = Object.fromEntries(
+    props.slots.map((slot) => [
+      slot,
+      assignments.value[slot] !== undefined && next[slot] === '',
+    ]),
+  )
 }
 
 onMounted(() => {
@@ -103,7 +116,22 @@ const disabled = computed(
   () => props.busy === true || props.moonrakerManaged === true,
 )
 
-const options = computed(() => pickerSpools(props.availableSpools ?? []))
+const options = computed(() =>
+  assignmentSpoolOptions(props.availableSpools ?? []),
+)
+watch(options, () => {
+  if (!props.availableSpools) return
+  for (const slot of props.slots) {
+    const value = draft.value[slot] ?? ''
+    if (
+      value &&
+      availableAssignmentValue(Number(value), options.value) !== value
+    ) {
+      draft.value[slot] = ''
+      staleDrafts.value[slot] = true
+    }
+  }
+})
 function pick(slot: string, event: Event) {
   if (
     disabled.value ||
@@ -117,9 +145,17 @@ function pick(slot: string, event: Event) {
     assignments.value,
     options.value,
   )
-  if (result.kind !== 'ok') {
+  if (
+    result.kind !== 'ok' ||
+    (event.target.value !== '' &&
+      availableAssignmentValue(Number(event.target.value), options.value) !==
+        event.target.value)
+  ) {
     errors.value[slot] = 'Bobina indisponível ou já atribuída a outra bandeja.'
-    event.target.value = String(assignments.value[slot] ?? '')
+    event.target.value = availableAssignmentValue(
+      assignments.value[slot],
+      options.value,
+    )
     return
   }
   delete errors.value[slot]
@@ -130,7 +166,7 @@ function pick(slot: string, event: Event) {
 }
 
 function save(slot: string) {
-  if (disabled.value) return
+  if (disabled.value || staleDrafts.value[slot]) return
   const raw = draft.value[slot]?.trim() ?? ''
   const next = { ...assignments.value }
   if (!raw) delete next[slot]
@@ -139,6 +175,8 @@ function save(slot: string) {
     if (
       !Number.isSafeInteger(id) ||
       id < 1 ||
+      (props.availableSpools !== undefined &&
+        availableAssignmentValue(id, options.value) !== raw) ||
       Object.entries(next).some(([key, value]) => key !== slot && value === id)
     ) {
       errors.value[slot] =
@@ -165,23 +203,42 @@ function save(slot: string) {
       <label :for="`pick-${printerKey}-${slotKey}`"
         >Bobina para {{ label }}</label
       >
+      <ul
+        v-if="options.length"
+        :aria-label="`Bobinas disponíveis para ${label}`"
+        class="assignment-candidates"
+      >
+        <li v-for="spool in options" :key="spool.spoolId">
+          <FarmSpool
+            :color="spool.colorHex ? `#${spool.colorHex}` : null"
+            :fraction="
+              spool.remainingPercent === undefined
+                ? null
+                : spool.remainingPercent / 100
+            "
+            :size="32"
+          />
+          <span
+            >{{ assignmentOptionLabel(spool)
+            }}<template
+              v-if="
+                Object.entries(assignments).some(
+                  ([key, id]) => key !== slotKey && id === spool.spoolId,
+                )
+              "
+            >
+              · Já atribuída a outra bandeja</template
+            ></span
+          >
+        </li>
+      </ul>
       <select
         :id="`pick-${printerKey}-${slotKey}`"
-        :value="assignments[slotKey] ?? ''"
+        :value="availableAssignmentValue(assignments[slotKey], options)"
         :disabled="disabled || !availableSpools"
         @change="pick(slotKey, $event)"
       >
         <option value="">Nenhuma bobina</option>
-        <option
-          v-if="
-            assignments[slotKey] &&
-            !options.some((s) => s.spoolId === assignments[slotKey])
-          "
-          :value="assignments[slotKey]"
-          disabled
-        >
-          Bobina selecionada indisponível
-        </option>
         <option
           v-for="spool in options"
           :key="spool.spoolId"
@@ -192,15 +249,20 @@ function save(slot: string) {
             )
           "
         >
-          {{ spool.name || spool.material || 'Bobina' }} #{{ spool.spoolId }} ·
-          {{ spool.colorHex ? `#${spool.colorHex}` : 'Cor não informada' }} ·
-          {{
-            spool.remainingGrams === null
-              ? 'Quantidade desconhecida'
-              : `${spool.remainingGrams} g`
-          }}
+          {{ assignmentOptionLabel(spool) }}
         </option>
       </select>
+      <p
+        v-if="
+          availableSpools &&
+          assignments[slotKey] &&
+          !availableAssignmentValue(assignments[slotKey], options)
+        "
+        role="status"
+      >
+        Bobina #{{ assignments[slotKey] }} indisponível no inventário atual. A
+        atribuição salva permanece até você alterá-la.
+      </p>
       <p
         v-if="
           assignments[slotKey] &&
@@ -253,6 +315,7 @@ function save(slot: string) {
         <input
           :id="`spool-slot-${printerKey}-${slot}`"
           v-model="draft[slot]"
+          @input="staleDrafts[slot] = false"
           type="text"
           inputmode="numeric"
           pattern="[0-9]*"
@@ -262,7 +325,11 @@ function save(slot: string) {
           :aria-describedby="`spool-slot-help-${printerKey}`"
         />
         <span v-if="errors[slot]" role="alert">{{ errors[slot] }}</span>
-        <button type="button" :disabled="disabled" @click="save(slot)">
+        <button
+          type="button"
+          :disabled="disabled || staleDrafts[slot]"
+          @click="save(slot)"
+        >
           Salvar
         </button>
       </li>
@@ -275,6 +342,9 @@ function save(slot: string) {
 </template>
 
 <style scoped>
+.assignment-candidates span {
+  overflow-wrap: anywhere;
+}
 .active-spool-assign {
   margin: 1rem 0;
 }

@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { connectKobraX } from '../../packages/connector/src/kobra-x/index.ts'
 import { createKobraXControl } from '../../packages/connector/src/kobra-x/control.ts'
 import { createKobraXFacts } from '../../packages/connector/src/kobra-x/facts.ts'
+import { parseKobraXReport } from '../../packages/connector/src/kobra-x/requests.ts'
 import {
   bookKobraXUsage,
   createKobraXBookingLedger,
@@ -725,7 +726,24 @@ test('E16.21 upload without a readable result is received, not success', async (
   t.after(uninstallNetworkGuard)
   const mock = await startKobraXMock({ reportIntervalMs: 0 })
   t.after(() => mock.close())
-  const facts = createKobraXFacts()
+  const facts = createKobraXFacts({
+    upload: { address, httpPort: mock.httpPort },
+  })
+  // The token comes from the reply to this session's own info query.
+  facts.report(
+    parseKobraXReport('info', {
+      action: 'report',
+      msgid: 'info-query',
+      state: 'done',
+      code: 200,
+      data: {
+        urls: {
+          fileUploadurl: `http://${address}:${mock.httpPort}/gcode_upload?s=${mock.credentials.token}`,
+        },
+      },
+    }),
+    { infoQuery: true },
+  )
   const control = createKobraXControl({
     requests: { send: () => assert.fail('upload sends no MQTT request') },
     facts,

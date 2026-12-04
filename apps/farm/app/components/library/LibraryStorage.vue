@@ -15,8 +15,13 @@ defineProps<{
   locations: readonly LibraryLocation[]
   usedBytes?: number
   canManage: boolean
+  pending?: boolean
+  recovery?: 'confirmed' | 'unknown' | null
 }>()
-const emit = defineEmits<{ (e: 'change-mode', mode: StorageMode): void }>()
+const emit = defineEmits<{
+  (e: 'change-mode', mode: StorageMode): void
+  (e: 'reconcile'): void
+}>()
 const next = ref<StorageMode | ''>('')
 </script>
 
@@ -24,12 +29,13 @@ const next = ref<StorageMode | ''>('')
   <section class="storage" aria-labelledby="library-storage">
     <h2 id="library-storage" class="ops-title">Armazenamento</h2>
     <p>
-      Modo atual: <strong>{{ locationLabel(mode) }}</strong>.
-      {{
+      {{ recovery === 'unknown' ? 'Último modo confirmado' : 'Modo atual' }}:
+      <strong>{{ locationLabel(mode) }}</strong>.
+      <template v-if="recovery !== 'unknown'">{{
         mode === 'connector'
           ? 'O servidor não guarda o arquivo; o Connector escolhido o guarda.'
           : 'O servidor guarda os arquivos novos.'
-      }}
+      }}</template>
       Cota: {{ formatBytes(quotaBytes)
       }}<template v-if="usedBytes !== undefined">
         (em uso: {{ formatBytes(usedBytes) }})</template
@@ -47,17 +53,39 @@ const next = ref<StorageMode | ''>('')
     <form
       v-if="canManage"
       class="mode"
-      @submit.prevent="next && emit('change-mode', next)"
+      :aria-busy="pending || undefined"
+      @submit.prevent="
+        !pending && !recovery && next && emit('change-mode', next)
+      "
     >
       <label for="library-mode">Modo para novos envios</label>
-      <select id="library-mode" v-model="next">
+      <select
+        id="library-mode"
+        v-model="next"
+        :disabled="pending || !!recovery"
+      >
         <option value="">Escolha um modo</option>
         <option value="connector">Connector (padrão)</option>
         <option value="server">Servidor</option>
       </select>
-      <Button type="submit" :disabled="!next || next === mode"
+      <Button
+        type="submit"
+        :disabled="pending || !!recovery || !next || next === mode"
         >Alterar modo</Button
       >
+      <p v-if="pending" role="status">
+        Consultando ou alterando modo de armazenamento…
+      </p>
+      <p v-if="recovery && !pending" role="status">
+        {{
+          recovery === 'confirmed'
+            ? 'Alteração confirmada. Atualize os dados antes de fazer outra alteração.'
+            : 'Resultado da alteração desconhecido. Novas alterações estão bloqueadas até consultar o modo atual.'
+        }}
+      </p>
+      <Button v-if="recovery" :disabled="pending" @click="emit('reconcile')">
+        Consultar modo atual
+      </Button>
       <p>
         A mudança vale só para envios futuros. Os arquivos atuais ficam onde
         estão, sem migração.

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ReplaySend } from '../../utils/replay-live.ts'
 import { formatDateTime } from '../../utils/ui-format.ts'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import Dialog from '../ui/Dialog.vue'
 import Button from '../ui/Button.vue'
 import DataTable from '../ui/DataTable.vue'
@@ -63,6 +63,24 @@ const status = ref('')
 const selectedVersion = ref('')
 const plate = ref('1')
 const pendingDelete = ref('')
+type DeleteOperation = { state: 'pending' } | { state: 'unknown' }
+const deleteOperations = ref(new Map<string, DeleteOperation>())
+const operationPrefix = () => JSON.stringify([props.farmId, props.item?.id])
+const currentOperations = computed(() =>
+  [...deleteOperations.value].filter(([key]) =>
+    key.startsWith(operationPrefix() + '/'),
+  ),
+)
+const deleting = computed(() =>
+  currentOperations.value.some(([, op]) => op.state === 'pending'),
+)
+const deleteOutcomeUnknown = computed(() =>
+  currentOperations.value.some(([, op]) => op.state === 'unknown'),
+)
+const uncertainDeleteMessage =
+  'Não foi possível confirmar a exclusão. Atualize o histórico para verificar a situação da versão.'
+const deleteStatus = ref<HTMLElement | null>(null)
+let detailContext = 0
 const replaying = ref(false)
 type ReplayableVersion = LibraryVersion & { kind: 'gcode' | '3mf' }
 const replayVersion = ref<ReplayableVersion>()
@@ -145,6 +163,11 @@ async function load() {
   const request = ++loadRequest
   const item = props.item
   const farmId = props.farmId
+  const unknownAtStart = currentOperations.value.filter(
+    ([, op]) => op.state === 'unknown',
+  )
+  versions.value = []
+  selectedVersion.value = ''
   if (!item) {
     loading.value = false
     return
@@ -162,6 +185,12 @@ async function load() {
       props.farmId !== farmId
     )
       return
+    if (!body || !Array.isArray(body.versions))
+      throw new Error('Invalid versions response')
+    for (const [key, op] of unknownAtStart) {
+      if (deleteOperations.value.get(key) === op)
+        deleteOperations.value.delete(key)
+    }
     versions.value = body.versions
     selectedVersion.value = body.versions[0]?.id ?? ''
     plate.value = '1'
@@ -180,31 +209,112 @@ async function load() {
 watch(
   () => [open.value, props.item?.id, props.farmId] as const,
   ([isOpen]) => {
+    detailContext += 1
     status.value = ''
+    error.value = ''
+    versions.value = []
+    selectedVersion.value = ''
+    replaying.value = false
+    replayVersion.value = undefined
+    replayItemId.value = ''
     pendingDelete.value = ''
+    if (deleting.value) status.value = 'Excluindo versão…'
+    else if (deleteOutcomeUnknown.value) error.value = uncertainDeleteMessage
     if (isOpen) void load()
     else {
       loadRequest += 1
       loading.value = false
     }
   },
+  { flush: 'sync' },
 )
 
 async function remove(id: string) {
+  const itemId = props.item?.id
+  const farmId = props.farmId
+  const context = detailContext
+  const key = JSON.stringify([farmId, itemId]) + '/' + id
+  if (
+    !open.value ||
+    !itemId ||
+    !props.canManage ||
+    deleteOutcomeUnknown.value ||
+    pendingDelete.value !== id ||
+    deleting.value ||
+    !versions.value.some(
+      (version) => version.id === id && version.deletedAt === null,
+    )
+  )
+    return
+  deleteOperations.value.set(key, { state: 'pending' })
   error.value = ''
+  status.value = 'Excluindo versão…'
+  const isCurrent = () =>
+    open.value &&
+    detailContext === context &&
+    props.farmId === farmId &&
+    props.item?.id === itemId
   try {
-    await $fetch(`/api/farms/${props.farmId}/library/versions/${id}`, {
-      method: 'DELETE',
-      retry: 0,
-      timeout: 15_000,
-    })
+    const result = await $fetch<{ deleted: boolean; deletedAt: number }>(
+      `/api/farms/${farmId}/library/versions/${id}`,
+      { method: 'DELETE', retry: 0, timeout: 15_000 },
+    )
+    if (result?.deleted !== true || typeof result.deletedAt !== 'number')
+      throw new Error('Invalid deletion response')
+    deleteOperations.value.delete(key)
+    if (props.farmId === farmId) emit('changed')
+    if (!isCurrent()) {
+      if (open.value && props.farmId === farmId && props.item?.id === itemId) {
+        status.value = ''
+        await load()
+      }
+      return
+    }
     status.value =
       'Versão excluída. O arquivo é removido após o período de retenção.'
     pendingDelete.value = ''
-    emit('changed')
     await load()
-  } catch {
-    error.value = 'Não foi possível excluir a versão. Tente novamente.'
+    if (isCurrent()) {
+      await nextTick()
+      if (isCurrent()) deleteStatus.value?.focus()
+    }
+  } catch (cause: unknown) {
+    // ofetch exposes the HTTP response status and Nitro's JSON error payload.
+    const response =
+      cause && typeof cause === 'object' && 'response' in cause
+        ? cause.response
+        : undefined
+    const code =
+      response && typeof response === 'object' && 'status' in response
+        ? response.status
+        : undefined
+    const refused = code === 401 || code === 403 || code === 409
+    if (refused) deleteOperations.value.delete(key)
+    else deleteOperations.value.set(key, { state: 'unknown' })
+    if (!open.value || props.farmId !== farmId || props.item?.id !== itemId)
+      return
+    status.value = ''
+    pendingDelete.value = ''
+    const data =
+      cause && typeof cause === 'object' && 'data' in cause
+        ? cause.data
+        : undefined
+    const message =
+      data &&
+      typeof data === 'object' &&
+      'message' in data &&
+      typeof data.message === 'string'
+        ? data.message
+        : undefined
+    if (!refused) error.value = uncertainDeleteMessage
+    else if (message) error.value = message
+    else if (code === 401)
+      error.value = 'Entre novamente para usar a biblioteca.'
+    else if (code === 403)
+      error.value = 'Seu papel nesta farm não permite esta ação.'
+    else
+      error.value =
+        'Esta versão está em uso por um trabalho de impressão ativo ou com resultado incerto. Tente novamente quando o trabalho terminar.'
   }
 }
 async function uploaded() {
@@ -224,10 +334,15 @@ async function uploaded() {
       :can-manage="canManage"
       @changed="metadataSaved"
     />
-    <p v-if="status" role="status">{{ status }}</p>
+    <p v-if="status" ref="deleteStatus" role="status" tabindex="-1">
+      {{ status }}
+    </p>
     <p v-if="error && !loading && versions.length" role="alert" class="error">
       {{ error }}
     </p>
+    <Button v-if="deleteOutcomeUnknown && !loading" @click="load"
+      >Atualizar histórico</Button
+    >
     <div v-if="loading" aria-busy="true"><Skeleton /><Skeleton /></div>
     <ErrorState
       v-else-if="error && !versions.length"
@@ -292,14 +407,20 @@ async function uploaded() {
             "
           >
             <template v-if="pendingDelete === row.id">
-              <Button class="ops-danger" @click="remove(row.id)"
+              <Button
+                class="ops-danger"
+                :disabled="deleting"
+                @click="remove(row.id)"
                 >Confirmar exclusão</Button
               >
-              <Button @click="pendingDelete = ''">Cancelar</Button>
+              <Button :disabled="deleting" @click="pendingDelete = ''"
+                >Cancelar</Button
+              >
             </template>
             <Button
               v-else
               class="ops-danger"
+              :disabled="deleting || deleteOutcomeUnknown"
               :aria-label="`Excluir versão ${row.cells.number}`"
               @click="pendingDelete = row.id"
               >Excluir</Button

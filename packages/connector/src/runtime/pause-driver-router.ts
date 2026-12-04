@@ -224,8 +224,9 @@ export function createPauseDriverRouter(config: {
   const anycubicFirmware = new WeakMap<PrinterBinding, string>()
   const anycubicQualified =
     config.anycubicQualifiedWrites ?? ANYCUBIC_QUALIFIED_WRITES
-  // KobraLink bindings are read-only handles with no command mapping, so they
-  // resolve to no binding here and advertise nothing.
+  // A KobraLink binding is a locally provisioned command handle, not a
+  // read-only snapshot: it advertises the bridge's own extended control list
+  // and is served by the KobraLink driver.
   function controls(binding: PrinterBinding): readonly ExtendedControlAction[] {
     const mapping = readPrinterBinding(binding)
     if (!mapping) return []

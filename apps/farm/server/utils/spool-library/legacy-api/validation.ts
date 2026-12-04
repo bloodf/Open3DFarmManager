@@ -30,7 +30,8 @@ type Checked<T> = { ok: true; value: T } | { ok: false; issue: Issue }
 const bad = <T>(issue: Issue): Checked<T> => ({ ok: false, issue })
 const good = <T>(value: T): Checked<T> => ({ ok: true, value })
 
-const NUMBER = /^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*$/
+// A dot must separate the two digit runs, or a long bad input backtracks.
+const NUMBER = /^\s*[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*$/
 const SPECIAL = /^\s*[+-]?(inf|infinity|nan)\s*$/i
 
 /** pydantic `float` in lax mode, plus a finite-number guard. */
@@ -219,29 +220,42 @@ export function parseIsoUtcMs(
   return Number.isSafeInteger(ms) && ms >= 0 ? ms : null
 }
 
+/** 9999-12-31T23:59:59.999Z, the last instant upstream can represent. */
+const MAX_DATETIME_MS = 253_402_300_799_999
+
+/** Unix seconds or milliseconds; `input` is echoed as the client sent it. */
+function fromTimestamp(
+  loc: Loc,
+  input: unknown,
+  timestamp: number,
+): Checked<number> {
+  const ms = Math.trunc(
+    Math.abs(timestamp) >= 2e10 ? timestamp : timestamp * 1000,
+  )
+  if (!Number.isFinite(timestamp) || ms > MAX_DATETIME_MS)
+    return bad({
+      type: 'datetime_parsing',
+      loc,
+      msg: 'Input should be a valid datetime, dates after 9999 are not supported as unix timestamps',
+      input,
+      ctx: { error: 'dates after 9999 are not supported as unix timestamps' },
+    })
+  if (ms < 0 || !Number.isSafeInteger(ms))
+    return bad({
+      type: 'datetime_parsing',
+      loc,
+      msg: 'Input should be a valid datetime',
+      input,
+    })
+  return good(ms)
+}
+
 /** pydantic `datetime` in lax mode -> UTC milliseconds. */
 export function asDateTime(loc: Loc, input: unknown): Checked<number> {
-  if (typeof input === 'number') {
-    if (!Number.isFinite(input))
-      return bad({
-        type: 'datetime_parsing',
-        loc,
-        msg: 'Input should be a valid datetime, dates after 9999 are not supported as unix timestamps',
-        input,
-        ctx: { error: 'dates after 9999 are not supported as unix timestamps' },
-      })
-    const ms = Math.trunc(Math.abs(input) >= 2e10 ? input : input * 1000)
-    if (ms < 0 || !Number.isSafeInteger(ms))
-      return bad({
-        type: 'datetime_parsing',
-        loc,
-        msg: 'Input should be a valid datetime',
-        input,
-      })
-    return good(ms)
-  }
+  if (typeof input === 'number') return fromTimestamp(loc, input, input)
   if (typeof input === 'string') {
-    if (/^[+-]?\d+(\.\d+)?$/.test(input)) return asDateTime(loc, Number(input))
+    if (/^[+-]?\d+(\.\d+)?$/.test(input))
+      return fromTimestamp(loc, input, Number(input))
     const ms = parseIsoUtcMs(input, false)
     if (ms !== null) return good(ms)
     const err =
@@ -444,9 +458,9 @@ function checkExtraMap(
       },
     ]
   const issues: Issue[] = []
-  const out: Record<string, string | null> = {}
+  const out: [string, string | null][] = []
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (value === null || typeof value === 'string') out[key] = value
+    if (value === null || typeof value === 'string') out.push([key, value])
     else
       issues.push({
         type: 'string_type',
@@ -455,7 +469,8 @@ function checkExtraMap(
         input: value,
       })
   }
-  return issues.length ? issues : out
+  // `fromEntries` keeps `__proto__` as a key; assignment would drop it.
+  return issues.length ? issues : Object.fromEntries(out)
 }
 
 /** Order body issues by declared field position (pydantic validates in order). */

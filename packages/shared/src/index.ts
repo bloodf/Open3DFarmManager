@@ -10,3 +10,10 @@ export { createLogger, redact } from './log.ts'
 export type { Logger, LogLevel } from './log.ts'
 
 export { checkCompatibility } from './print-file/compatibility.ts'
+
+export { vented_box_mesh } from './orca-embedder/embedder-vented-box.ts'
+export type {
+  VentedBoxMesh,
+  VentedBoxTriangle,
+  VentedBoxVertex,
+} from './orca-embedder/embedder-vented-box.ts'

@@ -1,0 +1,3 @@
+Ported from bloodf/orca_print_calculator@6c72bfbb161a3f6a34e0a970b5d88d45de6f44cc, src/orca_print_calculator/core.py, _plate and parse_slice_info.
+
+This port accepts explicitly supplied parsed plate records instead of parsing XML or reading an archive. It applies explicit limits and refuses malformed numeric records instead of silently treating them as missing. It does not perform runtime I/O.

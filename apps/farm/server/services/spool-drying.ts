@@ -94,8 +94,9 @@ async function body(req: Request): Promise<Record<string, unknown>> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      void reader.cancel().catch(() => {})
+      // Reject first: cancelling settles the pending read as a finished upload.
       reject(createError({ status: 408, message: 'Tempo de envio esgotado.' }))
+      void reader.cancel().catch(() => {})
     }, 5000)
   })
   try {

@@ -74,9 +74,7 @@ const totalRows = computed(() => [
             <dd>{{ value }}</dd>
           </div>
         </dl>
-        <p v-if="!rows.length" role="status">
-          Nenhum trabalho finalizado registrado.
-        </p>
+        <p v-if="!rows.length" role="status">Nenhum trabalho registrado.</p>
         <template v-else>
           <div
             class="history-scroll"

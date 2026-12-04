@@ -1,5 +1,6 @@
 import { record } from './discovery.ts'
 import { isKobraXActivePhase } from './facts.ts'
+import { isKobraXJobAction } from './job-actions.ts'
 import { reportRefusal, type KobraXReport } from './requests.ts'
 
 export const kobraXQueries = {
@@ -54,7 +55,7 @@ interface StateEvidence {
 
 function isKobraXStateReport({ type, action, data }: KobraXReport) {
   return (
-    (type === 'print' && action !== 'getSliceParam' && action !== 'update') ||
+    (type === 'print' && isKobraXJobAction(action)) ||
     ((type === 'info' || type === 'status') &&
       (action === 'query' || action === 'report' || 'state' in data))
   )

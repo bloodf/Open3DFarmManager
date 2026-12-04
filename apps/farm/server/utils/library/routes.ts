@@ -278,7 +278,11 @@ const uploadQuery = z.strictObject({
   title: text(200).optional(),
   itemId: z.string().regex(inventoryUuid).optional(),
   agentId: z.string().regex(inventoryUuid).optional(),
-  notes: z.string().max(2000).optional(),
+  notes: z
+    .string()
+    .max(2000)
+    .refine((value) => !value.includes('\u0000'))
+    .optional(),
   tag: z.array(text(64)).max(32).optional(),
 })
 /** A suggestion prefix: trimmed, bounded like a tag, and empty is allowed. */

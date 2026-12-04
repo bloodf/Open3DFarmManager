@@ -18,6 +18,14 @@ export const MAX_ITEM_TAGS = 32
 /** Longest accepted tag, and the same bound for a suggestion prefix. */
 export const MAX_TAG_LENGTH = 64
 export const MAX_ITEM_NOTES_LENGTH = 2000
+
+/**
+ * Notes keep line breaks, tabs and other text as sent; only NUL (U+0000) is
+ * refused because storage and exports cannot carry it.
+ */
+export function hasNotesNul(notes: string): boolean {
+  return notes.includes('\u0000')
+}
 /** Bounded JSON limits of a metadata request body. */
 export const ITEM_METADATA_JSON_LIMITS = {
   maxBytes: 32768,
@@ -80,7 +88,11 @@ export const itemMetadataPatchSchema = z
           ),
       )
       .optional(),
-    notes: z.string().max(MAX_ITEM_NOTES_LENGTH).optional(),
+    notes: z
+      .string()
+      .max(MAX_ITEM_NOTES_LENGTH)
+      .refine((value) => !hasNotesNul(value))
+      .optional(),
   })
   .refine(
     (body) =>
@@ -111,7 +123,8 @@ export function normalizeItemMetadataPatch(
         control.test(title))) ||
     (tags !== undefined &&
       (tags.length > MAX_ITEM_TAGS || tags.some((tag) => !validTag(tag)))) ||
-    (patch.notes !== undefined && patch.notes.length > MAX_ITEM_NOTES_LENGTH)
+    (patch.notes !== undefined &&
+      (patch.notes.length > MAX_ITEM_NOTES_LENGTH || hasNotesNul(patch.notes)))
   )
     return null
   return {

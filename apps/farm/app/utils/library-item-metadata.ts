@@ -100,6 +100,8 @@ export function validateDraft(draft: MetadataDraft): DraftErrors {
     errors.tags = 'Remova caracteres de controle das etiquetas.'
   if (draft.notes.length > METADATA_LIMITS.notes)
     errors.notes = `Use no máximo ${METADATA_LIMITS.notes} caracteres.`
+  else if (draft.notes.includes('\u0000'))
+    errors.notes = 'Remova caracteres nulos das observações.'
   return errors
 }
 

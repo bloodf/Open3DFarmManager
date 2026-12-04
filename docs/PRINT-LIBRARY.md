@@ -197,8 +197,9 @@ role, storage, version, hash, and extracted metadata fields, are refused.
 Titles are trimmed and contain 1 to 200 characters. Tags are trimmed, empty
 tags are removed, and exact duplicates are removed with case preserved.
 The normalized result permits at most 32 tags of at most 64 characters each.
-Notes permit at most 2000 characters and preserve whitespace. Empty notes
-and an empty tag list are valid. Existing text validation also applies.
+Notes permit at most 2000 characters and preserve whitespace. Upload notes
+and item notes refuse NUL (U+0000); line breaks, tabs and other text are kept
+as sent. Empty notes and an empty tag list are valid. Existing text validation also applies.
 The body requires `application/json` and is bounded to 32 KiB.
 
 A successful edit returns the updated metadata DTO and advances its revision,

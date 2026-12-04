@@ -240,6 +240,7 @@ describe('library item metadata through the v1 HTTP routes (in-memory provider)'
       { tags: ['x'.repeat(65)] },
       { tags: ['a\u0000'] },
       { notes: 'n'.repeat(2001) },
+      { notes: 'a\u0000b' },
       { tags: 'PLA' },
       {},
     ]) {
@@ -255,6 +256,30 @@ describe('library item metadata through the v1 HTTP routes (in-memory provider)'
         (await patch(token, { expectedMetadataRevision, title: 'x' })).status,
       ).toBe(400)
     expect(world.libraryStore.metadataAudits).toHaveLength(1)
+  })
+
+  it('refuses NUL in notes without writing and keeps other notes as sent', async () => {
+    const world = freshWorld()
+    const { token } = await asToken(world, ['library:read', 'library:write'])
+    const refused = await patch(token, {
+      expectedMetadataRevision: 0,
+      notes: 'linha 1\n\u0000',
+    })
+    expect(refused.status, refused.text).toBe(400)
+    expect(refused.json).toMatchObject({ code: 'invalid-request' })
+    expect(world.libraryStore.metadataAudits).toEqual([])
+    expect((await read(token)).json).toMatchObject({
+      notes: '',
+      metadataRevision: 0,
+    })
+    const kept = '  linha 1\r\n\tcoluna\u0007\u001f\u007f  '
+    const changed = await patch(token, {
+      expectedMetadataRevision: 0,
+      notes: kept,
+    })
+    expect(changed.status, changed.text).toBe(200)
+    expect(changed.json).toMatchObject({ notes: kept, metadataRevision: 1 })
+    expect((await read(token)).json).toMatchObject({ notes: kept })
   })
 
   it('refuses a stale revision with 409 and changes nothing', async () => {
@@ -446,6 +471,7 @@ describe('library item metadata service', () => {
       { expectedMetadataRevision: 0 },
       { expectedMetadataRevision: Number.MAX_SAFE_INTEGER + 1, title: 'x' },
       { expectedMetadataRevision: 0, tags: ['a\u0000'] },
+      { expectedMetadataRevision: 0, notes: '\u0000' },
     ])
       expect(
         await service.updateItemMetadata(
@@ -483,6 +509,18 @@ describe('library item metadata service', () => {
     expect(normalizeItemMetadataPatch(validated)).toEqual(
       normalizeItemMetadataPatch(body),
     )
+    for (const notes of ['a\u0000', '\u0000'])
+      expect(
+        itemMetadataPatchSchema.safeParse({ expectedMetadataRevision: 0, notes })
+          .success,
+      ).toBe(false)
+    for (const notes of ['', '\n\tx\u0007\u001b\r\n  '])
+      expect(
+        normalizeItemMetadataPatch({ expectedMetadataRevision: 0, notes }),
+      ).toEqual({ expectedMetadataRevision: 0, fields: ['notes'], notes })
+    expect(
+      normalizeItemMetadataPatch({ expectedMetadataRevision: 0, notes: 'a\u0000' }),
+    ).toBeNull()
   })
 })
 

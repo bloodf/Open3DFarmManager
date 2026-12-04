@@ -477,6 +477,7 @@ export class PostgresLibrary {
       v.originalName.length < 1 ||
       v.originalName.length > 255 ||
       (v.notes ?? '').length > 2000 ||
+      (v.notes ?? '').includes('\u0000') ||
       (v.itemId === undefined
         ? !title || title.length > 200
         : !uuid.test(v.itemId) || title !== undefined)

@@ -60,6 +60,17 @@ function boxReport(report: KobraXReport, id: number) {
     : undefined
 }
 
+/**
+ * True only when the box itself reports a drying status that reads as 0. The
+ * helper defaults an absent or unreadable status to 0, which is not evidence
+ * of a stop. The choice of drying object and the number rule stay its own.
+ */
+function reportsDryingStopped(box: Record<string, unknown>) {
+  if (aceDrying(box) === undefined) return false
+  const drying = record(box.drying_status ?? box.drying_settings)
+  return aceNumber(drying.status, undefined) === 0
+}
+
 export function createKobraXAce(context: KobraXControlContext) {
   const boxes = () => context.facts.get().boxes
   /** The first ACE unit (box 0-3); the print head (-1) is not an ACE. */
@@ -145,7 +156,7 @@ export function createKobraXAce(context: KobraXControlContext) {
         data,
         effect(report) {
           const box = boxReport(report, id)
-          return box !== undefined && aceDrying(box)?.status === 0
+          return box !== undefined && reportsDryingStopped(box)
         },
       })
     },

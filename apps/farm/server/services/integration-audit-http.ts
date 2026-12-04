@@ -13,6 +13,9 @@ import {
 import { PostgresIntegrationAudit } from '../storage/integration-audit-postgres.ts'
 
 const sharedReadLimits = new IntegrationLimits()
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+// Cursors are cast to PostgreSQL bigint, so they must fit the signed range.
+const maxCursor = 9223372036854775807n
 
 export interface ListIntegrationAuditDeps {
   accountId: string
@@ -36,16 +39,16 @@ export interface ListIntegrationAuditDeps {
 
 export async function listIntegrationAudit(deps: ListIntegrationAuditDeps) {
   const { farmId, accountId, query } = deps
-  if (!/^[0-9a-f-]{36}$/i.test(farmId))
+  if (!uuid.test(farmId))
     throw createError({ status: 404, message: 'Farm não encontrada.' })
   const appId = typeof query.appId === 'string' ? query.appId : undefined
   const printerId =
     typeof query.printerId === 'string' ? query.printerId : undefined
   const before = typeof query.before === 'string' ? query.before : undefined
   if (
-    (appId && !/^[0-9a-f-]{36}$/i.test(appId)) ||
-    (printerId && !/^[0-9a-f-]{36}$/i.test(printerId)) ||
-    (before && !/^\d{1,19}$/.test(before))
+    (appId && !uuid.test(appId)) ||
+    (printerId && !uuid.test(printerId)) ||
+    (before && (!/^\d{1,19}$/.test(before) || BigInt(before) > maxCursor))
   )
     throw createError({ status: 400, message: 'Filtros inválidos.' })
 

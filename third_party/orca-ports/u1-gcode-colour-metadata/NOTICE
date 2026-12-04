@@ -1,0 +1,4 @@
+Ported from bloodf/u1control@9a3e3e0f612c34488e9dee7792e705d7a7335bee
+Source: src/u1control/gcode.py, recolour_metadata, SETTING_RE and split_list.
+License: GNU General Public License version 3 (GPL-3.0); see LICENSE.
+The adaptation adds bounded inputs and explicit refusals to protect executable G-code.

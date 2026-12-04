@@ -445,3 +445,10 @@ function bedSize(
   const y = Math.max(...ys) - Math.min(...ys)
   return x > 0 && y > 0 && x <= 100_000 && y <= 100_000 ? { x, y } : undefined
 }
+
+export { preflightGcode, preflightGcodePreset } from './orca-preflight/index.ts'
+export type {
+  GcodePreflightFinding,
+  GcodePreflightResult,
+  GcodePresetFinding,
+} from './orca-preflight/index.ts'

@@ -1,4 +1,13 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
+// Ported from bloodf/u1control@9a3e3e0f612c34488e9dee7792e705d7a7335bee
 import { z } from 'zod'
+import { toolheadDetails } from './u1-reference/toolheads.ts'
+export {
+  detectSnapmakerU1Firmware,
+  probeSnapmakerU1Firmware,
+  normalizeSnapmakerU1FirmwareSettings,
+} from './u1-reference/firmware.ts'
+export { snapmakerU1PresetFilament } from './u1-reference/trays.ts'
 import { parseToolStatus } from './discovery-parse.ts'
 import { U1_TOOL_OBJECTS } from './u1-marker.ts'
 
@@ -29,20 +38,22 @@ const SENSOR_KINDS = [
  */
 const SENSOR_NAME = /^(?:e([0-3])_filament|filament_(?:sensor_)?([0-3]))$/
 
-export type SnapmakerU1Tool = Readonly<{
-  index: 0 | 1 | 2 | 3
-  tool: (typeof TOOL_NAMES)[number]
-  /** Klipper object that carries this tool's heater. */
-  object: (typeof U1_TOOL_OBJECTS)[number]
-  /** Whether Moonraker listed or reported the tool's heater at all. */
-  reported: boolean
-  /** null: the printer did not say which tool is active. */
-  active: boolean | null
-  celsius: number | null
-  targetCelsius: number | null
-  /** null: no filament sensor was mapped to this tool, or it reported no state. */
-  filamentDetected: boolean | null
-}>
+export type SnapmakerU1Tool = Readonly<
+  ReturnType<typeof toolheadDetails> & {
+    index: 0 | 1 | 2 | 3
+    tool: (typeof TOOL_NAMES)[number]
+    /** Klipper object that carries this tool's heater. */
+    object: (typeof U1_TOOL_OBJECTS)[number]
+    /** Whether Moonraker listed or reported the tool's heater at all. */
+    reported: boolean
+    /** null: the printer did not say which tool is active. */
+    active: boolean | null
+    celsius: number | null
+    targetCelsius: number | null
+    /** null: no filament sensor was mapped to this tool, or it reported no state. */
+    filamentDetected: boolean | null
+  }
+>
 
 export type SnapmakerU1Tools = Readonly<{
   model: 'snapmaker-u1'
@@ -108,6 +119,7 @@ export function mapSnapmakerU1Tools(
       celsius: seen?.celsius ?? null,
       targetCelsius: seen?.targetCelsius ?? null,
       filamentDetected: filament.get(index) ?? null,
+      ...toolheadDetails(status as Record<string, unknown>, object, index),
     }
   })
   const active = tools.find((tool) => tool.active === true)
@@ -152,9 +164,30 @@ export function isDeclaredSnapmakerU1(printerKey: string): boolean {
 export const SNAPMAKER_U1_STATUS_OBJECTS: Readonly<Record<string, string[]>> =
   Object.freeze({
     ...Object.fromEntries(
-      U1_TOOL_OBJECTS.map((object) => [object, ['temperature', 'target']]),
+      U1_TOOL_OBJECTS.map((object) => [
+        object,
+        [
+          'temperature',
+          'target',
+          'state',
+          'nozzle_volume_type',
+          'pressure_advance',
+        ],
+      ]),
     ),
     toolhead: ['extruder'],
+    print_task_config: [
+      'filament_type',
+      'filament_vendor',
+      'filament_sub_type',
+      'filament_color_rgba',
+      'filament_color_multi',
+      'filament_official',
+      'filament_exist',
+    ],
+    filament_detect: ['info', 'state'],
+    'filament_feed left': ['extruder0', 'extruder1', 'extruder2', 'extruder3'],
+    'filament_feed right': ['extruder0', 'extruder1', 'extruder2', 'extruder3'],
   })
 
 /** Whether a status object belongs to the U1 tool projection. */

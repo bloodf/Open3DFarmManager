@@ -13,7 +13,9 @@ const queryKeys = new Set(['farmId', 'limit', 'cursor'])
 export const ENVIRONMENT_STALE_AFTER_MS = 60_000
 
 export function observationIsStale(observedAt: number, now: number): boolean {
-  return now - observedAt > ENVIRONMENT_STALE_AFTER_MS
+  // An age that cannot be computed is never current.
+  const age = now - observedAt
+  return !Number.isFinite(age) || age > ENVIRONMENT_STALE_AFTER_MS
 }
 
 export type EnvironmentKind = 'temperature' | 'humidity' | 'air' | 'power'

@@ -362,10 +362,13 @@ export function createApiCommandRunner(config: {
         : ['unsupported', 'plate confirmation is not supported by this printer']
     const resin = ApiResinReplay.safeParse(envelope.action)
     if (resin.success) {
+      // A held start stops being advertised; the state check names the hold.
       if (
         readSdcpPrinterBinding(binding) &&
         (!config.driver.execute ||
-          !config.driver.controls?.(binding).includes('start_print'))
+          (!config.driver.controls?.(binding).includes('start_print') &&
+            config.driver.plateStartRefusal?.(binding) !==
+              'awaiting-collection'))
       )
         return ['unsupported', 'action not supported by this printer']
       const decision = resinPreflight(envelope, binding, resin.data.args)
@@ -819,6 +822,9 @@ export function createApiCommandRunner(config: {
                 commandStateRefusal()
               if (lastRefusal || signal.aborted) return
               const beforeResinSend = () => {
+                // A repeated call is a broken one-send contract, whatever the
+                // capability says now.
+                if (guardCalled) return beforeSend()
                 const current = resinPreflight(envelope, binding, artifact)
                 if (
                   current.status !== 'eligible' ||

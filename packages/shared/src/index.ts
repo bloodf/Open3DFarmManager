@@ -10,3 +10,11 @@ export { createLogger, redact } from './log.ts'
 export type { Logger, LogLevel } from './log.ts'
 
 export { checkCompatibility } from './print-file/compatibility.ts'
+
+export {
+  checkPause,
+  pauseText,
+  pauseItems,
+  pauses,
+} from './orca-embedder/embedder-pauses.ts'
+export type { PausePocket, PauseItem } from './orca-embedder/embedder-pauses.ts'

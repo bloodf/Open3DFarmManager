@@ -1,4 +1,9 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
+// Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
+// Adapted GPL-3.0-only portions; see third_party/orca-ports/orca-kobra-direct.
+
 import { boundPrinterString } from '@open3dfarmmanager/farm-protocol'
+import { isKobraXPreparingPhase } from './facts.ts'
 import type { KobraXPrinterState } from './gate.ts'
 import {
   anycubicBoxMaterials,
@@ -8,27 +13,6 @@ import {
 import type { PrinterState } from '../../../farm-protocol/src/state.ts'
 import { record } from './discovery.ts'
 import { anycubicAlert, isAnycubicFaultCode } from '../anycubic/alerts.ts'
-
-const preparing = new Set([
-  'checking',
-  'hotbed_heating',
-  'nozzle_heating',
-  'ace_filament_unfeeding',
-  'ace_filament_feeding',
-  'nozzle_purging',
-  'nozzle_wiping',
-  'nozzle_cooling',
-  'auto_leveling',
-  'z_offset_calibrating',
-  'frequency_sweeping',
-  'hotbed_cooling_off',
-  'nozzle_cooling_off',
-  // Also in `PRE_PRINT` of bloodf/kobracontrol@c414db4f36d4c96f2b232c368ad6cfe56e3d0408
-  // src/kobracontrol/kobra.py. Status only: control phases stay in `facts.ts`.
-  'preheating',
-  'init',
-  'extfilbox_filament_feeding',
-])
 
 function nonnegative(value: unknown) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
@@ -136,7 +120,9 @@ export function createKobraXStatus(printerKey: string, address: string) {
     if (type === 'print') {
       const phase = message.state
       if (typeof data.filename === 'string')
-        next.filename = boundPrinterString(data.filename)
+        next.filename = boundPrinterString(
+          data.filename.split('/').at(-1) ?? '',
+        )
       if (phase === 'printing' || phase === 'paused') {
         next.state = phase
         const progress = nonnegative(data.progress)
@@ -157,7 +143,7 @@ export function createKobraXStatus(printerKey: string, address: string) {
             message.msg,
           ).message
         else if (status.state !== 'paused') delete next.statusMessage
-      } else if (typeof phase === 'string' && preparing.has(phase)) {
+      } else if (typeof phase === 'string' && isKobraXPreparingPhase(phase)) {
         next.state = 'printing'
         ended = false
         delete next.lastJob
@@ -199,7 +185,8 @@ export function createKobraXStatus(printerKey: string, address: string) {
         type === 'multiColorBox'
           ? anycubicBoxMaterials(data.multi_color_box)
           : external && [external]
-      if (slots)
+      // kobra.py State._on_box: an empty poll is not proof of removal.
+      if (slots?.length)
         next.materials = mergeAnycubicMaterials(status.materials, slots)
     }
     status = next

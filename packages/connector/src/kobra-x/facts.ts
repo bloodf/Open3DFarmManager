@@ -1,7 +1,15 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
+// Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
+// Adapted GPL-3.0-only portions; see third_party/orca-ports/orca-kobra-direct.
+
 import { record } from './discovery.ts'
 import { reportRefusal, type KobraXReport } from './requests.ts'
 
 const preparing = new Set([
+  'preheating',
+  'updated',
+  'init',
+  'extfilbox_filament_feeding',
   'checking',
   'hotbed_heating',
   'nozzle_heating',
@@ -16,6 +24,10 @@ const preparing = new Set([
   'hotbed_cooling_off',
   'nozzle_cooling_off',
 ])
+
+export function isKobraXPreparingPhase(phase: string) {
+  return preparing.has(phase)
+}
 
 export function isKobraXActivePhase(phase: unknown): phase is string {
   return (
@@ -76,24 +88,40 @@ function nonnegative(value: unknown) {
     : undefined
 }
 
-function parseBoxes(value: unknown): KobraXAceBoxFact[] | undefined {
+function parseBoxes(
+  value: unknown,
+  previous: readonly KobraXAceBoxFact[],
+): KobraXAceBoxFact[] | undefined {
   if (!Array.isArray(value)) return undefined
-  return value.slice(0, 4).map((raw, position) => {
+  const merged = new Map(previous.map((box) => [box.id, box]))
+  for (const raw of value.slice(0, 5)) {
     const box = record(raw)
+    if (
+      typeof box.id !== 'number' ||
+      !Number.isInteger(box.id) ||
+      box.id < -1 ||
+      box.id > 3
+    )
+      continue
+    const old = merged.get(box.id)
     const slots = Array.isArray(box.slots) ? box.slots : []
-    const drying = record(box.drying_status)
-    return {
-      id: Number.isInteger(box.id) ? (box.id as number) : position,
+    const drying = record(box.drying_status ?? box.drying_settings)
+    const parsed: KobraXAceBoxFact = {
+      id: box.id,
       autoFeed:
         typeof box.auto_feed === 'number'
           ? box.auto_feed !== 0
           : typeof box.auto_feed === 'boolean'
             ? box.auto_feed
-            : undefined,
-      loadedSlot: Number.isInteger(box.loaded_slot)
-        ? (box.loaded_slot as number)
-        : -1,
-      dryingActive: typeof drying.status === 'number' && drying.status !== 0,
+            : old?.autoFeed,
+      loadedSlot:
+        typeof box.loaded_slot === 'number' && Number.isInteger(box.loaded_slot)
+          ? box.loaded_slot
+          : (old?.loadedSlot ?? -1),
+      dryingActive:
+        typeof drying.status === 'number'
+          ? drying.status !== 0
+          : (old?.dryingActive ?? false),
       slots: slots.slice(0, 4).map((rawSlot, slotPosition) => {
         const slot = record(rawSlot)
         const remaining = nonnegative(slot.consumables_percent)
@@ -122,7 +150,32 @@ function parseBoxes(value: unknown): KobraXAceBoxFact[] | undefined {
         }
       }),
     }
-  })
+    // kobra.py `_merge_slots` / `_merge_boxes`: omitted units and empty slot
+    // lists are not evidence of removal. A shorter, indexed list edits slots.
+    if (old && slots.length === 0) parsed.slots = old.slots
+    else if (
+      old &&
+      slots.length < old.slots.length &&
+      slots.every((rawSlot) => {
+        const index = record(rawSlot).index
+        return (
+          typeof index === 'number' &&
+          Number.isInteger(index) &&
+          index >= 0 &&
+          index < old.slots.length
+        )
+      })
+    ) {
+      const updated = [...old.slots]
+      for (const slot of parsed.slots) {
+        const at = updated.findIndex((known) => known.index === slot.index)
+        updated[at < 0 ? slot.index : at] = slot
+      }
+      parsed.slots = updated
+    }
+    merged.set(parsed.id, parsed)
+  }
+  return [...merged.values()]
 }
 
 /** Live facts that gate control decisions. Reports are the only input; nothing is guessed. */
@@ -174,13 +227,13 @@ export function createKobraXFacts() {
               .slice(0, 64),
           ) as Record<string, boolean>,
         )
-      const boxes = parseBoxes(data.multi_color_box)
+      const boxes = parseBoxes(data.multi_color_box, facts.boxes)
       if (boxes) next.boxes = boxes
     }
     if (input.type === 'print') {
       const phase = input.state
       if (typeof data.filename === 'string')
-        next.filename = data.filename.slice(0, 255)
+        next.filename = (data.filename.split('/').at(-1) ?? '').slice(0, 255)
       if (typeof data.taskid === 'string') next.taskId = data.taskid
       if (typeof phase === 'string') {
         if (isKobraXActivePhase(phase)) {
@@ -193,7 +246,7 @@ export function createKobraXFacts() {
       }
     }
     if (input.type === 'multiColorBox') {
-      const boxes = parseBoxes(data.multi_color_box)
+      const boxes = parseBoxes(data.multi_color_box, facts.boxes)
       if (boxes) next.boxes = boxes
     }
     if (input.type === 'skip' && Array.isArray(data.skipped_objects))
@@ -212,7 +265,16 @@ export function createKobraXFacts() {
       return () => listeners.delete(listener)
     },
     reset() {
-      facts = { ...facts, infoState: undefined, jobActive: false }
+      facts = {
+        infoState: undefined,
+        jobActive: false,
+        jobPhase: undefined,
+        taskId: undefined,
+        filename: undefined,
+        features: {},
+        boxes: [],
+        skippedObjects: [],
+      }
     },
   }
 }

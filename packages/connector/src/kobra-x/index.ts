@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
+// Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
+// Adapted GPL-3.0-only portions; see third_party/orca-ports/orca-kobra-direct.
+
 import { randomUUID } from 'node:crypto'
 import { createSecureContext } from 'node:tls'
 import { MqttClient } from 'mqtt'
@@ -162,6 +166,9 @@ export async function connectKobraX(options: {
       : {}),
   })
   const close = () => {
+    requests.disconnect()
+    state.disconnect()
+    facts.reset()
     usage.close()
     return client.endAsync(true).then(() => {
       state.disconnect()
@@ -213,6 +220,7 @@ export async function connectKobraX(options: {
       else failed(new Error('Kobra X TLS or MQTT connection failed'))
     })
     client.on('close', () => {
+      requests.disconnect()
       state.disconnect()
       facts.reset()
       queryEvidence.reset()

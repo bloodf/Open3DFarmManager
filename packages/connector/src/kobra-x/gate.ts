@@ -1,4 +1,8 @@
-import type { KobraXFacts } from './facts.ts'
+// SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
+// Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
+// Adapted GPL-3.0-only portions; see third_party/orca-ports/orca-kobra-direct.
+
+import { isKobraXPreparingPhase, type KobraXFacts } from './facts.ts'
 
 export type KobraXPrinterState =
   'idle' | 'printing' | 'paused' | 'error' | 'offline'
@@ -27,21 +31,6 @@ export type KobraXGateAction =
   | 'print-start'
 
 const READ_ONLY = new Set<KobraXGateAction>(['file-list', 'file-details'])
-const PREPARING_ONLY = new Set([
-  'checking',
-  'hotbed_heating',
-  'nozzle_heating',
-  'ace_filament_unfeeding',
-  'ace_filament_feeding',
-  'nozzle_purging',
-  'nozzle_wiping',
-  'nozzle_cooling',
-  'auto_leveling',
-  'z_offset_calibrating',
-  'frequency_sweeping',
-  'hotbed_cooling_off',
-  'nozzle_cooling_off',
-])
 
 export interface KobraXGateInput {
   action: KobraXGateAction
@@ -74,7 +63,7 @@ export function kobraXGate(input: KobraXGateInput): string | null {
   switch (action) {
     case 'pause':
       if (state !== 'printing') return 'not-printing'
-      return facts.jobPhase && PREPARING_ONLY.has(facts.jobPhase)
+      return facts.jobPhase && isKobraXPreparingPhase(facts.jobPhase)
         ? 'job-preparing'
         : null
     case 'resume':

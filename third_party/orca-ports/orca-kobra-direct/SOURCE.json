@@ -1,0 +1,57 @@
+{
+  "repository": "https://github.com/bloodf/kobracontrol",
+  "commit": "94c76fd64d3600c7a43801a0540c799c0d6f9570",
+  "author": "bloodf",
+  "license": "GPL-3.0-only",
+  "licenseEvidence": "pyproject.toml project.license and README.md License; upstream LICENSE and NOTICE.md retained verbatim",
+  "files": [
+    {
+      "path": "src/kobracontrol/kobra.py",
+      "sha256": "8d8cbcecb8b00e1fdc1f4a5354b912677f877cb648c2ac589012934c6822cad5"
+    },
+    {
+      "path": "src/kobracontrol/mqtt.py",
+      "sha256": "0b9f83ac2cd0841146a26eba9c25b48de21b198bfae250a36a25c7ad7e0ec047"
+    },
+    {
+      "path": "src/kobracontrol/connection.py",
+      "sha256": "ec068fc98d3566f79c13b2e76d749641ddc8b5556b341fab4b3c3a73d8a57477"
+    },
+    {
+      "path": "src/kobracontrol/ace.py",
+      "sha256": "2feb4e7e09390d67302230f44052fb134e86e06e04396e55c9792ca5d4f955cf"
+    },
+    {
+      "path": "src/kobracontrol/files.py",
+      "sha256": "2bd616e1ee3edb02b501074ad30d216b7ceacc6e92d44e88e598255ba4179562"
+    },
+    {
+      "path": "tests/test_kobra.py",
+      "sha256": "2088e83d4507abf415e0842f64c59f611163368d22531bd06455edc6f53417a9"
+    },
+    {
+      "path": "tests/test_files.py",
+      "sha256": "9c301e62f350beb8601b563028f9badbd59f434776d91b6731aee64919b90b3a"
+    },
+    {
+      "path": "tests/test_mqtt.py",
+      "sha256": "e03a4cbb7f6be0f9f3960c4d9b683309b36a93adc1e1eccf283007040332c47f"
+    },
+    {
+      "path": "LICENSE",
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+    },
+    {
+      "path": "NOTICE.md",
+      "sha256": "bd68b8d227fa0da55b2b1a23ada5416d40ea87a7e689c5ae4dd7ca75dcedfd0d"
+    },
+    {
+      "path": "pyproject.toml",
+      "sha256": "3bc53347775fa000afaa10b2e767939cac843e5cc6bd12092c7e56f286ea1ca4"
+    },
+    {
+      "path": "README.md",
+      "sha256": "a1dcf7cebe3e1cb1eab88e4262dda0d9439525050466201fb382d0d01d29f80f"
+    }
+  ]
+}

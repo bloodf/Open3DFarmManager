@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
+// Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
+// Adapted GPL-3.0-only portions; see third_party/orca-ports/orca-kobra-direct.
+
 import { randomUUID } from 'node:crypto'
 import { record } from './discovery.ts'
 
@@ -134,6 +138,7 @@ export function createKobraXRequests(input: {
   const defaultTimeout = input.resultTimeoutMs ?? 5000
   const printerAssigned = input.reportIdentity === 'printer-assigned'
   const acks = new Map<string, (code: number | undefined) => void>()
+  const dropped = new Set<() => void>()
   const listeners = new Set<(report: KobraXReport) => void>()
   /** Every msgid this connection published, oldest first. */
   const issued = new Set<string>()
@@ -210,6 +215,7 @@ export function createKobraXRequests(input: {
         if (outcome.kind !== 'confirmed')
           endedWithoutResult.set(key, Date.now())
         stop()
+        dropped.delete(onAbort)
         spec.signal?.removeEventListener('abort', onAbort)
         resolve(outcome)
       }
@@ -280,6 +286,7 @@ export function createKobraXRequests(input: {
         const pending = waiting.get(msgid)
         if (pending) pending.acked = true
       })
+      dropped.add(onAbort)
       spec.signal?.addEventListener('abort', onAbort, { once: true })
       timer = setTimeout(
         () => finish(acked ? { kind: 'received' } : { kind: 'unanswered' }),
@@ -314,6 +321,12 @@ export function createKobraXRequests(input: {
     })
   }
 
-  return { send, handleAck, handleReport, isPending, onReport }
+  // kobra.py `_fail_pending`: a new session cannot answer an old command.
+  // Keep acknowledgement-only outcomes uncertain and never republish them.
+  function disconnect() {
+    for (const finish of [...dropped]) finish()
+  }
+
+  return { send, handleAck, handleReport, isPending, onReport, disconnect }
 }
 export type KobraXRequests = ReturnType<typeof createKobraXRequests>

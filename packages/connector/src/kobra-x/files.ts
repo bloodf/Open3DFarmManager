@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later AND GPL-3.0-only
+// Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
+// Adapted GPL-3.0-only portions; see third_party/orca-ports/orca-kobra-direct.
+
 import { record } from './discovery.ts'
 import {
   noGuard,
@@ -17,7 +21,7 @@ import {
 export interface KobraXFile {
   filename: string
   sizeBytes?: number
-  /** Milliseconds since the epoch; `listLocal` reports milliseconds. */
+  /** Milliseconds since the epoch; firmware may report seconds or milliseconds. */
   modifiedAtMs?: number
 }
 
@@ -67,19 +71,25 @@ function bounded(value: unknown) {
 function parseFiles(report: KobraXReport): KobraXFile[] {
   const records = report.data.records
   if (!Array.isArray(records)) return []
-  return records.slice(0, 500).flatMap((value) => {
-    const item = record(value)
-    if (typeof item.filename !== 'string' || !item.filename) return []
-    const size = bounded(item.size)
-    const modified = bounded(item.timestamp)
-    return [
-      {
-        filename: item.filename.slice(0, 255),
-        ...(size !== undefined ? { sizeBytes: size } : {}),
-        ...(modified !== undefined ? { modifiedAtMs: modified } : {}),
-      },
-    ]
-  })
+  return records
+    .slice(0, 500)
+    .flatMap((value) => {
+      const item = record(value)
+      if (item.is_dir || typeof item.filename !== 'string' || !item.filename)
+        return []
+      const size = bounded(item.size)
+      const modified = bounded(item.timestamp)
+      return [
+        {
+          filename: item.filename.slice(0, 255),
+          ...(size !== undefined ? { sizeBytes: size } : {}),
+          ...(modified !== undefined
+            ? { modifiedAtMs: modified > 1e11 ? modified : modified * 1000 }
+            : {}),
+        },
+      ]
+    })
+    .sort((a, b) => (b.modifiedAtMs ?? 0) - (a.modifiedAtMs ?? 0))
 }
 
 export function createKobraXFiles(context: KobraXControlContext) {
@@ -87,7 +97,7 @@ export function createKobraXFiles(context: KobraXControlContext) {
     return runGated(context, { action: 'file-list' }, call, {
       type: 'file',
       action: 'listLocal',
-      data: { root: '/' },
+      data: { page_num: 1, page_size: 200, path: '/' },
       result: parseFiles,
     })
   }
@@ -100,14 +110,16 @@ export function createKobraXFiles(context: KobraXControlContext) {
     return runGated(context, { action: 'file-details', filename }, call, {
       type: 'file',
       action: 'fileDetails',
-      data: { root: '/', filename },
+      data: { root: 'local', filename },
       // Other clients poll the same topic: only the reply for this file counts.
-      accept: (report) => report.data.filename === filename,
+      accept: (report) =>
+        typeof report.data.filename === 'string' &&
+        report.data.filename.replace(/^\/+/, '') === filename,
       result(report) {
         const info = record(report.data.file_details)
         const size = bounded(info.size)
-        const layers = bounded(info.layers)
-        const time = bounded(info.print_time)
+        const layers = bounded(info.layer_count ?? info.layers)
+        const time = bounded(info.estimated_time_s ?? info.print_time)
         return {
           filename,
           ...(size !== undefined ? { sizeBytes: size } : {}),
@@ -122,9 +134,8 @@ export function createKobraXFiles(context: KobraXControlContext) {
     if (!validKobraXFilename(filename)) return refuse('invalid-filename')
     return runGated(context, { action: 'file-delete', filename }, call, {
       type: 'file',
-      action: 'deleteLocal',
-      data: { root: '/', filename },
-      accept: (report) => report.data.filename === filename,
+      action: 'deleteBatch',
+      data: { root: 'local', files: [{ path: '/', filename }] },
     })
   }
 

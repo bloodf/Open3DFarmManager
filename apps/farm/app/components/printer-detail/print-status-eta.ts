@@ -1,3 +1,17 @@
+// SPDX-License-Identifier: MIT
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+
+/** Progress is a fraction in the live contract and a percentage in the display. */
+export function printStatusProgress(
+  virtualProgress?: number,
+  printProgress?: number,
+) {
+  const progress = virtualProgress ?? printProgress
+  return typeof progress === 'number' && Number.isFinite(progress)
+    ? Math.max(0, Math.min(100, progress * 100))
+    : null
+}
+
 export function printStatusEta(input: {
   elapsed: number
   progress?: number | undefined

@@ -24,7 +24,7 @@ function credentialError(status = 500) {
 
 function serialized() {
   return JSON.stringify(calls, (_k, v) =>
-    v instanceof Error ? { message: v.message, stack: v.stack, ...v } : v,
+    v instanceof Error ? { ...v, message: v.message, stack: v.stack } : v,
   )
 }
 

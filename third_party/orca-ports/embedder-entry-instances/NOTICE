@@ -1,0 +1,7 @@
+SPDX-License-Identifier: GPL-3.0-only
+Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
+Source: https://github.com/bloodf/embedder/blob/cd06ce1b4120f8e991b632108892edbef760eaee/src/embedder/session.py
+The entry-building function is adapted from Session._entries. The caller supplies
+already transformed mesh observations in the plate frame. No upstream parser,
+filesystem access, or network access is included. LICENSE is GPL version 3.
+Fixtures are synthetic and contain no hardware captures.

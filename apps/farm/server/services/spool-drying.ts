@@ -171,6 +171,8 @@ export async function spoolFeature(
         status: e.status,
         message: 'Solicitação indisponível.',
       })
+    // The runtime's own refusal (404 when disabled) is not an outage.
+    if (e instanceof Error && 'status' in e) throw e
     throw createError({ status: 503, message: 'Recurso indisponível.' })
   }
 }

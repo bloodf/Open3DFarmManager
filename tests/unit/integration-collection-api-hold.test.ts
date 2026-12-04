@@ -154,6 +154,7 @@ test('an integration client sees the collection hold and releases it', async () 
     jobFiles: {
       directory: join(directory, 'staging'),
       ca: cert,
+      trustedControlPlaneOrigin: `https://localhost:${address.port}`,
       targetFor: () => ({ backend: 'moonraker', origin: mock.origin }),
     },
     report() {},

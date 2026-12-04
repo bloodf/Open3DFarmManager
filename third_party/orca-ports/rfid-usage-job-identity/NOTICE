@@ -1,0 +1,14 @@
+Spooler - Spoolman inventory for OrcaSlicer, a fork of Spoolio
+Copyright (C) 2026 Dan J Moore
+Copyright (C) 2026 Heitor Ramon Ribeiro and Spooler contributors
+SPDX-License-Identifier: GPL-3.0-only
+Ported from bloodf/spooler@084e3da36b57d3cbe24fe173d6a4cb448cba7030
+Source: plugin/spooler/rfid.py (job_ident, same_job, _ended)
+
+This pure port compares names, files and mutually known IDs. Printer and source
+context must be checked by the caller; these functions do not compare them.
+Identity fields must be strings, booleans, null, or safe integers; comparison accepts complete extracted
+identities or null/undefined. Runs must be bounded JSON objects. Inputs are limited
+to 4096 nodes, 8 levels, 128 entries per container, 4096 characters per string,
+and 65536 total characters. Invalid inputs and limits return explicit refusals.
+No usage booking, runtime integration, or inferred print success is provided.

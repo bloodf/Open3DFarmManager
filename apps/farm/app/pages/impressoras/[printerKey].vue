@@ -1406,6 +1406,9 @@ watch(
             {{ pauseTarget.args.device }} nesta impressora.
           </template>
           <template v-else>Confirme o comando para esta impressora.</template>
+          <template v-if="pauseTarget.action === 'run_macro'">
+            Macro selecionada: <strong>{{ pauseTarget.args.name }}</strong>.
+          </template>
           <template v-if="pauseTarget.action === 'load_filament'">
             Entrada selecionada:
             <strong>{{ loadFilamentConfirmationLabel }}</strong>.

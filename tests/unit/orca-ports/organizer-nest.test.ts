@@ -18,6 +18,11 @@ import {
   type OrganizerSpot,
 } from '../../../packages/shared/src/orca-organizer/organizer-nest'
 
+function nth<T>(xs: readonly T[], i: number): T {
+  const x = xs[i]
+  if (x === undefined) throw new RangeError(`missing index ${i}`)
+  return x
+}
 const grid = <T>(rows: string, on: T, off: T): T[][] =>
   rows.split('/').map((r) => [...r].map((c) => (c === '#' ? on : off)))
 const bools = (rows: string) => grid(rows, true, false)
@@ -304,7 +309,7 @@ describe('organizerNest (upstream nest)', () => {
         placed: new Map(
           prepared.map((e, i) => [
             e.item.index,
-            at(e.shapes[0], i, 0, e.center),
+            at(nth(e.shapes, 0), i, 0, e.center),
           ]),
         ),
         failed: [],
@@ -333,7 +338,9 @@ describe('organizerNest (upstream nest)', () => {
       item(3, 2, 'd'),
     ]
     organizerNest(items, { center: false }, o, progress)
-    const order = vi.mocked(o.place).mock.calls[0][0].map((e) => e.item.index)
+    const order = nth(vi.mocked(o.place).mock.calls, 0)[0].map(
+      (e) => e.item.index,
+    )
     expect(order).toEqual([1, 3, 2, 0])
     expect(o.shapes).toHaveBeenCalledTimes(3)
     expect(progress.mock.calls).toEqual([
@@ -362,14 +369,16 @@ describe('organizerNest (upstream nest)', () => {
     const calls: number[][] = []
     const results: Array<(p: OrganizerPrepared<Item, string>[]) => Layout> = [
       (p) => ({
-        placed: new Map([[p[0].item.index, at(p[0].shapes[0], 0, 0, 'x')]]),
-        failed: [p[1].item, p[2].item],
+        placed: new Map([
+          [nth(p, 0).item.index, at(nth(nth(p, 0).shapes, 0), 0, 0, 'x')],
+        ]),
+        failed: [nth(p, 1).item, nth(p, 2).item],
         bbox: [0, 0, 1, 1],
         occ: 'first',
       }),
       (p) => ({
         placed: new Map(),
-        failed: [p[2].item],
+        failed: [nth(p, 2).item],
         bbox: [0, 0, 2, 1],
         occ: 'retry',
       }),
@@ -377,7 +386,7 @@ describe('organizerNest (upstream nest)', () => {
     const o = ops({
       place: vi.fn((p: Prep) => {
         calls.push(p.map((e) => e.item.index))
-        return results[calls.length - 1]([...p])
+        return nth(results, calls.length - 1)([...p])
       }),
       latticeLayout: vi.fn(() => null),
     })
@@ -396,7 +405,7 @@ describe('organizerNest (upstream nest)', () => {
       p: readonly OrganizerPrepared<Item, string>[],
     ): Layout => ({
       placed: new Map(),
-      failed: [p[1].item],
+      failed: [nth(p, 1).item],
       bbox: null,
       occ: 'o',
     })
@@ -408,7 +417,7 @@ describe('organizerNest (upstream nest)', () => {
     expect(o2.place).toHaveBeenCalledTimes(2)
     expect(r.failed.map((i) => i.index)).toEqual([0])
     expect(
-      vi.mocked(o2.place).mock.calls[1][0].map((e) => e.item.index),
+      nth(vi.mocked(o2.place).mock.calls, 1)[0].map((e) => e.item.index),
     ).toEqual([0, 1])
   })
 
@@ -416,7 +425,7 @@ describe('organizerNest (upstream nest)', () => {
     const items = [item(0, 0), item(1, 0)]
     const s = shape('#')
     const copy: OrganizerCopy<Item, string> = {
-      source: items[0],
+      source: nth(items, 0),
       shape: s,
       x: 5,
       y: 5,
@@ -457,7 +466,9 @@ describe('organizerNest (upstream nest)', () => {
 
     const dflt = ops()
     organizerNest(items, { fill: true, center: false }, dflt)
-    expect(vi.mocked(dflt.fill).mock.calls[0][3]).toBe(ORGANIZER_MAX_COPIES)
+    expect(nth(vi.mocked(dflt.fill).mock.calls, 0)[3]).toBe(
+      ORGANIZER_MAX_COPIES,
+    )
   })
 
   it('does not greedy-fill while parts are still unplaced', () => {
@@ -478,7 +489,9 @@ describe('organizerNest (upstream nest)', () => {
   it('centres by default with the pass bbox, or the kernel bbox spanning fill copies', () => {
     const o = ops()
     organizerNest([item(0, 0), item(1, 0)], {}, o)
-    expect(vi.mocked(o.centerLayout).mock.calls[0][1]).toEqual([0, 0, 2, 1])
+    expect(nth(vi.mocked(o.centerLayout).mock.calls, 0)[1]).toEqual([
+      0, 0, 2, 1,
+    ])
 
     const copy: OrganizerCopy<Item, string> = {
       source: item(0, 0),
@@ -490,7 +503,7 @@ describe('organizerNest (upstream nest)', () => {
     const f = ops({
       fill: vi.fn(() => [copy]),
       place: vi.fn((p: Prep): Layout => ({
-        placed: new Map([[p[0].item.index, at(k3, 2, 1, 'c0')]]),
+        placed: new Map([[nth(p, 0).item.index, at(k3, 2, 1, 'c0')]]),
         failed: [],
         bbox: [2, 1, 5, 4],
         occ: 'o',
@@ -503,8 +516,10 @@ describe('organizerNest (upstream nest)', () => {
       ),
     })
     const r = organizerNest([item(0, 0)], { fill: true }, f)
-    expect(vi.mocked(f.centerLayout).mock.calls[0][1]).toEqual([2, 1, 10, 7])
-    expect(r.copies[0].x).toBe(8)
+    expect(nth(vi.mocked(f.centerLayout).mock.calls, 0)[1]).toEqual([
+      2, 1, 10, 7,
+    ])
+    expect(nth(r.copies, 0).x).toBe(8)
   })
 
   it('rejects items without footprints and handles no items', () => {

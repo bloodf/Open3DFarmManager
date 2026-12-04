@@ -117,9 +117,9 @@ export function organizerPatternFits(
   for (let i = 0; i < kh; i++) {
     for (let j = 0; j < kw; j++) {
       if (
-        shape.kernel[i][j] &&
-        occ[ky + i][kx + j] > 0 &&
-        !mine[ky + i][kx + j]
+        shape.kernel[i]?.[j] === true &&
+        (occ[ky + i]?.[kx + j] ?? 0) > 0 &&
+        mine[ky + i]?.[kx + j] !== true
       ) {
         return { ok: false, mine }
       }
@@ -139,7 +139,9 @@ export function organizerPatternFits(
     i < ry || i >= ry + h
       ? row
       : row.map((cell, j) =>
-          j >= rx && j < rx + w ? cell || shape.raw[i - ry][j - rx] : cell,
+          j >= rx && j < rx + w
+            ? cell || shape.raw[i - ry]?.[j - rx] === true
+            : cell,
         ),
   )
   return { ok: true, mine: next }
@@ -173,8 +175,8 @@ export function organizerNextSpot<I extends OrganizerNestItem, C>(
 ): { readonly next: OrganizerNextSpot<I, C> | null; readonly cursor: number } {
   if (pattern && item.objectId === pattern.lead.objectId) {
     let at = cursor
-    while (at < pattern.spots.length) {
-      const spot = pattern.spots[at++]
+    for (const spot of pattern.spots.slice(cursor)) {
+      at++
       if (pattern.fits(spot)) {
         return {
           next: { source: pattern.lead, center: pattern.center, spot },
@@ -182,7 +184,7 @@ export function organizerNextSpot<I extends OrganizerNestItem, C>(
         }
       }
     }
-    return { next: null, cursor: at }
+    return { next: null, cursor: Math.max(cursor, pattern.spots.length) }
   }
   return { next: null, cursor }
 }
@@ -310,9 +312,10 @@ export interface OrganizerNestResult<I, C> {
 }
 
 function footprintArea(shapes: readonly OrganizerShape[]): number {
-  if (shapes.length === 0) throw new RangeError('Item has no footprints')
+  const first = shapes[0]
+  if (first === undefined) throw new RangeError('Item has no footprints')
   let n = 0
-  for (const row of shapes[0].raw) for (const cell of row) if (cell) n++
+  for (const row of first.raw) for (const cell of row) if (cell) n++
   return n
 }
 

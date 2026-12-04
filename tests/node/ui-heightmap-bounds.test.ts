@@ -170,7 +170,107 @@ test('huge heights with a finite range keep finite coordinates', () => {
     )
     assert.equal(quads.length, 1)
     assertDrawable(quads)
+    // Average 1.275e308 of the range [1e308, 1.5e308] (or its mirror): 55 %
+    // (45 %) along the scale, between the third and fourth (second and third)
+    // stops, never the flat-mesh middle colour.
+    assert.equal(
+      quads[0]!.fill,
+      sign > 0 ? 'rgb(45, 155, 133)' : 'rgb(38, 132, 141)',
+    )
   }
+})
+
+test('a cell whose height sum overflows is coloured by its real average', () => {
+  const rows = [
+    [1e308, 1.5e308],
+    [1.5e308, 1.5e308],
+  ]
+  const quads = projectMesh(rows, bounds, DEFAULT_VIEW, size)
+  assert.equal(quads.length, 1)
+  assertDrawable(quads)
+  // Average 1.375e308 is 75 % of the range [1e308, 1.5e308]: the fourth stop.
+  assert.equal(quads[0]!.fill, SCALE_STOPS[3])
+  assert.notEqual(quads[0]!.fill, SCALE_STOPS[2])
+  const mirrored = projectMesh(
+    rows.map((row) => row.map((value) => -value)),
+    bounds,
+    DEFAULT_VIEW,
+    size,
+  )
+  assert.equal(mirrored.length, 1)
+  assert.equal(mirrored[0]!.fill, SCALE_STOPS[1])
+})
+
+test('the colour scale spans bounds whose difference overflows', () => {
+  assert.equal(meshColor(1e308, -1e308, 1e308), SCALE_STOPS[4])
+  assert.equal(meshColor(-1e308, -1e308, 1e308), SCALE_STOPS[0])
+  assert.equal(meshColor(0, -1e308, 1e308), SCALE_STOPS[2])
+  assert.equal(meshColor(-5e307, -1e308, 1e308), SCALE_STOPS[1])
+  assert.equal(
+    meshColor(Number.MAX_VALUE, -Number.MAX_VALUE, Number.MAX_VALUE),
+    SCALE_STOPS[4],
+  )
+  // Values beyond the bounds stay clamped to the end colours.
+  assert.equal(meshColor(Number.MAX_VALUE, -1e308, 1e308), SCALE_STOPS[4])
+  assert.equal(meshColor(-Number.MAX_VALUE, -1e308, 1e308), SCALE_STOPS[0])
+})
+
+test('nonfinite or empty colour bounds fall back to the middle colour', () => {
+  const values = [0, 1, -1, 1e308, ...nonfinite]
+  const bad = [...nonfinite, 0, 1]
+  for (const value of values)
+    for (const min of bad)
+      for (const max of bad) {
+        if (
+          Number.isFinite(value) &&
+          Number.isFinite(min) &&
+          Number.isFinite(max) &&
+          max > min
+        )
+          continue
+        assert.equal(meshColor(value, min, max), SCALE_STOPS[2])
+      }
+  assert.equal(meshColor(0, Number.NaN, 1), SCALE_STOPS[2])
+  assert.equal(meshColor(0.5, 1, 0), SCALE_STOPS[2])
+  assert.equal(meshColor(0.5, 0.5, 0.5), SCALE_STOPS[2])
+})
+
+test('ordinary and subnormal heights keep their interpolated colours', () => {
+  assert.equal(meshColor(0, 0, 10), SCALE_STOPS[0])
+  assert.equal(meshColor(10, 0, 10), SCALE_STOPS[4])
+  assert.equal(meshColor(5, 0, 10), SCALE_STOPS[2])
+  assert.equal(meshColor(2.5, 0, 10), SCALE_STOPS[1])
+  assert.equal(meshColor(7.5, 0, 10), SCALE_STOPS[3])
+  assert.equal(meshColor(-3, 0, 10), SCALE_STOPS[0])
+  assert.equal(meshColor(13, 0, 10), SCALE_STOPS[4])
+  // Halfway between the first two stops.
+  assert.equal(meshColor(1.25, 0, 10), 'rgb(64, 42, 112)')
+  assert.equal(meshColor(5e-324, 0, 1e-323), SCALE_STOPS[2])
+  assert.equal(meshColor(1e-323, 0, 2e-323), SCALE_STOPS[2])
+  // Subnormal cell: average 1e-323 is a third of the range [5e-324, 2e-323].
+  const quads = projectMesh(
+    [
+      [5e-324, 5e-324],
+      [1e-323, 2e-323],
+    ],
+    bounds,
+    DEFAULT_VIEW,
+    size,
+  )
+  assert.equal(quads.length, 1)
+  assertDrawable(quads)
+  assert.equal(quads[0]!.fill, 'rgb(50, 103, 140)')
+  // Ordinary cell: average 0.15 of the range [0, 0.3] is the middle stop.
+  const ordinary = projectMesh(
+    [
+      [0, 0.1],
+      [0.2, 0.3],
+    ],
+    bounds,
+    DEFAULT_VIEW,
+    size,
+  )
+  assert.equal(ordinary[0]!.fill, SCALE_STOPS[2])
 })
 
 test('unusable bed bounds keep coordinates finite and are not labelled', () => {

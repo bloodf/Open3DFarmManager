@@ -38,7 +38,21 @@ export interface AnycubicLanClientOptions {
   onTrustError?: (error: PinMismatch | AnycubicPairingRequired) => void
 }
 
-export function createAnycubicLanClient(options: AnycubicLanClientOptions) {
+export interface AnycubicLanClient {
+  done: Promise<void>
+  close: () => Promise<void>
+  /**
+   * Operator retry after a one-client hold or during a backoff wait. Optional
+   * so injected fake transports without a reconnect loop still fit.
+   */
+  retry?: () => boolean
+  /** True while a one-client printer is held by another app. */
+  held?: () => boolean
+}
+
+export function createAnycubicLanClient(
+  options: AnycubicLanClientOptions,
+): AnycubicLanClient {
   const {
     host,
     port,

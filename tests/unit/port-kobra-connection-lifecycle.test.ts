@@ -288,14 +288,14 @@ describe('one-client contention hold (connection.py _one_client_refused/retry)',
     mqtt.refuse()
     await vi.advanceTimersByTimeAsync(2000)
     expect(mqtt.reconnects).toBe(2)
-    expect(client.held()).toBe(false)
+    expect(client.held!()).toBe(false)
     mqtt.refuse()
-    expect(client.held()).toBe(true)
+    expect(client.held!()).toBe(true)
     await vi.advanceTimersByTimeAsync(3_600_000)
     expect(mqtt.reconnects).toBe(2)
     // The operator's Retry connects at once with the delay started over.
-    expect(client.retry()).toBe(true)
-    expect(client.held()).toBe(false)
+    expect(client.retry!()).toBe(true)
+    expect(client.held!()).toBe(false)
     await vi.advanceTimersByTimeAsync(0)
     expect(mqtt.reconnects).toBe(3)
     mqtt.refuse()
@@ -323,7 +323,7 @@ describe('one-client contention hold (connection.py _one_client_refused/retry)',
     mqtt.refuse()
     await vi.advanceTimersByTimeAsync(8000)
     mqtt.refuse()
-    expect(client.held()).toBe(false)
+    expect(client.held!()).toBe(false)
     controller.abort()
   })
 
@@ -331,7 +331,7 @@ describe('one-client contention hold (connection.py _one_client_refused/retry)',
     const { mqtt, client, controller } = start('20030')
     for (const wait of [1000, 2000, 4000, 8000]) {
       mqtt.refuse()
-      expect(client.held()).toBe(false)
+      expect(client.held!()).toBe(false)
       await vi.advanceTimersByTimeAsync(wait)
     }
     expect(mqtt.reconnects).toBe(4)
@@ -341,10 +341,10 @@ describe('one-client contention hold (connection.py _one_client_refused/retry)',
   it('retry() does nothing while connected or after stop', async () => {
     const { mqtt, client, controller } = start('20024')
     mqtt.open()
-    expect(client.retry()).toBe(false)
+    expect(client.retry!()).toBe(false)
     controller.abort()
     await client.done
-    expect(client.retry()).toBe(false)
+    expect(client.retry!()).toBe(false)
     expect(mqtt.reconnects).toBe(0)
   })
 })
@@ -356,10 +356,10 @@ describe('stop cleanup (connection.py stop)', () => {
       held.mqtt.refuse()
       await vi.advanceTimersByTimeAsync(wait)
     }
-    expect(held.client.held()).toBe(true)
+    expect(held.client.held!()).toBe(true)
     held.controller.abort()
     await held.client.done
-    expect(held.client.held()).toBe(false)
+    expect(held.client.held!()).toBe(false)
     expect(held.states.filter((s) => s === 'closed')).toHaveLength(1)
 
     const waiting = start('20030')

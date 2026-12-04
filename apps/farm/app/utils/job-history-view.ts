@@ -28,14 +28,26 @@ export function jobLibraryLabel(job: {
   const version = `Biblioteca · versão ${job.librarySha256.slice(0, 12)}`
   return job.plate === undefined ? version : `${version} · placa ${job.plate}`
 }
+/** Rows arrive as JSON: only an own outcome name has a label. */
+function outcomeText(outcome: JobHistoryItem['outcome']) {
+  return typeof outcome === 'string' && Object.hasOwn(jobOutcomeLabel, outcome)
+    ? jobOutcomeLabel[outcome]
+    : 'Não informado'
+}
+/** Anything but a non-negative number is unknown; null or -1 is not a date. */
+function endedText(endedAt: number) {
+  return typeof endedAt === 'number' && endedAt >= 0
+    ? formatDateTime(endedAt)
+    : undefined
+}
 /** Display row for one finished job; duration prefers print time, then total time. */
 export function jobHistoryRow(job: JobHistoryItem) {
   return {
     id: job.id,
     printerKey: job.printerKey,
-    outcome: jobOutcomeLabel[job.outcome],
+    outcome: outcomeText(job.outcome),
     filename: job.filename ?? 'Arquivo desconhecido',
-    endedAt: formatDateTime(job.endedAt) ?? 'Não informada',
+    endedAt: endedText(job.endedAt) ?? 'Não informada',
     duration:
       formatJobTime(job.printDurationSeconds ?? job.totalDurationSeconds) ??
       'Não informada',

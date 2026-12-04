@@ -58,7 +58,9 @@ export function formatMoney(
 
 export function formatStamp(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return '—'
-  return dateTime.format(new Date(ms))
+  // Stored integers can exceed the `Date` range, where `format` throws.
+  const date = new Date(ms)
+  return Number.isNaN(date.getTime()) ? '—' : dateTime.format(date)
 }
 
 export function activeAssignments(
@@ -104,8 +106,10 @@ export function localInputToMs(value: string): number | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value)
   if (!match) return null
   const [, y, mo, d, h, mi] = match.map(Number) as number[]
-  const ms = Date.UTC(y!, mo! - 1, d!, h! + 3, mi!)
-  return Number.isFinite(ms) ? ms : null
+  const wall = Date.UTC(y!, mo! - 1, d!, h!, mi!)
+  // `Date.UTC` rolls impossible values over (31/04 to 01/05, year 26 to 1926).
+  if (new Date(wall).toISOString().slice(0, 16) !== value) return null
+  return wall + 3 * 3_600_000
 }
 
 export function msToLocalInput(ms: number): string {

@@ -17,7 +17,10 @@ export interface SignallingReadBudget {
 export function signallingClockSample(
   clock: SignallingClock,
 ): SignallingClockSample {
-  const sample = { wall: clock.wall(), monotonic: clock.monotonic() }
+  return validSample({ wall: clock.wall(), monotonic: clock.monotonic() })
+}
+/** Samples may also be rebuilt from stored state, so every consumer revalidates. */
+function validSample(sample: SignallingClockSample): SignallingClockSample {
   if (
     !Number.isSafeInteger(sample.wall) ||
     sample.wall < 0 ||
@@ -31,6 +34,8 @@ function elapsed(
   start: SignallingClockSample,
   end: SignallingClockSample,
 ): number {
+  validSample(start)
+  validSample(end)
   const duration = end.monotonic - start.monotonic
   const wallDuration = end.wall - start.wall
   if (
@@ -83,7 +88,7 @@ export function signallingRemaining(input: {
     input.previousDeadline ?? Number.POSITIVE_INFINITY,
   )
   const remaining = Math.floor(deadline - input.now.monotonic)
-  if (remaining <= 0) throw new Error('Signalling authorization expired')
+  if (!(remaining > 0)) throw new Error('Signalling authorization expired')
   return { remaining, monotonicDeadline: deadline }
 }
 /** Endpoint policy uses one request interval, not that interval plus another RTT.

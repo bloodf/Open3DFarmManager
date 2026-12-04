@@ -1,6 +1,7 @@
 import { DriverRefusalError } from '../control/driver-refusal.ts'
 import type { ExtendedControlAction } from '../../../farm-protocol/src/control-actions.ts'
 import type { ToolHeaters } from '../../../farm-protocol/src/state.ts'
+import { U1_FAN_OBJECTS } from './orca-u1-fans.ts'
 
 export const U1_TOOL_OBJECTS = [
   'extruder',
@@ -33,6 +34,9 @@ export function snapmakerU1Controls(
     controls.push('set_temperature')
   if (snapmakerU1ToolHeaters(objects).length)
     controls.push('set_tool_temperature')
+  // Both U1 fans must be listed; the builder still checks the one it writes.
+  if (Object.values(U1_FAN_OBJECTS).every((object) => objects.includes(object)))
+    controls.push('set_fan')
   if (objects.includes('toolhead')) controls.push('home', 'jog')
   if (objects.includes('virtual_sdcard')) controls.push('start_print')
   controls.push('gcode') // Still requires the local per-assignment console switch.

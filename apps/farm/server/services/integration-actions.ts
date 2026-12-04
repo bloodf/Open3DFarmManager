@@ -267,7 +267,7 @@ export class IntegrationActionsService {
         return {
           ok: true,
           created: false,
-          action: actionView(prior.record, prior.envelope),
+          action: actionView(prior.record, prior.envelope, this.options.now()),
         }
     }
     const target = await this.options.store.target(printer)
@@ -313,7 +313,11 @@ export class IntegrationActionsService {
     if (!created && record.requestHash !== requestHash)
       return { ok: false, problem: 'idempotency-key-reused' }
     if (record.status !== 'submitted')
-      return { ok: true, created, action: actionView(record, null) }
+      return {
+        ok: true,
+        created,
+        action: actionView(record, null, this.options.now()),
+      }
     const envelopes = this.options.envelopes
     if (!envelopes) return { ok: false, problem: 'service-unavailable' }
     let envelope: EnvelopeRecord | null = null

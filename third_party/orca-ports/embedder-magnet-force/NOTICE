@@ -1,0 +1,5 @@
+SPDX-License-Identifier: GPL-3.0
+Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
+Source: https://github.com/bloodf/embedder/blob/cd06ce1b4120f8e991b632108892edbef760eaee/src/embedder/pocket.py
+The exact source and its original notices are retained in ../embedder-fridge-targets/pocket.py. LICENSE is the upstream license. Force estimates are uncalibrated and do not guarantee holding.
+The TypeScript boundary rejects nonfinite force inputs and nonpositive insert dimensions.

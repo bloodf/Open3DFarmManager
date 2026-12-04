@@ -51,7 +51,11 @@ export function resolveColumn<T>(
 ): ((row: T) => unknown) | string {
   const parts = path.split('.')
   const head = parts[0]!
-  const relation = model.relations?.[head]
+  // Own properties only: `constructor` and friends are unknown fields.
+  const relation =
+    model.relations && Object.hasOwn(model.relations, head)
+      ? model.relations[head]
+      : undefined
   if (relation) {
     if (parts.length === 1) return `No field specified for ${head}`
     const inner = resolveColumn(
@@ -91,7 +95,9 @@ export function stringFilter(
 }
 
 function compareValues(a: unknown, b: unknown): number {
-  if (typeof a === 'number' && typeof b === 'number') return a - b
+  // Not `a - b`: equal infinities would give NaN and skip the later sort keys.
+  if (typeof a === 'number' && typeof b === 'number')
+    return a < b ? -1 : a > b ? 1 : 0
   if (typeof a === 'string' && typeof b === 'string') return compareText(a, b)
   if (typeof a === 'boolean' && typeof b === 'boolean')
     return Number(a) - Number(b)

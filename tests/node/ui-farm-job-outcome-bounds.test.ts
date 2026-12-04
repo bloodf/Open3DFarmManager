@@ -136,6 +136,34 @@ test('the end time is formatted up to the largest valid date only', () => {
     )
 })
 
+test('the end time is formatted down to the smallest valid date only', () => {
+  for (const value of [-1, -maxDateMs]) {
+    const first = withJob({ endedAt: value }).endedAt
+    assert.equal(typeof first, 'string', String(value))
+    assert.notEqual(first, 'Horário não confirmado', String(value))
+  }
+  assert.equal(withJob({ endedAt: -1 }).endedAt, '31/12/1969, 20:59:59')
+  for (const value of [-maxDateMs - 1, Number.MIN_SAFE_INTEGER])
+    assert.equal(
+      withJob({ endedAt: value }).endedAt,
+      'Horário não confirmado',
+      String(value),
+    )
+})
+
+test('a non-finite end time is not confirmed', () => {
+  for (const value of [
+    Number.NEGATIVE_INFINITY,
+    Number.POSITIVE_INFINITY,
+    Number.NaN,
+  ])
+    assert.equal(
+      withJob({ endedAt: value }).endedAt,
+      'Horário não confirmado',
+      String(value),
+    )
+})
+
 test('print time is preferred, including zero, over total time', () => {
   assert.equal(
     withJob({ printDuration: 0, totalDuration: 7_200 }).duration,

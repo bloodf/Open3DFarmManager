@@ -6,7 +6,8 @@ import {
   openSync,
   readFileSync,
   renameSync,
-  writeSync,
+  rmSync,
+  writeFileSync,
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
@@ -93,14 +94,27 @@ function persist(path: string, entries: Map<string, FilamentRunEntry>): void {
     entries: [...entries.values()],
   })
   const temp = `${path}.${process.pid}.${randomUUID()}.tmp`
-  const fd = openSync(temp, 'wx', 0o600)
   try {
-    writeSync(fd, `${JSON.stringify(document)}\n`)
-    fsyncSync(fd)
+    const fd = openSync(temp, 'wx', 0o600)
+    try {
+      // Unlike a single write call, this writes the whole document or throws.
+      writeFileSync(fd, `${JSON.stringify(document)}\n`)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    renameSync(temp, path)
   } finally {
-    closeSync(fd)
+    // Only a failed write or rename leaves the temporary copy behind.
+    rmSync(temp, { force: true })
   }
-  renameSync(temp, path)
+  // The rename is durable only once its directory is.
+  const directory = openSync(dirname(path), 'r')
+  try {
+    fsyncSync(directory)
+  } finally {
+    closeSync(directory)
+  }
 }
 
 /** Opens (or creates) the journal. A `pending` entry found on open was in flight when the process stopped, so it becomes `uncertain`. */
@@ -165,7 +179,8 @@ export function openFilamentRunJournal(input: {
         updatedAt: at,
       })
       const next = new Map(entries)
-      evictTerminal(next)
+      // Replacing a placeholder adds nothing, so it needs no room.
+      if (!existing) evictTerminal(next)
       next.set(entry.key, entry)
       save(next)
       return { claimed: true, entry }

@@ -67,7 +67,13 @@ export function appendPrivateAudit(
       if (!stat.isFile() || stat.nlink !== 1 || !privateOwned(stat))
         throw new Error('Audit unavailable')
     }
-    writeSync(fd, line)
+    // A write may accept only part of the line, for example on a full disk.
+    const bytes = Buffer.from(line)
+    for (let written = 0; written < bytes.length;) {
+      const count = writeSync(fd, bytes, written, bytes.length - written)
+      if (count <= 0) throw new Error('Audit unavailable')
+      written += count
+    }
     fsyncSync(fd)
   } finally {
     if (fd !== undefined) closeSync(fd)

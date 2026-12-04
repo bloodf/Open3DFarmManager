@@ -1,0 +1,6 @@
+Spooler - Spoolman inventory for OrcaSlicer, a fork of Spoolio
+Copyright (C) 2026 Dan J Moore
+Copyright (C) 2026 Heitor Ramon Ribeiro and Spooler contributors
+SPDX-License-Identifier: GPL-3.0-only
+Ported from bloodf/spooler@084e3da36b57d3cbe24fe173d6a4cb448cba7030
+Source: plugin/spooler/live_updates.py and plugin/spooler/sources.py (_hex6)

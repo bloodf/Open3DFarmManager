@@ -10,24 +10,20 @@ import { z } from 'zod'
  * anything starts.
  */
 const Loose = z.record(z.string(), z.unknown())
+const Version = z.union([
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+  z.literal(5),
+  z.literal(6),
+  z.literal(7),
+  z.literal(8),
+])
 const Runtime = z.looseObject({
-  version: z.union([
-    z.literal(1),
-    z.literal(2),
-    z.literal(5),
-    z.literal(6),
-    z.literal(7),
-    z.literal(8),
-  ]),
+  version: Version,
   collection: z.looseObject({
-    version: z.union([
-      z.literal(1),
-      z.literal(2),
-      z.literal(5),
-      z.literal(6),
-      z.literal(7),
-      z.literal(8),
-    ]),
+    version: Version,
     printers: z.array(Loose).optional(),
     allowedOrigins: z.array(z.string()).optional(),
     drivers: z.array(Loose).optional(),
@@ -59,6 +55,10 @@ export function collectableRuntime(
   })
   if (assignments.length === 0) return null
   if (hidden.size === 0) return { ...runtime }
+  // Versions 3 (Bambu) and 4 (Creality) are only written by hand and have no
+  // filtering rule here: pass them through whole or not at all.
+  if (runtime.version === 3 || runtime.version === 4)
+    throw new Error('Runtime version cannot be filtered')
   const moonrakerPrinters = runtime.collection.printers?.filter(
     (printer) => !hidden.has(String(printer.printerKey)),
   )

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { createFarmRequestGuard } from '../utils/farm-request-guard.ts'
 import { resolveFarmScope } from '../utils/farm-scope.ts'
 import { fetchFarmMemberships } from '../composables/useFarmMemberships.ts'
 import { formatWeight } from '../utils/ui-format.ts'
@@ -83,6 +84,9 @@ const loadingMore = ref(false)
 const error = ref('')
 const modeError = ref('')
 const modePending = ref(false)
+const modeRecovery = ref<'confirmed' | 'unknown' | null>(null)
+const modeRequests = createFarmRequestGuard(() => farmId.value)
+const settingsRequests = createFarmRequestGuard(() => farmId.value)
 const noFarm = ref(false)
 const hasMemberships = ref(false)
 const status = ref('')
@@ -159,21 +163,23 @@ async function search(more = false) {
   }
 }
 
-async function loadSettings() {
+async function loadSettings(scope = farmId.value) {
+  const isCurrent = settingsRequests.start(scope)
   const body = await $fetch<{
     settings: Settings
     locations: LibraryLocation[]
     usage?: { usedBytes?: number }
     canManage: boolean
-  }>(`/api/farms/${farmId.value}/library/settings`, {
+  }>(`/api/farms/${scope}/library/settings`, {
     retry: 0,
     timeout: 15_000,
   })
-  if (unmounted) return
+  if (unmounted || !isCurrent()) return false
   settings.value = body.settings
   locations.value = body.locations
   usedBytes.value = body.usage?.usedBytes
   canManage.value = body.canManage
+  return true
 }
 
 async function start() {
@@ -221,27 +227,86 @@ async function start() {
   }
 }
 
+async function reconcileMode() {
+  if (modePending.value || !modeRecovery.value || unmounted) return
+  const scope = farmId.value
+  const isCurrent = modeRequests.start(scope)
+  const active = () => !unmounted && isCurrent()
+  modePending.value = true
+  try {
+    if (await loadSettings(scope)) {
+      if (!active()) return
+      modeRecovery.value = null
+      modeError.value = ''
+      status.value =
+        'Modo de armazenamento atualizado. Confira o modo atual antes de alterar.'
+    }
+  } catch {
+    if (active())
+      modeError.value =
+        'Não foi possível consultar o modo atual. Consulte novamente para liberar alterações.'
+  } finally {
+    if (active()) modePending.value = false
+  }
+}
+
 async function changeMode(storageMode: StorageMode) {
-  if (modePending.value || unmounted) return
+  if (
+    modePending.value ||
+    modeRecovery.value ||
+    !canManage.value ||
+    !settings.value ||
+    !farmId.value ||
+    unmounted
+  )
+    return
+  const scope = farmId.value
+  const isCurrent = modeRequests.start(scope)
+  const active = () => !unmounted && isCurrent()
   modePending.value = true
   status.value = ''
   modeError.value = ''
   try {
-    await $fetch(`/api/farms/${farmId.value}/library/settings`, {
+    await $fetch(`/api/farms/${scope}/library/settings`, {
       method: 'PUT',
       body: { storageMode },
       retry: 0,
       timeout: 15_000,
     })
-    await loadSettings()
-    if (!unmounted)
-      status.value =
-        'Modo de armazenamento alterado. Vale para os próximos envios.'
-  } catch {
-    if (!unmounted)
+  } catch (cause: unknown) {
+    if (!active()) return
+    const response =
+      cause && typeof cause === 'object' && 'response' in cause
+        ? cause.response
+        : undefined
+    const code =
+      response && typeof response === 'object' && 'status' in response
+        ? response.status
+        : undefined
+    if (code === 401 || code === 403 || code === 409) {
       modeError.value = 'Não foi possível alterar o modo de armazenamento.'
+    } else {
+      modeRecovery.value = 'unknown'
+      modeError.value =
+        'Não foi possível confirmar a alteração. Consulte o modo atual antes de tentar novamente.'
+    }
+    modePending.value = false
+    return
+  }
+  if (!active()) return
+  if (settings.value) settings.value = { ...settings.value, storageMode }
+  modeRecovery.value = 'confirmed'
+  status.value = 'Modo de armazenamento alterado. Vale para os próximos envios.'
+  try {
+    if (await loadSettings(scope)) {
+      if (active()) modeRecovery.value = null
+    }
+  } catch {
+    if (active())
+      modeError.value =
+        'O modo foi alterado, mas não foi possível atualizar os dados. Consulte o modo atual para liberar alterações.'
   } finally {
-    if (!unmounted) modePending.value = false
+    if (active()) modePending.value = false
   }
 }
 
@@ -508,6 +573,8 @@ onBeforeUnmount(() => {
         :used-bytes="usedBytes"
         :can-manage="canManage"
         :pending="modePending"
+        :recovery="modeRecovery"
+        @reconcile="reconcileMode"
         @change-mode="changeMode"
       />
 

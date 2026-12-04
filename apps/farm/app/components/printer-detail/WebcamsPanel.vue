@@ -1,9 +1,14 @@
 <script setup lang="ts">
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
 import { computed, ref, useId } from 'vue'
 import type { z } from 'zod'
 import type { PrinterDetailStreamUpdate } from '../../../../../packages/farm-protocol/src/printer-detail.ts'
 import Button from '../ui/Button.vue'
-import Field from '../ui/Field.vue'
+import {
+  cameraUnavailableReason,
+  selectedCameraIndex,
+} from '../../utils/orca-webcam-selection'
 import CameraDisplay from '../CameraDisplay.vue'
 
 type Webcam = NonNullable<
@@ -15,7 +20,10 @@ const props = defineProps<{
 }>()
 const headingId = useId()
 const selected = ref(0)
-const webcam = computed(() => props.webcams[selected.value])
+const activeIndex = computed(() =>
+  selectedCameraIndex(selected.value, props.webcams.length),
+)
+const webcam = computed(() => props.webcams[activeIndex.value])
 const stream = computed(() => {
   const camera = webcam.value
   return camera?.enabled && camera.uid ? props.streamFor(camera.uid) : null
@@ -45,13 +53,22 @@ async function fullscreen() {
       Nenhuma câmera cadastrada.
     </p>
     <template v-else>
-      <Field v-slot="{ control }" label="Câmera">
-        <select v-bind="control" v-model="selected" class="webcams-select">
-          <option v-for="(item, index) in webcams" :key="index" :value="index">
+      <ul class="webcams-list" aria-label="Câmeras">
+        <li
+          v-for="(item, index) in webcams"
+          :key="index"
+          :data-selected="activeIndex === index || undefined"
+        >
+          <button
+            type="button"
+            class="webcams-pick"
+            :aria-pressed="activeIndex === index"
+            @click="selected = index"
+          >
             {{ item.name }}{{ item.enabled ? '' : ' (desativada)' }}
-          </option>
-        </select>
-      </Field>
+          </button>
+        </li>
+      </ul>
       <div ref="display" class="webcam-display">
         <div v-if="stream" class="webcam-tools">
           <Button type="button" @click="fullscreen">Tela cheia</Button>
@@ -61,15 +78,12 @@ async function fullscreen() {
         </p>
         <CameraDisplay
           v-if="stream"
-          :key="selected"
+          :key="activeIndex"
           :stream="stream"
           :style="{ '--webcam-transform': transform }"
         />
         <div v-else class="webcams-empty">
-          <p role="status">Imagem indisponível para esta câmera.</p>
-          <p v-if="webcam && !webcam.enabled" class="webcams-hint">
-            Esta câmera está desativada.
-          </p>
+          <p role="status">{{ cameraUnavailableReason(webcam) }}</p>
         </div>
       </div>
     </template>
@@ -91,21 +105,33 @@ async function fullscreen() {
   margin: 0;
   max-width: none;
 }
-.webcams-select {
-  min-height: 2.75rem;
-  inline-size: 100%;
-  max-inline-size: 32rem;
-  min-width: 0;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-raised);
-  color: var(--color-text);
-  font: inherit;
+.webcams-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
-.webcams-select:focus-visible {
+.webcams-list li {
+  border-bottom: 1px solid var(--color-border);
+}
+.webcams-list li[data-selected] {
+  box-shadow: inset 3px 0 0 var(--color-text);
+}
+.webcams-pick {
+  display: block;
+  width: 100%;
+  min-height: 52px;
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.webcams-pick:focus-visible {
   outline: var(--focus-ring);
-  outline-offset: var(--focus-offset-compact);
+  outline-offset: -2px;
 }
 .webcam-display {
   display: grid;
@@ -132,9 +158,6 @@ async function fullscreen() {
   color: var(--color-text-muted);
   text-align: center;
   justify-items: center;
-}
-.webcams-hint {
-  font-size: var(--font-size-sm);
 }
 .webcams-error {
   color: var(--printer-error);

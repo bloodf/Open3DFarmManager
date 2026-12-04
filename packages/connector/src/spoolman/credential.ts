@@ -10,11 +10,21 @@ export const SpoolmanCredential = z.strictObject({
 })
 export type SpoolmanCredential = z.infer<typeof SpoolmanCredential>
 
+/** fetch quotes a refused header value in its error, which would leak it. */
+function sendable(authorization: string): string | undefined {
+  try {
+    new Headers({ authorization })
+    return authorization
+  } catch {
+    return undefined
+  }
+}
+
 /** Authorization header value for a credential, or undefined without one. */
 export function spoolmanAuthorization(
   credential: Pick<SpoolmanCredential, 'token' | 'username' | 'password'>,
 ): string | undefined {
-  if (credential.token) return `Bearer ${credential.token}`
+  if (credential.token) return sendable(`Bearer ${credential.token}`)
   if (credential.username && credential.password)
     return `Basic ${Buffer.from(
       `${credential.username}:${credential.password}`,

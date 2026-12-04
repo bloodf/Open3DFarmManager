@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import {
   createOwnerApp,
+  createOwnerGrant,
   readOwnerAppsJsonBody,
   requireOwnerAppsMutation,
   revokeOwnerGrant,
@@ -11,6 +12,7 @@ import {
   type IntegrationApp,
   type IntegrationAppsStore,
   type IntegrationGrant,
+  type NewGrant,
   type StoredCredential,
 } from '../../apps/farm/server/services/integration-apps.ts'
 import { mutation } from '../../apps/farm/server/services/authenticated-session.ts'
@@ -96,6 +98,7 @@ function fixture(grantFarmId: string) {
     outcome: string
   }[] = []
   const revokeCalls: { grantId: string; expectedFarmId?: string }[] = []
+  const createGrantCalls: NewGrant[] = []
   const store: IntegrationAppsStore = {
     async createApp() {
       return app
@@ -115,7 +118,8 @@ function fixture(grantFarmId: string) {
     async revokeCredential() {
       return 'not-found'
     },
-    async createGrant() {
+    async createGrant(_actor, input) {
+      createGrantCalls.push(input)
       return grant
     },
     async revokeGrant(_actor, id, _now, expectedFarmId) {
@@ -169,7 +173,7 @@ function fixture(grantFarmId: string) {
       listForOwner: async () => [],
     } as never,
   }
-  return { deps, audits, revokeCalls, grant }
+  return { deps, audits, revokeCalls, createGrantCalls, grant }
 }
 
 test('revoking through another farm route is refused', async () => {
@@ -260,4 +264,72 @@ test('create still works for an owner of the route farm', async () => {
   const created = await createOwnerApp(deps, 'owner', farmA, { name: 'Painel' })
   expect(created.app.farmId).toBe(farmA)
   expect(created.secret).toMatch(/^ofs_/)
+})
+
+test('malformed printer assignments are refused before any grant write', async () => {
+  for (const printerAssignmentId of [
+    0,
+    42,
+    Number.NaN,
+    true,
+    false,
+    {},
+    { id: assignmentId },
+    [],
+    [assignmentId],
+  ]) {
+    const { deps, createGrantCalls } = fixture(farmA)
+    await expect(
+      createOwnerGrant(deps, 'owner', farmA, appId, {
+        scopes: ['printers:read'],
+        printerAssignmentId,
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'Dados de acesso inválidos.',
+    })
+    expect(createGrantCalls).toEqual([])
+  }
+})
+
+test('an explicit printer assignment stays scoped to that printer', async () => {
+  const { deps, createGrantCalls } = fixture(farmA)
+  await createOwnerGrant(deps, 'owner', farmA, appId, {
+    scopes: ['printers:read'],
+    printerAssignmentId: assignmentId,
+  })
+  expect(createGrantCalls).toEqual([
+    {
+      appId,
+      farmId: farmA,
+      printerAssignmentId: assignmentId,
+      scopes: ['printers:read'],
+      requiresApproval: false,
+    },
+  ])
+})
+
+test('an empty string assignment still reaches the existing id check', async () => {
+  const { deps, createGrantCalls } = fixture(farmA)
+  await createOwnerGrant(deps, 'owner', farmA, appId, {
+    scopes: ['printers:read'],
+    printerAssignmentId: '',
+  })
+  expect(createGrantCalls).toEqual([
+    expect.objectContaining({ printerAssignmentId: '' }),
+  ])
+})
+
+test('absent or null printer assignment remains farm-wide', async () => {
+  for (const body of [
+    { scopes: ['printers:read'] },
+    { scopes: ['printers:read'], printerAssignmentId: null },
+    { scopes: ['printers:read'], printerAssignmentId: undefined },
+  ]) {
+    const { deps, createGrantCalls } = fixture(farmA)
+    await createOwnerGrant(deps, 'owner', farmA, appId, body)
+    expect(createGrantCalls).toHaveLength(1)
+    expect(createGrantCalls[0]).not.toHaveProperty('printerAssignmentId')
+    expect(createGrantCalls[0]).toMatchObject({ appId, farmId: farmA })
+  }
 })

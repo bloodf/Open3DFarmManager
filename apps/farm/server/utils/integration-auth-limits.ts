@@ -29,7 +29,8 @@ export class IntegrationLimits {
     }
     const elapsed = Math.max(0, now - bucket.updatedAt)
     bucket.tokens = Math.min(limit, bucket.tokens + (elapsed * limit) / 60_000)
-    bucket.updatedAt = now
+    // Never move the refill watermark back: that time would be credited twice.
+    bucket.updatedAt = Math.max(bucket.updatedAt, now)
     const allowed = bucket.tokens >= 1
     if (allowed) bucket.tokens -= 1
     return {

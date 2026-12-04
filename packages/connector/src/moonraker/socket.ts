@@ -17,12 +17,17 @@ export function createMoonrakerSocket(
   const url = authenticatedUrl
     ? new URL(authenticatedUrl)
     : new URL('/websocket', origin)
-  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  // http(s) endpoints map to ws(s). An endpoint that already speaks ws(s)
+  // keeps its scheme, so a secure socket is never downgraded to clear text.
+  url.protocol =
+    url.protocol === 'https:' || url.protocol === 'wss:' ? 'wss:' : 'ws:'
+  // Every option below is Connector policy: caller options cannot widen the
+  // payload, fragment, chunk or handshake bounds, nor the credential header.
   return new WebSocket(url, {
+    ...options,
     maxPayload: limits.maxMessageBytes,
     maxFragments: 128,
     maxBufferedChunks: 128,
-    ...options,
     headers: moonrakerAuthHeaders(origin, limits),
     perMessageDeflate: false,
     followRedirects: false,

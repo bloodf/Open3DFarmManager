@@ -1,0 +1,140 @@
+[
+  {
+    "description": "folder priority before candidate priority",
+    "job": {
+      "file": "incoming/Exact.3MF",
+      "name": "Model"
+    },
+    "listings": {
+      "/": "a/Model.3mf\r\n",
+      "/cache": "Exact.3mf\n"
+    },
+    "names": ["exact.3mf", "model.gcode.3mf", "model.3mf"],
+    "path": "/Model.3mf"
+  },
+  {
+    "description": "file priority and last duplicate spelling",
+    "job": {
+      "file": "incoming/Exact.3MF",
+      "name": "Model"
+    },
+    "listings": {
+      "/": "Model.gcode.3MF\r/a/eXact.3mf\nb/EXACT.3mf\u2028"
+    },
+    "names": ["exact.3mf", "model.gcode.3mf", "model.3mf"],
+    "path": "/EXACT.3mf"
+  },
+  {
+    "description": "derived gcode priority",
+    "job": {
+      "file": "ignored.gcode",
+      "name": "Widget"
+    },
+    "listings": {
+      "/model": "Widget.3mf\nWidget.gcode.3mf"
+    },
+    "names": ["widget.gcode.3mf", "widget.3mf"],
+    "path": "/model/Widget.gcode.3mf"
+  },
+  {
+    "description": "unavailable folders and later spelling",
+    "job": {
+      "file": "Dir/Model.3mf"
+    },
+    "listings": {
+      "/sdcard/cache": "file.txt\nother/Model.3MF\n"
+    },
+    "names": ["model.3mf"],
+    "path": "/sdcard/cache/Model.3MF"
+  },
+  {
+    "description": "blank lines and basename whitespace",
+    "job": {
+      "name": "Widget"
+    },
+    "listings": {
+      "/": "\u0085\u2002\na/Widget.3mf \n b/Widget.3mf\u001e"
+    },
+    "names": ["widget.gcode.3mf", "widget.3mf"],
+    "path": "/Widget.3mf"
+  },
+  {
+    "description": "malformed UTF-8 is replaced",
+    "job": {
+      "name": "part\ufffd"
+    },
+    "listings": {
+      "/": [112, 97, 114, 116, 255, 46, 51, 109, 102]
+    },
+    "names": ["part\ufffd.gcode.3mf", "part\ufffd.3mf"],
+    "path": "/part\ufffd.3mf"
+  },
+  {
+    "description": "UTF-8 BOM is preserved",
+    "job": {
+      "name": "Widget"
+    },
+    "listings": {
+      "/": "\ufeffWidget.3mf",
+      "/cache": "Widget.3mf"
+    },
+    "names": ["widget.gcode.3mf", "widget.3mf"],
+    "path": "/cache/Widget.3mf"
+  },
+  {
+    "description": "retain duplicate candidate names",
+    "job": {
+      "file": "some/Part.gcode.3MF",
+      "name": "Part"
+    },
+    "listings": {},
+    "names": ["part.gcode.3mf", "part.gcode.3mf", "part.3mf"],
+    "path": null
+  },
+  {
+    "description": "no candidate",
+    "job": {
+      "file": "job.gcode",
+      "name": null
+    },
+    "listings": {
+      "/": "stray.3mf"
+    },
+    "names": [],
+    "path": null
+  },
+  {
+    "description": "leave backslash in basename",
+    "job": {
+      "file": "folder\\Part.3mf"
+    },
+    "listings": {
+      "/": "Part.3mf\nfolder\\Part.3mf"
+    },
+    "names": ["folder\\part.3mf"],
+    "path": "/folder\\Part.3mf"
+  },
+  {
+    "description": "name keeps dots",
+    "job": {
+      "name": ".."
+    },
+    "listings": {
+      "/sdcard/model": "...3mf\n"
+    },
+    "names": ["...gcode.3mf", "...3mf"],
+    "path": "/sdcard/model/...3mf"
+  },
+  {
+    "description": "empty listings do not match",
+    "job": {
+      "name": "Part"
+    },
+    "listings": {
+      "/": "",
+      "/cache": "\r\n"
+    },
+    "names": ["part.gcode.3mf", "part.3mf"],
+    "path": null
+  }
+]

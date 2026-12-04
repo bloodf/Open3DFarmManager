@@ -1,0 +1,18 @@
+Spooler
+Copyright (C) 2026 Dan J Moore
+Copyright (C) 2026 Heitor Ramon Ribeiro and Spooler contributors
+Source: plugin/spooler/rfid.py, JOB_DIRS, job_names and _find_job
+Repository: https://github.com/bloodf/spooler
+Commit: 084e3da36b57d3cbe24fe173d6a4cb448cba7030
+Source SHA-256: 8477c68b18f34dff493843209f6879d123ec8b4357853035c3425734aa9b5474
+License: GPL-3.0-only. See LICENSE in this directory.
+
+source-fixtures.json contains literal outputs of the pinned Python functions.
+A fake FTP object supplied the listed bytes or raised ftplib.error_perm for
+omitted folders. The port accepts those listing results as ordered snapshots.
+
+The TypeScript selector applies the source's 4 MiB per-folder limit and
+returns a typed refusal for oversized input. It also limits examined
+listing bytes to 16 MiB total, examined lines to 100,000 total, and each
+job field to 4,096 UTF-16 code units. Explicitly unavailable folders
+follow the source's skip behavior.

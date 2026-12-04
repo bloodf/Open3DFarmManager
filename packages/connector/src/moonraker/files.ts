@@ -88,10 +88,13 @@ export async function listMoonrakerFiles(
     .flatMap((entry: unknown) => {
       const parsed = File.safeParse(entry)
       if (!parsed.success) return []
-      const name = parsed.data.path
-        .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
-        .slice(0, 255)
-      return name
+      const printable = parsed.data.path.replace(
+        /[\u0000-\u001f\u007f-\u009f]/g,
+        '',
+      )
+      // Checked before truncation, which could hide a later `..` segment.
+      const name = printable.slice(0, 255)
+      return staysInRoot(printable)
         ? [
             {
               name,
@@ -167,11 +170,18 @@ export async function listMoonrakerFiles(
   ]
 }
 
+function staysInRoot(path: string): boolean {
+  return (
+    !path.includes('\\') &&
+    !path.split('/').some((part) => !part || part === '.' || part === '..')
+  )
+}
+
 function safeRelative(path: string): boolean {
   return (
-    !/[\\\u0000-\u001f\u007f-\u009f]/.test(path) &&
+    !/[\u0000-\u001f\u007f-\u009f]/.test(path) &&
     !/%(?:2f|5c|2e)/i.test(path) &&
-    !path.split('/').some((part) => !part || part === '.' || part === '..')
+    staysInRoot(path)
   )
 }
 

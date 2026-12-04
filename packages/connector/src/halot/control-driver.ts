@@ -102,6 +102,7 @@ export function openFixedHalotControl(input: {
     clearTimeout(poll)
     input.signal.removeEventListener('abort', stop)
     controller.abort()
+    session?.close()
     latest = undefined
     input.publish(null)
   }
@@ -122,7 +123,11 @@ export function openFixedHalotControl(input: {
     wire = reply.printStatus
     filename = reply.filename ?? ''
     const state =
-      confirmed === 'cancel' ? 'cancelled' : halotStatus(reply).state
+      confirmed === 'cancel'
+        ? 'cancelled'
+        : wire === 'PRINT_STOP' && local!.expect.model !== 'HALOT-MAGE PRO'
+          ? 'unknown'
+          : halotStatus(reply).state
     const now = input.clock.monotonicNow()
     latest = Object.freeze({
       assignmentId: mapping!.assignment_id,
@@ -170,6 +175,11 @@ export function openFixedHalotControl(input: {
         `HALOT ${action} is not qualified for ${model}`,
         halotUnqualifiedMessage(model),
       )
+    // Version and password replies identify neither printer nor job. Until the
+    // signed command contract carries operator-confirmed identity and reconnect
+    // consent, qualification alone must never authorize a physical write.
+    if (!local!.simulated)
+      throw refuse('state', 'HALOT printer identity cannot be verified')
     const name = action as HalotWrite
     const operation = OPERATIONS[name]
     if (
@@ -201,8 +211,15 @@ export function openFixedHalotControl(input: {
               word !== 'PRINT_GENERAL' &&
               word !== 'PRINT_COMPLETE',
           )
-        : operation.reached
-    if (filename !== preparedFile || !from.includes(wire))
+        : operation.reached.filter(
+            (word) => word !== 'PRINT_STOP' || model === 'HALOT-MAGE PRO',
+          )
+    if (
+      !halotJobIdentity(preparedFile) ||
+      filename !== preparedFile ||
+      !from.includes(wire) ||
+      (name === 'resume' && wire === 'PRINT_STOP' && model !== 'HALOT-MAGE PRO')
+    )
       throw refuse('state', `HALOT ${name} does not apply to ${wire}`)
     let permitted: boolean | undefined
     const sent = session!.write(operation.command, () => {
@@ -249,6 +266,7 @@ export function openFixedHalotControl(input: {
         !confirmed ||
         (request.action !== undefined && request.action !== confirmed) ||
         !latest ||
+        (filename !== preparedFile && !(confirmed === 'cancel' && !filename)) ||
         latest.sequence <= request.after.sequence ||
         latest.connectionGeneration !== request.after.connectionGeneration ||
         latest.receivedMono <= request.after.sentMono ||
@@ -280,4 +298,16 @@ export function openFixedHalotControl(input: {
       stop()
     },
   }
+}
+
+/** A filename is job evidence only; it never identifies the printer. */
+export function halotJobIdentity(filename: string): boolean {
+  const name = filename.trim()
+  return (
+    name === filename &&
+    name.length > 0 &&
+    !/^(?:unknown|untitled|default|file|filename|print|job|none|null)(?:\.[^.]+)?$/i.test(
+      name,
+    )
+  )
 }

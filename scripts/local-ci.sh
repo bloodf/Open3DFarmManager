@@ -111,7 +111,7 @@ image_job() {
     printf '%s\n' 'Resource name collision; refusing to use pre-existing image or container.' >&2
     return 2
   fi
-  for base in node:24.22.3-alpine; do
+  for base in node:24.23.0-alpine; do
     local platform
     platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$base" 2>/dev/null || true)
     if [[ $platform == / ]]; then

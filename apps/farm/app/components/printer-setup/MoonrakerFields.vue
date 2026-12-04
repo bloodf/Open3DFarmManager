@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later
+Ported from bloodf/u1control@9a3e3e0f612c34488e9dee7792e705d7a7335bee -->
 <script setup lang="ts">
 import { usePrinterSetup } from '../../utils/printer-setup-state.ts'
 
@@ -16,13 +18,14 @@ const {
     v-model="moonrakerOrigin"
     required
     maxlength="256"
-    type="url"
+    type="text"
     autocomplete="off"
     spellcheck="false"
     aria-describedby="moonraker-origin-help"
   />
   <p id="moonraker-origin-help">
-    Ex.: http://192.168.1.50:7125. Sem credenciais, caminho ou consulta.
+    Ex.: 192.168.1.50:7125 ou https://moonraker.local. Sem credenciais, caminho
+    ou consulta.
   </p>
   <label for="moonraker-api-key">Chave de API (opcional)</label>
   <input

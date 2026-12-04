@@ -41,6 +41,7 @@ import {
   farmConnectionNotice,
   formatPrinterStateLabel,
   observationAge,
+  spoolInventoryStale,
   resolvedLocalInterfaceOrigin,
   type FarmRow,
 } from '../utils/farm-view.ts'
@@ -93,6 +94,17 @@ const liveFeedConnected = computed(() =>
 const spoolAssignments = ref<Record<string, Readonly<Record<string, number>>>>(
   {},
 )
+function availableSpoolsFor(row: FarmRow) {
+  const observation = ready.value?.spools.find(
+    (item) => item.agentId === row.assignment.agentId,
+  )
+  if (
+    !observation?.inventory?.serviceId ||
+    spoolInventoryStale(observation, now.value)
+  )
+    return undefined
+  return observation.inventory.spools
+}
 function spoolsFor(row: FarmRow) {
   const current = ready.value
   if (!current?.scope) return []
@@ -624,6 +636,7 @@ function cancelPause(event: Event) {
           :camera-for="cameraFor"
           :live-now="liveNow"
           :active-spools="spoolsFor(inspectedRow)"
+          :available-spools="availableSpoolsFor(inspectedRow)"
           :alerts="
             alertsSummary.byAssignment[inspectedRow.assignment.assignmentId] ??
             []

@@ -55,6 +55,11 @@ function reasonOf(error: unknown, fallback: MigrationStayReason) {
     : fallback
 }
 
+/** A copy that fails early leaves its source unread: close the file or socket behind it. */
+function close(source: AsyncIterable<Uint8Array>) {
+  ;(source as { destroy?: () => void }).destroy?.()
+}
+
 export async function migrateLibrary(input: {
   direction: LibraryMigrationDirectionValue
   versions: readonly LibraryMigrationVersionValue[]
@@ -95,13 +100,32 @@ export async function migrateLibrary(input: {
       if (destination === 'connector') {
         const bytes = await transfer.pull(move.sha256, move.sizeBytes)
         // Hash and size are verified on write; a mismatch leaves nothing behind.
-        await store.put(bytes, {
-          expectedSha256: move.sha256,
-          expectedSize: move.sizeBytes,
-        })
+        try {
+          await store.put(bytes, {
+            expectedSha256: move.sha256,
+            expectedSize: move.sizeBytes,
+          })
+        } finally {
+          close(bytes)
+        }
         // One file, one row per version that uses it.
-        for (const v of move.versions)
-          await store.link(v.sha256, toMeta(v), v.pinned)
+        let linked = 0
+        try {
+          for (const v of move.versions) {
+            await store.link(v.sha256, toMeta(v), v.pinned)
+            linked++
+          }
+        } catch (error) {
+          // Versions already listed did move, unless the file itself is gone.
+          const kept = await store.has(move.sha256).catch(() => false)
+          const moved = kept ? linked : 0
+          settle(move.versions.slice(0, moved), { moved: true })
+          settle(move.versions.slice(moved), {
+            moved: false,
+            reason: reasonOf(error, 'refused'),
+          })
+          continue
+        }
         settle(move.versions, { moved: true })
       } else {
         const file = await store.readVerified(move.sha256)
@@ -111,6 +135,8 @@ export async function migrateLibrary(input: {
           // No confirmation: the file may or may not be on the server. Keep ours, never resend on its own.
           settle(move.versions, { moved: false, reason: 'transfer-uncertain' })
           continue
+        } finally {
+          close(file.stream)
         }
         // The server confirmed the copy. A failed local cleanup only leaves an orphan the sweep removes.
         await store.release([move.sha256]).catch(() => undefined)

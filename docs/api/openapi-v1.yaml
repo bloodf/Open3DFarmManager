@@ -1726,6 +1726,9 @@ paths:
         Use `GET /library` to discover extension/profile pairs. A mismatched
         declaration returns 422 with a reason in `errors`.
         A new version emits `library.version.created`.
+        An optional opaque `clientReference` is attached to the resolved
+        version for the calling app only; the app's first reference for that
+        version is kept and later uploads never replace or erase it.
       security:
         - clientCredentials: ['library:write']
       requestBody:
@@ -1892,6 +1895,370 @@ paths:
           $ref: '#/components/responses/NotFound'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /library/{itemId}/metadata:
+    get:
+      operationId: getLibraryItemMetadata
+      tags: [Library]
+      summary: Read an item's mutable metadata
+      description: |
+        Additive in v1. Returns the item's current title, tags, notes and
+        `metadataRevision`, the same fields the farm library's item editor
+        changes. Needs `library:read` on a farm-wide grant for the item's farm;
+        `library:write` alone answers 403. Another farm's item, an unknown or
+        archived item and a printer-only grant answer 404 without revealing
+        whether the item exists. Reads metadata only, in both storage modes: no
+        file, version or Connector is read. Responses are
+        `Cache-Control: no-store`.
+      security:
+        - clientCredentials: ['library:read']
+      parameters:
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Uuid'
+      responses:
+        '200':
+          description: The item's current metadata.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryItemMetadata'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    patch:
+      operationId: updateLibraryItemMetadata
+      tags: [Library]
+      summary: Change an item's title, tags or notes
+      description: |
+        Additive in v1. A compare-and-set change of the item's mutable
+        metadata. Needs `library:write` on a farm-wide grant for the item's
+        farm; `library:read` alone answers 403 and other farms, unknown or
+        archived items and printer-only grants answer 404.
+
+        Send `expectedMetadataRevision` from the last read and at least one of
+        `title`, `tags` and `notes`. Omitted fields are kept. The title is
+        trimmed (1-200 characters); tags are trimmed, empty tags dropped and
+        exact duplicates removed (at most 32, each at most 64 characters);
+        notes are kept as sent (at most 2000 characters). Control and
+        surrogate characters are refused in the title and tags. Any other
+        field, a malformed body or a query string answers 400.
+
+        A revision other than the current one answers 409
+        `metadata-revision-stale` and nothing changes. A success increments
+        `metadataRevision` by one and records an app audit entry with the
+        prior and new revision and the changed field names, in the same
+        transaction; if the audit cannot be stored the change is refused with
+        503. No `Idempotency-Key` is used and a request is never retried
+        automatically: after a lost response, read the item again before
+        deciding whether to send a new change. Versions, hashes, sizes and
+        extracted file metadata never change, and no file or Connector is
+        read, in both storage modes.
+      security:
+        - clientCredentials: ['library:write']
+      parameters:
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Uuid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LibraryItemMetadataPatch'
+      responses:
+        '200':
+          description: The item's metadata after the change.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryItemMetadata'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /library/{itemId}/versions:
+    get:
+      operationId: listLibraryItemVersions
+      tags: [Library]
+      summary: List an item's immutable versions
+      description: |
+        Additive in v1. One page of the item's non-deleted versions, newest
+        `versionNumber` first (ties ordered by `id`, descending), each in the
+        same `LibraryVersion` shape as `latest`. Needs `library:read` on a
+        farm-wide grant for the item's farm; `library:write` alone answers
+        403. Another farm's item, an unknown or archived item and a
+        printer-only grant answer 404 without revealing whether the item
+        exists; the grant is checked before any version is read.
+
+        Only `limit` (1-100, default 50) and `cursor` are accepted, each at
+        most once. A cursor is valid only for the item that returned it: a
+        malformed cursor, one from another item, or one whose version number
+        is outside 1-2147483647 (the stored integer range) answers 400. Pages are
+        keyset pages, so versions added after the first page never repeat an
+        earlier row and deleted versions are skipped. Reads version metadata
+        only, in both storage modes: a listed version's file may have been
+        purged by retention, and no file or Connector is read.
+      security:
+        - clientCredentials: ['library:read']
+      parameters:
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One page of the item's versions; `data` may be empty.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryVersionPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /library/versions/{versionId}/thumbnail:
+    get:
+      operationId: getLibraryVersionThumbnail
+      tags: [Library]
+      summary: Read a library version's thumbnail
+      description: |
+        Additive in v1. Returns the PNG or JPEG thumbnail stored with a library
+        version's metadata, as the original bytes with its exact
+        `Content-Type`. Needs `library:read` on a farm-wide grant for the
+        version's farm, the same as `GET /library/{itemId}`; `library:write`
+        alone cannot read it and a printer-only grant answers 404.
+
+        Authorization runs before any image metadata, `ETag` or `304` is
+        produced, including for `If-None-Match: *`. The `ETag` is the quoted
+        SHA-256 of the version's immutable file (the version's `sha256`), not
+        a hash of the image. `If-None-Match` with that tag, a list containing
+        it, or `*` answers `304` with no body. Responses are
+        `Cache-Control: private, no-cache` with `X-Content-Type-Options:
+        nosniff`: a cache must revalidate every use, so a revoked grant stops
+        a cached copy from being shown.
+
+        The thumbnail is read from stored metadata only, in both storage modes:
+        no file, Connector or printer is contacted. A non-deleted version keeps
+        its thumbnail after its file is purged, while replay still refuses the
+        purged file. Uploads through `POST /library` store the thumbnail
+        embedded in the file; versions stored without one, deleted versions
+        and stored thumbnails that are not a valid PNG/JPEG within 256 KiB
+        answer 404. No JSON view carries thumbnail bytes or base64.
+      security:
+        - clientCredentials: ['library:read']
+      parameters:
+        - name: versionId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: If-None-Match
+          in: header
+          required: false
+          description: An entity tag from an earlier response, a list of tags, or `*`.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The thumbnail bytes.
+          headers:
+            ETag:
+              description: Quoted SHA-256 of the version's file.
+              schema:
+                type: string
+                pattern: '^"[0-9a-f]{64}"$'
+            Cache-Control:
+              description: Always `private, no-cache`.
+              schema:
+                type: string
+                enum: ['private, no-cache']
+            X-Content-Type-Options:
+              schema:
+                type: string
+                enum: [nosniff]
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+                maxLength: 262144
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+                maxLength: 262144
+        '304':
+          description: The thumbnail matches `If-None-Match`. No body.
+          headers:
+            ETag:
+              description: Quoted SHA-256 of the version's file.
+              schema:
+                type: string
+                pattern: '^"[0-9a-f]{64}"$'
+            Cache-Control:
+              schema:
+                type: string
+                enum: ['private, no-cache']
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /library/items/{itemId}/versions/{versionId}:
+    delete:
+      operationId: deleteLibraryVersion
+      tags: [Library]
+      summary: Soft-delete a library version
+      description: |
+        Additive in v1. Marks one library version deleted. Needs
+        `library:write` on a farm-wide grant for the version's farm; a
+        printer-only grant, a version of another farm, a version of a different
+        item, an unknown version and an already deleted version answer 404.
+        Both path IDs must be UUIDs or the response is 400. The transaction
+        binds the version to the expected item and the authorized farm. The
+        request takes no query and no body.
+
+        Only the deletion mark changes, together with an app audit entry in the
+        same transaction. No file, Connector copy, print or printer command is
+        touched: the farm's retention purges the file after its retention
+        window, and retention keeps files that unresolved jobs still use.
+
+        A version that an integration print job still uses answers `409`
+        `library-version-in-use` and nothing changes. That covers a held job
+        until it is rejected or expired, and a submitted job until its original
+        job envelope reaches a known final state (`completed`, `cancelled`,
+        `refused`, `rejected`, `expired`, or `failed` with a known outcome).
+        A job without that envelope, an envelope still in flight, an outcome
+        that is unknown and any other state keep the version. Retry after the
+        job ends. Success answers `204` with an empty, uncached body.
+      security:
+        - clientCredentials: ['library:write']
+      parameters:
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Uuid'
+        - name: versionId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Uuid'
+      responses:
+        '204':
+          description: The version is marked deleted. No body.
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema:
+                type: string
+                enum: [no-store]
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -2945,7 +3312,10 @@ webhooks:
     post:
       operationId: onLibraryVersionCreated
       summary: A library version was stored
-      description: Sent when an integration upload creates a library version.
+      description: |
+        Sent when an integration upload creates a library version. `data`
+        includes `clientReference` only for a subscription whose own app
+        attached one to that version.
       security: []
       parameters:
         - $ref: '#/components/parameters/WebhookEventId'
@@ -3207,7 +3577,8 @@ components:
       description: |
         `idempotency-key-reused`, `intent-conflict`, `request-conflict`,
         `webhook-limit-reached`, `spool-already-bound`, `spool-not-observed`,
-        `device-stale` or `device-not-ready`.
+        `device-stale`, `device-not-ready`, `metadata-revision-stale` or
+        `library-version-in-use`.
       headers:
         RateLimit-Limit:
           $ref: '#/components/headers/RateLimit-Limit'
@@ -3440,6 +3811,8 @@ components:
         - connector-timeout
         - device-stale
         - device-not-ready
+        - metadata-revision-stale
+        - library-version-in-use
     Problem:
       type: object
       description: RFC 9457 problem details.
@@ -4620,6 +4993,17 @@ components:
           maximum: 1000
         createdAt:
           $ref: '#/components/schemas/TimestampMs'
+        clientReference:
+          $ref: '#/components/schemas/LibraryClientReference'
+    LibraryClientReference:
+      type: string
+      maxLength: 2048
+      description: |
+        Opaque reference an app attaches to a library version, kept and
+        returned exactly as sent (case, whitespace and Unicode unchanged) and
+        never interpreted. At most 2048 UTF-8 bytes, without NUL or unpaired
+        surrogates; the empty string is allowed. Returned only to the app that
+        attached it and omitted when it attached none. It grants no access.
     LibraryItem:
       type: object
       additionalProperties: false
@@ -4637,6 +5021,56 @@ components:
           $ref: '#/components/schemas/StorageMode'
         latest:
           $ref: '#/components/schemas/LibraryVersion'
+    LibraryItemMetadata:
+      type: object
+      additionalProperties: false
+      required: [id, farmId, title, tags, notes, metadataRevision]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        farmId:
+          $ref: '#/components/schemas/Uuid'
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        tags:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        notes:
+          type: string
+          maxLength: 2000
+        metadataRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+          description: Increments by one with each applied change.
+    LibraryItemMetadataPatch:
+      type: object
+      additionalProperties: false
+      required: [expectedMetadataRevision]
+      minProperties: 2
+      properties:
+        expectedMetadataRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        tags:
+          type: array
+          items:
+            type: string
+            maxLength: 64
+        notes:
+          type: string
+          maxLength: 2000
     LibraryPage:
       allOf:
         - $ref: '#/components/schemas/PageInfo'
@@ -4654,6 +5088,17 @@ components:
               type: array
               items:
                 $ref: '#/components/schemas/ResinArtifactFormat'
+    LibraryVersionPage:
+      allOf:
+        - $ref: '#/components/schemas/PageInfo'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: array
+              maxItems: 100
+              items:
+                $ref: '#/components/schemas/LibraryVersion'
     ResinPrinterProfile:
       type: string
       description: Exact printer profile ID from the published resin catalog.
@@ -4716,6 +5161,8 @@ components:
           type: string
           minLength: 4
           maxLength: 70000000
+        clientReference:
+          $ref: '#/components/schemas/LibraryClientReference'
     LibraryUploadResult:
       type: object
       additionalProperties: false
@@ -5351,6 +5798,8 @@ components:
                 sha256:
                   type: string
                   pattern: '^[0-9a-f]{64}$'
+                clientReference:
+                  $ref: '#/components/schemas/LibraryClientReference'
     WebhookTestEvent:
       allOf:
         - $ref: '#/components/schemas/EventEnvelope'

@@ -11,7 +11,7 @@ import type { z } from 'zod'
 import type { PrinterDetailStreamUpdate } from '../../../../../packages/farm-protocol/src/printer-detail.ts'
 import { DEFAULT_UNSUPPORTED_REASON } from '../../utils/printer-detail-view.ts'
 import Button from '../ui/Button.vue'
-import { printStatusEta } from './print-status-eta.ts'
+import { printStatusEta, printStatusProgress } from './print-status-eta.ts'
 import { ExcludeObjectArguments } from '../../../../../packages/farm-protocol/src/control-actions.ts'
 
 const props = defineProps<{
@@ -46,7 +46,7 @@ const estimates = computed(() => {
   if (!print || !active.value) return []
   const eta = printStatusEta({
     elapsed: print.elapsedSeconds ?? Number.NaN,
-    progress: virtualFile?.progress,
+    progress: virtualFile?.progress ?? print.progress,
     estimatedSeconds: print.estimatedSeconds,
     filamentUsed: print.filamentUsedMm,
     filamentTotal: print.filamentTotalMm,
@@ -58,7 +58,12 @@ const estimates = computed(() => {
     { label: 'Pelo filamento usado', seconds: eta.filament },
   ]
 })
-const progress = computed(() => props.frame.detail.virtualFile?.progress)
+const progress = computed(() =>
+  printStatusProgress(
+    props.frame.detail.virtualFile?.progress,
+    print.value?.progress,
+  ),
+)
 function factor(value?: number) {
   return value === undefined
     ? 'Indisponível'
@@ -70,10 +75,11 @@ function factor(value?: number) {
   <section v-if="print" aria-labelledby="print-status-title">
     <h2 id="print-status-title">Status da impressão</h2>
     <ProgressRing
-      v-if="active && progress !== undefined"
+      v-if="active && progress !== null"
       label="Progresso informado da impressão"
-      :value="progress * 100"
+      :value="progress"
     />
+    <p v-else-if="active" role="status">Progresso não informado.</p>
     <dl>
       <dt>Arquivo</dt>
       <dd>{{ print.file ?? 'Indisponível' }}</dd>

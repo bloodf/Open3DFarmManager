@@ -78,7 +78,7 @@ export function formatWeight(
   grams: number | null | undefined,
 ): string | undefined {
   return grams != null && Number.isFinite(grams) && grams >= 0
-    ? weight.format(grams)
+    ? weight.format(grams === 0 ? 0 : grams) // -0 passes >= 0; show "0 g".
     : undefined
 }
 

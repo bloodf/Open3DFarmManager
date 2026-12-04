@@ -1,7 +1,7 @@
 import type { MoonrakerRpcCall } from './commands.ts'
 
 const prefix = 'gcode_macro '
-const safeName = /^[A-Za-z][A-Za-z0-9_]*$/
+const safeName = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
 const filament = ['LOAD_FILAMENT', 'UNLOAD_FILAMENT']
 
 function advertised(objects: readonly string[]): string[] {

@@ -1,6 +1,9 @@
+<!-- SPDX-License-Identifier: MIT
+Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723 -->
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import Button from '../ui/Button.vue'
+import { historyFeedback } from '../../utils/orca-history-feedback/history-feedback.ts'
 import type { JobHistoryItem } from '../../utils/job-history-view.ts'
 import {
   durationText,
@@ -32,7 +35,9 @@ const props = defineProps<{
 
 const requested = ref(1)
 const rows = computed(() =>
-  props.error ? [] : mergeHistory(props.jobs, props.openfarmJobs),
+  props.error
+    ? []
+    : historyFeedback(mergeHistory(props.jobs, props.openfarmJobs), props.jobs),
 )
 const view = computed(() => historyPage(rows.value, requested.value))
 const totalRows = computed(() => [
@@ -74,17 +79,17 @@ const totalRows = computed(() => [
             <dd>{{ value }}</dd>
           </div>
         </dl>
-        <p v-if="!rows.length" role="status">
-          Nenhum trabalho finalizado registrado.
+        <p v-if="!rows.length" class="history-empty" role="status">
+          Nenhum trabalho registrado.
         </p>
         <template v-else>
           <div
             class="history-scroll"
             role="region"
-            aria-label="Tabela de trabalhos finalizados"
+            aria-label="Tabela de trabalhos da impressora"
             tabindex="0"
           >
-            <table aria-label="Trabalhos finalizados desta impressora">
+            <table aria-label="Trabalhos da impressora">
               <thead>
                 <tr>
                   <th scope="col">Arquivo</th>
@@ -97,7 +102,7 @@ const totalRows = computed(() => [
               </thead>
               <tbody>
                 <tr v-for="row in view.rows" :key="row.key">
-                  <td>{{ row.filename }}</td>
+                  <td class="history-filename">{{ row.filename }}</td>
                   <td>{{ row.outcome }}</td>
                   <td>{{ row.ended }}</td>
                   <td>{{ row.duration }}</td>
@@ -139,6 +144,13 @@ const totalRows = computed(() => [
 </template>
 
 <style scoped>
+.history-empty {
+  padding: var(--space-4);
+  text-align: center;
+}
+.history-filename {
+  overflow-wrap: anywhere;
+}
 .history-totals {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));

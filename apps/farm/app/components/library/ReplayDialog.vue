@@ -6,7 +6,11 @@ import Button from '../ui/Button.vue'
 import { locationLabel } from '../../utils/library-view.ts'
 import type { MatchedSlot } from '../../utils/filament-match.ts'
 import FilamentMatch from './FilamentMatch.vue'
-import { replayOutcomeLocks } from '../../utils/replay-outcome.ts'
+import {
+  replayDisplayedOutcome,
+  replayMaySend,
+  replayOutcomeLocks,
+} from '../../utils/replay-outcome.ts'
 import {
   GROUP_LABELS,
   buildArgs,
@@ -128,11 +132,17 @@ function chosen(index: number): MatchedSlot | null {
 async function confirm() {
   const printer = selected.value
   if (!printer || problem.value || sending.value || result.value) return
-  sending.value = true
+  const lockKey = outcomeLockKey()
+  // Another dialog may have recorded an uncertain attempt since this one opened.
+  const observed = replayOutcomeLocks.get(lockKey)
   connectionNotice.value = ''
+  if (!replayMaySend(observed)) {
+    result.value = observed
+    return
+  }
+  sending.value = true
   const { sha256, versionId } = props.source
   const itemId = props.itemId
-  const lockKey = outcomeLockKey()
   const chosenPlate = plate.value
   const chosenMapping = mapping.value.join(',')
   let settled: ReplayResult
@@ -154,7 +164,8 @@ async function confirm() {
         selectedKey.value === printer.key &&
         plate.value === chosenPlate &&
         mapping.value.join(',') === chosenMapping &&
-        !problem.value,
+        !problem.value &&
+        replayMaySend(replayOutcomeLocks.get(lockKey)),
       versionId,
     )
   } catch {
@@ -162,8 +173,12 @@ async function confirm() {
   } finally {
     sending.value = false
   }
-  replayOutcomeLocks.record(lockKey, settled)
-  if (outcomeLockKey() === lockKey) result.value = settled
+  replayOutcomeLocks.record(lockKey, settled, observed)
+  if (outcomeLockKey() === lockKey)
+    result.value = replayDisplayedOutcome(
+      settled,
+      replayOutcomeLocks.get(lockKey),
+    )
 }
 
 /** After a failed handshake only the connection is tried again, never the print. */
@@ -181,10 +196,12 @@ async function retryConnection() {
     connectionNotice.value = 'A conexão com o Connector continua falhando.'
     return
   }
-  result.value = null
+  const held = replayOutcomeLocks.get(outcomeLockKey())
+  result.value = held
   bedClear.value = false
-  connectionNotice.value =
-    'Conexão restabelecida. Nada foi enviado: confira a mesa e confirme novamente.'
+  if (replayMaySend(held))
+    connectionNotice.value =
+      'Conexão restabelecida. Nada foi enviado: confira a mesa e confirme novamente.'
 }
 
 function confirmPrinterChecked() {

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+// SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
 import { computed } from 'vue'
 import type { ControlAction } from '../../../../packages/farm-protocol/src/control-actions.ts'
 import type { FarmKeyState, FarmRow } from '../utils/farm-view.ts'
@@ -34,7 +36,14 @@ const buttons = computed(() =>
 )
 
 function onActionClick(action: ControlAction, event: Event) {
-  emit('action', action, event)
+  const button = getPrinterActionButtons(
+    props.row,
+    props.keys,
+    props.controlEnabled,
+    props.commandInFlight,
+    liveNow(),
+  ).find((candidate) => candidate.action === action)
+  if (button && !button.disabled) emit('action', action, event)
 }
 </script>
 
@@ -54,7 +63,7 @@ function onActionClick(action: ControlAction, event: Event) {
       {{ lastResult }}
     </p>
     <div class="actions">
-      <template v-for="btn in buttons" :key="btn.action">
+      <div v-for="btn in buttons" :key="btn.action" class="control-row">
         <p
           v-if="!btn.available && btn.reason"
           :id="`control-help-${row.assignment.assignmentId}-${btn.action}`"
@@ -74,7 +83,7 @@ function onActionClick(action: ControlAction, event: Event) {
         >
           {{ btn.label }}
         </button>
-      </template>
+      </div>
     </div>
   </div>
 </template>
@@ -84,10 +93,21 @@ function onActionClick(action: ControlAction, event: Event) {
   margin-top: 0.75rem;
 }
 .actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem 1rem;
+  display: grid;
+  gap: 0.5rem;
+}
+.control-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
+  gap: 0.5rem 1rem;
+  min-height: 44px;
+}
+.control-row button {
+  grid-column: 2;
+}
+.control-help {
+  grid-column: 1;
 }
 .control-help {
   width: 100%;

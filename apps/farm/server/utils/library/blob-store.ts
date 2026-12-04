@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, type ReadStream } from 'node:fs'
+import { createReadStream, type ReadStream, type Stats } from 'node:fs'
 import {
   lstat,
   mkdir,
@@ -16,6 +16,9 @@ import { isAbsolute, join, resolve, sep } from 'node:path'
 /** Server-mode library blobs: content-addressed files at `<root>/<sha256>`. */
 const SHA256 = /^[0-9a-f]{64}$/
 const TMP_DIR = '.tmp'
+
+const isNotFound = (error: unknown): boolean =>
+  (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
 
 export interface PutResult {
   sha256: string
@@ -197,8 +200,24 @@ export async function createBlobStore(
 
     async remove(sha256) {
       const path = pathFor(sha256)
-      if (!(await regularFile(path))) return false
-      await unlink(path)
+      // Only a missing entry means "already absent". Any other lstat or unlink
+      // failure throws so retention keeps the record instead of marking it
+      // purged; the message stays fixed so no path or cause leaks.
+      let info: Stats
+      try {
+        info = await lstat(path)
+      } catch (error) {
+        if (isNotFound(error)) return false
+        throw new Error('Library blob could not be inspected')
+      }
+      // Directories, symlinks and other non-regular entries are never unlinked.
+      if (!info.isFile()) return false
+      try {
+        await unlink(path)
+      } catch (error) {
+        if (isNotFound(error)) return false
+        throw new Error('Library blob could not be removed')
+      }
       return true
     },
 
@@ -219,8 +238,12 @@ export async function createBlobStore(
         const path = join(tmp, name)
         const info = await stat(path).catch(() => null)
         if (info?.isFile() && now - info.mtimeMs >= olderThanMs) {
-          await unlink(path).catch(() => {})
-          removed++
+          // Best effort: count only files actually removed, keep going on errors.
+          const unlinked = await unlink(path).then(
+            () => true,
+            () => false,
+          )
+          if (unlinked) removed++
         }
       }
       return removed

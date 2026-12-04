@@ -1,12 +1,17 @@
-import type { PrinterState } from '@open3dfarmmanager/farm-protocol'
+import { PrinterState } from '@open3dfarmmanager/farm-protocol'
 import type { TransactionSql } from 'postgres'
 import { alertsForPrinter } from './webhooks/printer-alerts.ts'
 
 export async function recordObservedAlerts(
   tx: TransactionSql,
   scope: { farmId: string; agentId: string },
-  state: PrinterState,
+  observed: PrinterState,
 ) {
+  // Callers persist parsed telemetry, but never mutate alert history from a
+  // state this module cannot interpret.
+  const parsed = PrinterState.safeParse(observed)
+  if (!parsed.success) return
+  const state = parsed.data
   const [assignment] = await tx<{ id: string }[]>`SELECT id
     FROM farm.printer_assignments
     WHERE farm_id = ${scope.farmId}::uuid AND agent_id = ${scope.agentId}::uuid
@@ -30,10 +35,12 @@ export async function recordObservedAlerts(
     message:
       alert.kind === 'error' ? 'Impressora em estado de erro.' : alert.label,
   }))
+  // Offline and unknown reports are not authoritative about other conditions:
+  // they may only resolve an earlier offline alert, as on the farm wall.
   const resolved =
     await tx`UPDATE farm.integration_alert_lifecycle SET resolved_at = greatest(opened_at, ${observedAt}::bigint)
     WHERE printer_id = ${assignment.id}::uuid AND resolved_at IS NULL
-      AND (${state.state} <> 'offline' OR kind = 'offline-or-stale')
+      AND (${state.state} NOT IN ('offline', 'unknown') OR kind = 'offline-or-stale')
       AND NOT (alert_key = ANY(${alerts.map((alert) => alert.id)}::text[]))`
   if (alerts.length) {
     await tx`INSERT INTO farm.integration_alert_lifecycle

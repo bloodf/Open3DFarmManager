@@ -122,7 +122,11 @@ function toStatus(
     const { vendor, model } = parsed.data.identity ?? {}
     if (vendor !== undefined) status.vendor = vendor
     if (model !== undefined) status.model = model
-    const activeSpools = activeSpoolsFromMaterials(parsed.data.materials)
+    // PrinterState accepts an empty slot that ActiveSpool refuses; one such
+    // entry must not fail the whole page.
+    const activeSpools = activeSpoolsFromMaterials(
+      parsed.data.materials?.filter((material) => material.slot !== ''),
+    )
     if (activeSpools?.length) status.activeSpools = activeSpools
     const plate = awaitingCollectionPlate(parsed.data)
     if (plate) status.plate = plate

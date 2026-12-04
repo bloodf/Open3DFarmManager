@@ -98,6 +98,8 @@ const VersionRecord = LibraryVersionMeta.extend({
   removed_at: count.nullable(),
 })
 type VersionRecordValue = z.infer<typeof VersionRecord>
+/** What a new row must satisfy, or the next start could not read the index. */
+const NewVersionRecord = VersionRecord.omit({ thumbnail: true })
 const IndexFile = z.strictObject({
   version: z.literal(1),
   versions: z.array(VersionRecord),
@@ -270,17 +272,40 @@ export async function createLibraryStore(
     throw new LibraryStoreError('index-unreadable')
   }
 
+  /** A preview the index schema refuses is left out rather than making it unreadable. */
+  const persistable = ({ thumbnail, ...record }: VersionRecordValue) =>
+    VersionRecord.shape.thumbnail.safeParse(thumbnail).success
+      ? { ...record, thumbnail }
+      : record
+
   /** Index writes are atomic too: temp file in the library temp dir, then rename. */
   async function saveIndex(): Promise<void> {
     const temp = join(tmp, randomUUID())
     try {
-      await writeFile(temp, JSON.stringify({ version: 1, versions }), {
-        mode: 0o600,
-      })
+      await writeFile(
+        temp,
+        JSON.stringify({ version: 1, versions: versions.map(persistable) }),
+        { mode: 0o600, flush: true },
+      )
       await rename(temp, indexPath)
     } catch (cause) {
       await unlink(temp).catch(() => {})
       throw diskFull(cause) ?? cause
+    }
+  }
+
+  /**
+   * A listing change that deletes no file: kept only if it reaches the disk,
+   * so a failed write never leaves a pin or a version half changed in memory.
+   */
+  async function saveVersions(next: VersionRecordValue[]): Promise<void> {
+    const previous = versions
+    versions = next
+    try {
+      await saveIndex()
+    } catch (cause) {
+      versions = previous
+      throw cause
     }
   }
 
@@ -411,7 +436,8 @@ export async function createLibraryStore(
           if (opts.expectedSize !== undefined && size > opts.expectedSize)
             throw new LibraryStoreError('hash-mismatch')
           hash.update(chunk)
-          await handle.write(chunk)
+          // `write` may take only part of a chunk; `writeFile` takes all of it.
+          await handle.writeFile(chunk)
         }
         await handle.sync()
       } finally {
@@ -430,27 +456,41 @@ export async function createLibraryStore(
     }
   }
 
-  function register(
+  /**
+   * The index row for a version of these bytes. Refused when the metadata would
+   * make the index unreadable, or when the version already names other bytes:
+   * a version's digest never changes.
+   */
+  function versionRecord(
     meta: VersionMeta,
     sha256: string,
     size: number,
     pinned: boolean,
     now: number,
-  ): void {
-    const record: VersionRecordValue = {
-      ...meta,
+  ): VersionRecordValue {
+    const { thumbnail, ...fields } = meta
+    const record = NewVersionRecord.parse({
+      ...fields,
       sha256,
       size_bytes: size,
       created_at: meta.created_at ?? now,
       pinned,
       deleted_at: null,
       removed_at: null,
-    }
-    versions = [
-      ...versions.filter((v) => v.version_id !== meta.version_id),
-      record,
-    ]
+    })
+    if (
+      versions.some(
+        (v) => v.version_id === record.version_id && v.sha256 !== sha256,
+      )
+    )
+      throw new LibraryStoreError('hash-mismatch')
+    return thumbnail === undefined ? record : { ...record, thumbnail }
   }
+
+  const withRecord = (
+    rows: readonly VersionRecordValue[],
+    record: VersionRecordValue,
+  ) => [...rows.filter((v) => v.version_id !== record.version_id), record]
 
   /** Runs under the lock: dedupe, repair, quota, rename, index. The temp file is already verified. */
   async function commit(
@@ -461,6 +501,10 @@ export async function createLibraryStore(
   ): Promise<PutResult> {
     const now = clock()
     const target = pathFor(sha256)
+    // Checked before anything is evicted or renamed.
+    const record = opts.meta
+      ? versionRecord(opts.meta, sha256, size, opts.pinned ?? false, now)
+      : null
     const stored = await files()
     let deduplicated = false
     let repaired = false
@@ -498,13 +542,12 @@ export async function createLibraryStore(
       }
     }
     // The same bytes uploaded again restore versions retention had removed.
-    versions = versions.map((v) =>
+    const restored = versions.map((v) =>
       v.sha256 === sha256 && v.removed_at !== null
         ? { ...v, removed_at: null, deleted_at: null }
         : v,
     )
-    if (opts.meta) register(opts.meta, sha256, size, opts.pinned ?? false, now)
-    await saveIndex()
+    await saveVersions(record ? withRecord(restored, record) : restored)
     return {
       sha256,
       size,
@@ -519,6 +562,8 @@ export async function createLibraryStore(
     shas: readonly string[],
     reason: LibraryRemovalValue['reason'],
   ): Promise<LibraryRemovalValue[]> {
+    // One malformed hash refuses the whole batch before any file is deleted.
+    shas.forEach(pathFor)
     const now = clock()
     const removed: LibraryRemovalValue[] = []
     for (const sha256 of shas)
@@ -570,8 +615,8 @@ export async function createLibraryStore(
       return exclusive(async () => {
         const file = await regularFile(pathFor(sha256))
         if (!file) throw new LibraryStoreError('not-found')
-        register(meta, sha256, file.size, pinned, clock())
-        await saveIndex()
+        const record = versionRecord(meta, sha256, file.size, pinned, clock())
+        await saveVersions(withRecord(versions, record))
       })
     },
 
@@ -630,10 +675,11 @@ export async function createLibraryStore(
     setPinned(versionId, pinned) {
       return exclusive(async () => {
         if (!versions.some((v) => v.version_id === versionId)) return false
-        versions = versions.map((v) =>
-          v.version_id === versionId ? { ...v, pinned } : v,
+        await saveVersions(
+          versions.map((v) =>
+            v.version_id === versionId ? { ...v, pinned } : v,
+          ),
         )
-        await saveIndex()
         return true
       })
     },
@@ -645,10 +691,11 @@ export async function createLibraryStore(
         )
         if (!target) return false
         const now = clock()
-        versions = versions.map((v) =>
-          v.version_id === versionId ? { ...v, deleted_at: now } : v,
+        await saveVersions(
+          versions.map((v) =>
+            v.version_id === versionId ? { ...v, deleted_at: now } : v,
+          ),
         )
-        await saveIndex()
         return true
       })
     },
@@ -676,9 +723,12 @@ export async function createLibraryStore(
               .filter((v) => !v.pinned)
               .forEach((v) => trimmed.push(v.version_id))
           }
-          versions = versions.map((v) =>
-            trimmed.includes(v.version_id) ? { ...v, deleted_at: now } : v,
-          )
+          if (trimmed.length > 0)
+            await saveVersions(
+              versions.map((v) =>
+                trimmed.includes(v.version_id) ? { ...v, deleted_at: now } : v,
+              ),
+            )
         }
         const doomed: {
           sha256: string
@@ -698,7 +748,7 @@ export async function createLibraryStore(
         const removed: LibraryRemovalValue[] = []
         for (const { sha256, reason } of doomed)
           removed.push(await removeBlob(sha256, reason, now))
-        if (trimmed.length > 0 || removed.length > 0) await saveIndex()
+        if (removed.length > 0) await saveIndex()
         return { trimmed, removed }
       })
     },
@@ -731,6 +781,7 @@ export async function createLibraryStore(
     release(sha256s) {
       return exclusive(async () => {
         const released: string[] = []
+        sha256s.forEach(pathFor)
         for (const sha256 of new Set(sha256s)) {
           await unlink(pathFor(sha256)).catch((error: unknown) => {
             if (!isCode(error, 'ENOENT')) throw error

@@ -59,7 +59,9 @@ if (journeyEnabled())
     async function confirm(trigger: Locator, title: string) {
       const page = journey().ownerPage
       const sent = bridge().commands.length
-      const dialog = page.getByRole('dialog')
+      const dialog = page.getByRole('dialog').filter({
+        has: page.getByRole('heading', { name: title, level: 2 }),
+      })
       const send = dialog
         .locator('button:enabled')
         .filter({ hasText: /^\s*Confirmar/ })
@@ -137,6 +139,7 @@ if (journeyEnabled())
         printerKey: PRINTER_KEY,
         signedControl: true,
         history: true,
+        openFarmInspector: true,
         // Find the bridge with the Connector's own probe, then set the
         // printer up in the browser on the printers page.
         async setup({ page, origin, farmId, agentId, printerKey, vendor }) {
@@ -157,11 +160,16 @@ if (journeyEnabled())
             .getByRole('button', { name: 'Cadastrar atribuição' })
             .click()
           const assignments = page.getByRole('region', { name: 'Atribuições' })
+          const printerLink = assignments.getByRole('link', {
+            name: printerKey,
+            exact: true,
+          })
+          await expect(printerLink).toBeVisible({ timeout: 15_000 })
+          const assignmentRow = assignments.getByRole('row').filter({
+            has: page.getByRole('link', { name: printerKey, exact: true }),
+          })
           await expect(
-            assignments.getByText(printerKey, { exact: true }),
-          ).toBeVisible({ timeout: 15_000 })
-          await expect(
-            assignments.getByText('Ativa', { exact: true }),
+            assignmentRow.getByRole('cell', { name: 'Ativa', exact: true }),
           ).toBeVisible()
         },
       })
@@ -242,6 +250,7 @@ if (journeyEnabled())
 
     test('every advertised command is confirmed and reaches the bridge', async () => {
       test.setTimeout(10 * 60_000)
+      await journey().openFarm()
       const controls = row().getByRole('group', {
         name: 'Controles da impressora ' + PRINTER_KEY,
       })
@@ -441,22 +450,30 @@ if (journeyEnabled())
       // Newest first: the print started from the files page, then the one
       // cancelled earlier. Each end is recorded once.
       await expect(rows).toHaveCount(2)
-      await expect(rows.nth(0).locator('td')).toHaveText([
-        PRINTER_KEY,
-        'Concluído',
-        UPLOAD,
-        /^\d{2}\/\d{2}\/\d{4}/,
-        '0 h 30 min',
-        'Fora da biblioteca',
-      ])
-      await expect(rows.nth(1).locator('td')).toHaveText([
-        PRINTER_KEY,
-        'Cancelado',
-        'journey.gcode',
-        /^\d{2}\/\d{2}\/\d{4}/,
-        'Não informada',
-        'Fora da biblioteca',
-      ])
+      const expectedRows = [
+        [
+          PRINTER_KEY,
+          'Concluído',
+          UPLOAD,
+          /^\d{2}\/\d{2}\/\d{4}/,
+          '0 h 30 min',
+          'Fora da biblioteca',
+        ],
+        [
+          PRINTER_KEY,
+          'Cancelado',
+          'journey.gcode',
+          /^\d{2}\/\d{2}\/\d{4}/,
+          'Não informada',
+          'Fora da biblioteca',
+        ],
+      ]
+      for (const [rowIndex, expectedCells] of expectedRows.entries()) {
+        const cells = rows.nth(rowIndex).getByRole('cell')
+        await expect(cells).toHaveCount(expectedCells.length)
+        for (const [cellIndex, expectedValue] of expectedCells.entries())
+          await expect(cells.nth(cellIndex)).toHaveAccessibleName(expectedValue)
+      }
       await page.getByLabel('Impressora (opcional)').fill('another-printer')
       await page.getByRole('button', { name: 'Atualizar histórico' }).click()
       await expect(

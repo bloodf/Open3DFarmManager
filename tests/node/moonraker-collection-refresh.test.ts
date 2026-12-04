@@ -379,6 +379,12 @@ test('release survives repeated disconnects, a timestamp tie, and a dropped writ
     performance.now() - releasedAt < 800,
     'Read scheduled before normal cadence',
   )
+  // The queue refuses a wall clock that steps backwards, so the fixture holds
+  // one wall time from the disconnect until the tie is proven: the offline row
+  // and the write that queues it then share it, and the tie only moves it
+  // forward.
+  let wall = Date.now()
+  const clock = t.mock.method(Date, 'now', () => wall)
   inFlight.socket.terminate()
   const reconnect = await a.request(2, 'subscribe')
   const offline = runtime.observed.at(-1)
@@ -387,7 +393,7 @@ test('release survives repeated disconnects, a timestamp tie, and a dropped writ
 
   // An online observation with the same wall time cannot replace the offline
   // row, but still reports the status and transition with safe capabilities.
-  const wall = t.mock.method(Date, 'now', () => offline.observedAt)
+  wall = offline.observedAt
   try {
     reconnect.reply(1)
     const online = await until(
@@ -410,8 +416,13 @@ test('release survives repeated disconnects, a timestamp tie, and a dropped writ
         ),
     )
     assert.ok(runtime.pending.get('a')?.releasedAtMonoMs !== undefined)
+    // A tie is not a regression: a real backward step stays refused.
+    assert.throws(
+      () => runtime.queue.batch(offline.observedAt - 1),
+      /clock regressed/,
+    )
   } finally {
-    wall.mock.restore()
+    clock.mock.restore()
   }
 
   reconnect.socket.terminate()

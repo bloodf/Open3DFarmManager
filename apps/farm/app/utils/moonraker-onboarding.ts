@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported from bloodf/u1control@9a3e3e0f612c34488e9dee7792e705d7a7335bee
 import { MoonrakerConfigurationTarget } from '../../../../packages/farm-protocol/src/configuration-target.ts'
 
 /** Pure form validation. Errors never include the submitted URL or key. */
@@ -8,12 +10,22 @@ export function validateMoonrakerTargetInput(input: {
   password?: string
   displayLabel?: string
 }) {
+  const address = input.origin
+  const origin = address.includes('://') ? address : `http://${address}`
+  if (
+    Boolean(input.username) !== Boolean(input.password) ||
+    (input.apiKey && input.username)
+  )
+    return {
+      ok: false,
+      error: 'Informe usuário e senha juntos ou use somente a chave de API.',
+    } as const
   const parsed = MoonrakerConfigurationTarget.safeParse({
     v: 1,
     protocol: 'config-v1',
     backend: 'moonraker',
     model: { family: 'klipper-moonraker', provisional: true },
-    origin: input.origin,
+    origin,
     ...(input.apiKey ? { api_key: input.apiKey } : {}),
     ...(input.username ? { username: input.username } : {}),
     ...(input.password ? { password: input.password } : {}),

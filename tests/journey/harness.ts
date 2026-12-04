@@ -114,6 +114,8 @@ export type JourneyOptions = Readonly<{
    * page while the live connection stays up. Off by default.
    */
   history?: boolean
+  /** Serves the fixed synthetic G28 file from the private farm layer. */
+  printFile?: boolean
   /**
    * Also pairs and approves a second Connector in configuration mode (Creality
    * and Anycubic only) whose "search printers" answers with the simulator's
@@ -176,6 +178,7 @@ export type JourneyOptions = Readonly<{
 
 export type JourneyHarness = Readonly<{
   origin: string
+  printFile: FarmApp['printFile']
   farmId: string
   /** Empty owner farm used to verify tenant isolation in compatibility APIs. */
   otherFarmId: string
@@ -403,6 +406,7 @@ export async function startJourneyHarness(
     undo.push(() => database.close())
     const app: FarmApp = await startFarmApp(database, {
       history: options.history === true,
+      printFile: options.printFile === true,
     })
     undo.push(() => app.close())
     appOutput = app.log
@@ -898,6 +902,7 @@ export async function startJourneyHarness(
       })()
     return Object.freeze({
       origin,
+      printFile: app.printFile,
       farmId: database.farmId,
       otherFarmId: database.otherFarmId,
       simulator,

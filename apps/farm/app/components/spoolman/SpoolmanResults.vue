@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import {
+  spoolmanFactValue,
+  spoolmanResultStatus,
+} from '../../utils/orca-spoolman-results/presentation.ts'
 import { formatDateTime } from '../../utils/ui-format.ts'
 import EmptyState from '../ui/EmptyState.vue'
 import {
@@ -34,8 +38,8 @@ const when = (value: number) => formatDateTime(value, 'short') ?? 'Indisponível
     <ul v-else class="spoolman-results">
       <li v-for="result in results" :key="result.agentId">
         <strong>Connector {{ result.agentId.slice(0, 8) }}:</strong>
-        <span :data-status="result.status">{{
-          describeSpoolmanStatus(result.status)
+        <span :data-status="spoolmanResultStatus(result).state">{{
+          spoolmanResultStatus(result).label
         }}</span>
         — {{ describeSpoolmanResult(result) }}
       </li>
@@ -74,7 +78,7 @@ const when = (value: number) => formatDateTime(value, 'short') ?? 'Indisponível
           <tr v-for="setting in settings" :key="setting.agentId">
             <td>{{ setting.agentId.slice(0, 8) }}</td>
             <td>{{ setting.origin }}</td>
-            <td>{{ setting.serviceId ?? 'Não informado' }}</td>
+            <td>{{ spoolmanFactValue(setting.serviceId) }}</td>
             <td>
               <span
                 :data-status="setting.configured ? setting.status : 'unapplied'"

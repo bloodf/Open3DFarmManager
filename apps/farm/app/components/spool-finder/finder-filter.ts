@@ -1,3 +1,4 @@
+import { fuzzyFilter } from '../../utils/orca-spool-finder/fuzzy.ts'
 import type { SpoolItem } from '../../utils/spool-library-types.ts'
 
 export interface FinderFilters {
@@ -59,7 +60,8 @@ function hexToRgb(hex: string): [number, number, number] | null {
 /** The colour a search term stands for, or null when it is not a colour. */
 export function searchColor(term: string): [number, number, number] | null {
   const key = normalizeText(term)
-  const named = COLOR_NAMES[key]
+  // Own keys only: "constructor" or "__proto__" are not colour names.
+  const named = Object.hasOwn(COLOR_NAMES, key) ? COLOR_NAMES[key] : undefined
   return hexToRgb(named ?? term)
 }
 
@@ -69,7 +71,10 @@ function spoolColors(spool: SpoolItem): [number, number, number][] {
     ...(spool.filament.color_hex ? [spool.filament.color_hex] : []),
   ]
   return raw.flatMap((hex) => {
-    const rgb = hexToRgb(hex)
+    // Stored colours may be RRGGBBAA; only the RGB part is compared.
+    const rgb = hexToRgb(
+      hex.trim().replace(/^(#?[0-9a-f]{6})[0-9a-f]{2}$/i, '$1'),
+    )
     return rgb ? [rgb] : []
   })
 }
@@ -114,7 +119,7 @@ export function filterSpools(
   const material = normalizeText(filters.material)
   const location = normalizeText(filters.location)
   const color = filters.color.trim()
-  return spools.filter((spool) => {
+  const eligible = spools.filter((spool) => {
     if (spool.archived && !filters.includeArchived) return false
     if (material && normalizeText(spool.filament.material ?? '') !== material)
       return false
@@ -122,9 +127,9 @@ export function filterSpools(
     if (location && !normalizeText(spool.location ?? '').includes(location))
       return false
     if (color && !colorMatches(spool, color)) return false
-    if (text && !textOf(spool).includes(text)) return false
     return true
   })
+  return fuzzyFilter(eligible, text, textOf).map(({ item }) => item)
 }
 
 export function distinctValues(

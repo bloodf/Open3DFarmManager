@@ -1,0 +1,4 @@
+Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
+Sources: src/kobracontrol/printsetup.py (hex6, colour_distance, auto_match, initial_trays) and src/kobracontrol/ace.py (matching helpers).
+Licensed under GPL-3.0; see LICENSE. This port produces selection observations only and adds no command authority.
+The bounded TypeScript interface accepts typed records and numeric colour components with magnitude at most 1e150; it refuses overlarge collections and invalid or overlarge typed values. The upstream Python helpers do not impose these limits and coerce some non-string hexadecimal inputs. The port returns an empty hex result for those inputs. Matching does not mutate or return input metadata, consistent with the upstream tray mapping.

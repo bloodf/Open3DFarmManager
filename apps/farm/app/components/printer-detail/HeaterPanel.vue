@@ -1,4 +1,7 @@
 <script setup lang="ts">
+// SPDX-License-Identifier: MIT
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+import { isUnknownReading } from '../../utils/orca-heater-readout/readout.ts'
 import Sparkline from '../ui/charts/Sparkline.vue'
 import { computed, reactive } from 'vue'
 import Button from '../ui/Button.vue'
@@ -70,9 +73,25 @@ function submit(heater: HeaterReading, event: Event) {
         <h3>{{ heater.label }}</h3>
         <dl>
           <dt>Atual</dt>
-          <dd>{{ temperatureText(heater.temperature) }}</dd>
+          <dd
+            :aria-label="
+              isUnknownReading(heater.temperature)
+                ? 'Temperatura atual indisponível'
+                : undefined
+            "
+          >
+            {{ temperatureText(heater.temperature) }}
+          </dd>
           <dt>Alvo</dt>
-          <dd>{{ temperatureText(heater.target) }}</dd>
+          <dd
+            :aria-label="
+              isUnknownReading(heater.target)
+                ? 'Temperatura alvo indisponível'
+                : undefined
+            "
+          >
+            {{ temperatureText(heater.target) }}
+          </dd>
           <dt>Potência</dt>
           <dd>{{ powerText(heater.power) }}</dd>
         </dl>
@@ -86,7 +105,7 @@ function submit(heater: HeaterReading, event: Event) {
             { label: 'Atual', color: 'currentColor', points: heater.points },
           ]"
           :targets="
-            heater.target === undefined
+            heater.target === undefined || isUnknownReading(heater.target)
               ? []
               : [{ label: 'Alvo', value: heater.target }]
           "
@@ -99,6 +118,7 @@ function submit(heater: HeaterReading, event: Event) {
           <input
             :id="`${heater.key}-target`"
             v-model="drafts[heater.name]"
+            @input="notes[heater.name] = ''"
             type="number"
             inputmode="numeric"
             min="0"

@@ -1,3 +1,7 @@
+<!--
+SPDX-License-Identifier: AGPL-3.0-or-later
+Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+-->
 <script setup lang="ts">
 import { computed } from 'vue'
 import { printerIdentityView } from '../../utils/printer-identity-view'
@@ -19,7 +23,10 @@ const firmware = computed(() =>
 
 <template>
   <div>
-    <p>Modelo: {{ view.model }}</p>
+    <p v-if="identity?.vendor?.trim()">
+      Fabricante informado: {{ identity.vendor.trim() }}
+    </p>
+    <p :title="view.model">Modelo informado: {{ view.model }}</p>
     <p>Firmware: {{ firmware.current }}</p>
     <p v-if="firmware.updateAvailable">
       Atualização disponível<span v-if="firmware.latest"

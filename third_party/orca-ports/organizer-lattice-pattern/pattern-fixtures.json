@@ -1,0 +1,425 @@
+[
+  {
+    "name": "group-alone-rank",
+    "request": {
+      "prepared": [
+        {
+          "index": 0,
+          "objectId": "a",
+          "footprint": "a",
+          "currentAngle": 0,
+          "center": [0, 0],
+          "shapes": [
+            {
+              "angle": 0,
+              "width": 2,
+              "height": 2,
+              "pad": 0
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "objectId": "a",
+          "footprint": "a",
+          "currentAngle": 0,
+          "center": [0, 0],
+          "shapes": [
+            {
+              "angle": 0,
+              "width": 2,
+              "height": 2,
+              "pad": 0
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "objectId": "b",
+          "footprint": "b",
+          "currentAngle": 0,
+          "center": [0, 0],
+          "shapes": [
+            {
+              "angle": 0,
+              "width": 1,
+              "height": 1,
+              "pad": 0
+            }
+          ]
+        }
+      ],
+      "blocked": [
+        [false, false, false, false, false, false],
+        [false, false, false, false, false, false],
+        [false, false, false, false, false, false],
+        [false, false, false, false, false, false],
+        [false, false, false, false, false, false],
+        [false, false, false, false, false, false]
+      ],
+      "step": 90,
+      "fill": true,
+      "copies": 20,
+      "group": [0, 1],
+      "patterns": [
+        [
+          {
+            "shapeIndex": 0,
+            "x": 1,
+            "y": 1
+          },
+          {
+            "shapeIndex": 0,
+            "x": 4,
+            "y": 4
+          }
+        ],
+        [
+          {
+            "shapeIndex": 0,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "shapeIndex": 0,
+            "x": 2,
+            "y": 0
+          }
+        ]
+      ]
+    },
+    "expected": {
+      "status": "success",
+      "placed": [
+        {
+          "index": 0,
+          "angle": 0,
+          "x": 0,
+          "y": 0,
+          "center": [0, 0]
+        },
+        {
+          "index": 1,
+          "angle": 0,
+          "x": 2,
+          "y": 0,
+          "center": [0, 0]
+        },
+        {
+          "index": 2,
+          "angle": 0,
+          "x": 4,
+          "y": 0,
+          "center": [0, 0]
+        }
+      ],
+      "failed": [],
+      "copies": [
+        {
+          "index": 0,
+          "angle": 0,
+          "x": 4,
+          "y": 1,
+          "center": [0, 0]
+        },
+        {
+          "index": 2,
+          "angle": 0,
+          "x": 0,
+          "y": 2,
+          "center": [0, 0]
+        },
+        {
+          "index": 0,
+          "angle": 0,
+          "x": 1,
+          "y": 2,
+          "center": [0, 0]
+        },
+        {
+          "index": 2,
+          "angle": 0,
+          "x": 0,
+          "y": 3,
+          "center": [0, 0]
+        },
+        {
+          "index": 0,
+          "angle": 0,
+          "x": 3,
+          "y": 3,
+          "center": [0, 0]
+        },
+        {
+          "index": 2,
+          "angle": 0,
+          "x": 0,
+          "y": 4,
+          "center": [0, 0]
+        },
+        {
+          "index": 0,
+          "angle": 0,
+          "x": 1,
+          "y": 4,
+          "center": [0, 0]
+        },
+        {
+          "index": 2,
+          "angle": 0,
+          "x": 5,
+          "y": 0,
+          "center": [0, 0]
+        },
+        {
+          "index": 2,
+          "angle": 0,
+          "x": 3,
+          "y": 2,
+          "center": [0, 0]
+        },
+        {
+          "index": 2,
+          "angle": 0,
+          "x": 0,
+          "y": 5,
+          "center": [0, 0]
+        },
+        {
+          "index": 2,
+          "angle": 0,
+          "x": 5,
+          "y": 3,
+          "center": [0, 0]
+        },
+        {
+          "index": 2,
+          "angle": 0,
+          "x": 3,
+          "y": 5,
+          "center": [0, 0]
+        },
+        {
+          "index": 2,
+          "angle": 0,
+          "x": 5,
+          "y": 4,
+          "center": [0, 0]
+        },
+        {
+          "index": 2,
+          "angle": 0,
+          "x": 4,
+          "y": 5,
+          "center": [0, 0]
+        },
+        {
+          "index": 2,
+          "angle": 0,
+          "x": 5,
+          "y": 5,
+          "center": [0, 0]
+        }
+      ],
+      "bbox": [0, 0, 5, 2]
+    },
+    "trialCounts": [
+      [2, 2],
+      [2, 7]
+    ],
+    "winner": 1
+  },
+  {
+    "name": "pattern-tie",
+    "request": {
+      "prepared": [
+        {
+          "index": 0,
+          "objectId": "a",
+          "footprint": "a",
+          "currentAngle": 0,
+          "center": [0, 0],
+          "shapes": [
+            {
+              "angle": 0,
+              "width": 1,
+              "height": 1,
+              "pad": 0
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "objectId": "a",
+          "footprint": "a",
+          "currentAngle": 0,
+          "center": [0, 0],
+          "shapes": [
+            {
+              "angle": 0,
+              "width": 1,
+              "height": 1,
+              "pad": 0
+            }
+          ]
+        }
+      ],
+      "blocked": [
+        [false, false, false, false],
+        [false, false, false, false],
+        [false, false, false, false],
+        [false, false, false, false]
+      ],
+      "step": 90,
+      "fill": true,
+      "copies": 1,
+      "group": [0, 1],
+      "patterns": [
+        [
+          {
+            "shapeIndex": 0,
+            "x": 3,
+            "y": 3
+          },
+          {
+            "shapeIndex": 0,
+            "x": 3,
+            "y": 2
+          }
+        ],
+        [
+          {
+            "shapeIndex": 0,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "shapeIndex": 0,
+            "x": 1,
+            "y": 0
+          }
+        ]
+      ]
+    },
+    "expected": {
+      "status": "success",
+      "placed": [
+        {
+          "index": 0,
+          "angle": 0,
+          "x": 3,
+          "y": 3,
+          "center": [0, 0]
+        },
+        {
+          "index": 1,
+          "angle": 0,
+          "x": 3,
+          "y": 2,
+          "center": [0, 0]
+        }
+      ],
+      "failed": [],
+      "copies": [
+        {
+          "index": 0,
+          "angle": 0,
+          "x": 3,
+          "y": 1,
+          "center": [0, 0]
+        }
+      ],
+      "bbox": [3, 2, 4, 4]
+    },
+    "trialCounts": [
+      [2, 1],
+      [2, 1]
+    ],
+    "winner": 0
+  },
+  {
+    "name": "pattern-obstacle",
+    "request": {
+      "prepared": [
+        {
+          "index": 0,
+          "objectId": "a",
+          "footprint": "a",
+          "currentAngle": 0,
+          "center": [0, 0],
+          "shapes": [
+            {
+              "angle": 0,
+              "width": 1,
+              "height": 1,
+              "pad": 0
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "objectId": "a",
+          "footprint": "a",
+          "currentAngle": 0,
+          "center": [0, 0],
+          "shapes": [
+            {
+              "angle": 0,
+              "width": 1,
+              "height": 1,
+              "pad": 0
+            }
+          ]
+        }
+      ],
+      "blocked": [
+        [true, false, false, false],
+        [false, false, false, false],
+        [false, false, false, false],
+        [false, false, false, false]
+      ],
+      "step": 90,
+      "fill": false,
+      "copies": 0,
+      "group": [0, 1],
+      "patterns": [
+        [
+          {
+            "shapeIndex": 0,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "shapeIndex": 0,
+            "x": 1,
+            "y": 0
+          }
+        ]
+      ]
+    },
+    "expected": {
+      "status": "success",
+      "placed": [
+        {
+          "index": 0,
+          "angle": 0,
+          "x": 1,
+          "y": 0,
+          "center": [0, 0]
+        },
+        {
+          "index": 1,
+          "angle": 0,
+          "x": 2,
+          "y": 0,
+          "center": [0, 0]
+        }
+      ],
+      "failed": [],
+      "copies": [],
+      "bbox": [1, 0, 3, 1]
+    },
+    "trialCounts": [[2, 0]],
+    "winner": 0
+  }
+]

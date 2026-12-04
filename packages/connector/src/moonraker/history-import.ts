@@ -13,6 +13,43 @@ import {
 
 type Selected = ReturnType<typeof validateMoonrakerInput>
 
+/** Why a wait was cut short by a cancellation. */
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new Error('Aborted')
+}
+
+/**
+ * Waits for `work` unless the signal aborts first. The work is never left
+ * unhandled: a late rejection is consumed, so a cancelled wait reports the
+ * cancellation instead of the abandoned work.
+ */
+function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(abortReason(signal))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortReason(signal))
+    signal.addEventListener('abort', onAbort, { once: true })
+    work.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
+/** The session's bearer header, unless the import was cancelled while it waited. */
+async function authHeaders(
+  session: { getAuthHeaders(): Promise<Record<string, string>> },
+  signal: AbortSignal,
+): Promise<Record<string, string>> {
+  if (signal.aborted) throw abortReason(signal)
+  return await abortable(session.getAuthHeaders(), signal)
+}
+
 /** Read-only `server.history.list` over Moonraker's HTTP twin, bounded in time and size. */
 function historyClient(selected: Selected, signal: AbortSignal) {
   return {
@@ -23,7 +60,7 @@ function historyClient(selected: Selected, signal: AbortSignal) {
         url.searchParams.set(name, String(value))
       const session = moonrakerSession(selected.origin, selected.limits)
       const headers = session
-        ? await session.getAuthHeaders()
+        ? await authHeaders(session, signal)
         : moonrakerAuthHeaders(selected.origin, selected.limits)
       const response = await fetch(url, {
         headers,
@@ -40,7 +77,7 @@ function historyClient(selected: Selected, signal: AbortSignal) {
       let size = 0
       try {
         while (true) {
-          const chunk = await reader.read()
+          const chunk = await abortable(reader.read(), signal)
           if (chunk.done) break
           size += chunk.value.length
           // A page is at most 50 entries; allow generous room per entry.

@@ -1,0 +1,5 @@
+SPDX-License-Identifier: MIT
+Ported from bloodf/orca_print_calculator@6c72bfbb161a3f6a34e0a970b5d88d45de6f44cc
+Source: src/orca_print_calculator/core.py, safe_export_name and split_export_msg.
+
+This adaptation accepts supplied values and returns data only. It does not write exports or access paths. It bounds input to 16384 UTF-16 code units and refuses traversal components and control characters, unlike the source basename reduction.

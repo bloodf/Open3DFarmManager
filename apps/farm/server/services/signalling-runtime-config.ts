@@ -23,6 +23,15 @@ const databaseUrl = z
       return false
     }
   })
+/** The Postgres client lets query parameters replace the URL's endpoint. */
+function effectiveTarget(url: URL) {
+  const query = Object.fromEntries(url.searchParams)
+  return [
+    query.host || url.hostname,
+    query.port || url.port || '5432',
+    query.database ?? url.pathname.slice(1),
+  ]
+}
 const integer = (min: number, max: number) =>
   z
     .union([
@@ -46,13 +55,22 @@ const Config = z
     proofTtlMs: integer(1, 8000),
   })
   .refine((value) => {
-    const reader = new URL(value.readerDatabaseUrl),
-      proof = new URL(value.proofDatabaseUrl)
-    return (
-      reader.hostname === proof.hostname &&
-      (reader.port || '5432') === (proof.port || '5432') &&
-      reader.pathname === proof.pathname
-    )
+    // A malformed URL still reaches this check, and Node's URL error carries the
+    // whole input, password included. Refuse instead of letting it escape.
+    try {
+      const reader = new URL(value.readerDatabaseUrl),
+        proof = new URL(value.proofDatabaseUrl)
+      const target = effectiveTarget(reader),
+        other = effectiveTarget(proof)
+      return (
+        reader.hostname === proof.hostname &&
+        (reader.port || '5432') === (proof.port || '5432') &&
+        reader.pathname === proof.pathname &&
+        target.every((part, index) => part === other[index])
+      )
+    } catch {
+      return false
+    }
   }, 'Signalling pools must use the same dedicated database endpoint')
 export type SignallingRuntimeConfig = z.infer<typeof Config>
 export function parseSignallingRuntimeConfig(

@@ -1,4 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported from bloodf/u1control@9a3e3e0f612c34488e9dee7792e705d7a7335bee
 import { z } from 'zod'
+import { u1ReferenceToolheads } from './u1-reference/toolheads.ts'
 import { parseToolStatus } from './discovery-parse.ts'
 import { U1_TOOL_OBJECTS } from './u1-marker.ts'
 
@@ -49,6 +52,7 @@ export type SnapmakerU1Tools = Readonly<{
   /** Always four entries, T0 to T3. */
   tools: readonly SnapmakerU1Tool[]
   activeTool: (typeof TOOL_NAMES)[number] | null
+  reference?: ReturnType<typeof u1ReferenceToolheads>
 }>
 
 /** Accepts the model strings a user or catalogue gives: "Snapmaker U1", "snapmaker-u1", "U1". */
@@ -111,7 +115,19 @@ export function mapSnapmakerU1Tools(
     }
   })
   const active = tools.find((tool) => tool.active === true)
-  return { model: 'snapmaker-u1', tools, activeTool: active?.tool ?? null }
+  const raw = status as Record<string, unknown>
+  const hasReference = [
+    'print_task_config',
+    'filament_detect',
+    'filament_feed left',
+    'filament_feed right',
+  ].some((key) => Object.hasOwn(raw, key))
+  return {
+    model: 'snapmaker-u1',
+    tools,
+    activeTool: active?.tool ?? null,
+    ...(hasReference ? { reference: u1ReferenceToolheads(raw) } : {}),
+  }
 }
 
 /**

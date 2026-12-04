@@ -80,6 +80,13 @@ const props = defineProps<{
   /** Named fans, LEDs and pins: shown with the reason when not advertised. */
   outputs?: {
     advertised: { fan: boolean; led: boolean; pin: boolean }
+    fans?: readonly string[]
+    leds?: readonly string[]
+    pins?: readonly string[]
+    readings?: {
+      fan?: Record<string, { current?: number | null; target?: number | null }>
+      pin?: Record<string, { current?: number | null; target?: number | null }>
+    }
     canCommand: boolean
     reason?: string
   }
@@ -100,6 +107,7 @@ const props = defineProps<{
     printing?: boolean
     commands?: readonly string[]
     responses?: readonly { seq: number; lines: readonly string[] }[]
+    feedback?: string
   }
   canEmergencyStop: boolean
   /** Timelapse: the panel shows the catalog reason when not advertised. */
@@ -327,6 +335,10 @@ const heaterReason = computed(
         <OutputsPanel
           v-if="outputs"
           :advertised="outputs.advertised"
+          :fans="outputs.fans"
+          :leds="outputs.leds"
+          :pins="outputs.pins"
+          :readings="outputs.readings"
           :can-command="outputs.canCommand"
           :disabled-reason="outputs.reason"
           @set-fan="
@@ -347,6 +359,7 @@ const heaterReason = computed(
           :printing="gcodeConsole.printing"
           :commands="gcodeConsole.commands"
           :responses="gcodeConsole.responses"
+          :feedback="gcodeConsole.feedback"
           @send-line="(line, event) => emit('send-gcode', line, event)"
         />
       </template>

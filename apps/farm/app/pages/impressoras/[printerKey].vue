@@ -614,8 +614,27 @@ const outputs = computed(() => {
     .filter(([, offered]) => offered)
     .map(([action]) => availability(action))
     .find((item) => !item.available)
+  const detail =
+    live.value && detailFrame.value?.printerKey === printerKey.value
+      ? detailFrame.value.detail
+      : undefined
   return {
     advertised,
+    fans: detail?.fans?.map(({ name }) => name),
+    leds: detail?.lights?.map(({ name }) => name),
+    pins: detail?.outputs?.map(({ name }) => name),
+    readings: {
+      fan: Object.fromEntries(
+        (detail?.fans ?? [])
+          .filter(({ speed }) => speed !== 0)
+          .map(({ name, speed }) => [name, { current: speed * 100 }]),
+      ),
+      pin: Object.fromEntries(
+        (detail?.outputs ?? [])
+          .filter(({ value }) => value !== 0)
+          .map(({ name, value }) => [name, { current: value * 100 }]),
+      ),
+    },
     canCommand: !blocked && !commandInFlight.value,
     reason: blocked
       ? blocked.reason
@@ -731,6 +750,22 @@ const motionAvailability = computed(() =>
   ),
 )
 
+const consoleFeedback = ref('')
+watch(
+  [pauseTarget, pauseState],
+  ([target, status], [previousTarget, previousStatus]) => {
+    if (target?.action === 'gcode') {
+      consoleFeedback.value = pauseStatus.value
+    } else if (
+      previousTarget?.action === 'gcode' &&
+      previousStatus.kind !== 'settled'
+    ) {
+      consoleFeedback.value = 'Comando não enviado.'
+    }
+  },
+  { flush: 'sync' },
+)
+
 const gcodeAvailability = computed(() => availability('gcode'))
 const gcodeConsole = computed(() => ({
   advertised: state.value?.controls?.includes('gcode') ?? false,
@@ -741,6 +776,7 @@ const gcodeConsole = computed(() => ({
   printerKey: printerKey.value,
   commands: consoleCommands.value,
   responses: consoleResponses.value,
+  feedback: consoleFeedback.value,
   printing:
     state.value?.state === 'printing' || state.value?.state === 'paused',
 }))
@@ -877,6 +913,7 @@ async function timelapseTransfer(
   }
 }
 function sendGcode(line: string, event: Event) {
+  consoleFeedback.value = 'Comando não enviado.'
   if (row.value) void openControl(row.value, 'gcode', event, { line })
 }
 function emergencyStop(event: Event) {

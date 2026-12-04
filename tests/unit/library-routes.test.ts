@@ -1956,7 +1956,7 @@ describe('PostgresLibrary authority recheck after a mutation', () => {
     const update = stub.statements.find(({ query }) =>
       query.includes('UPDATE farm.library_versions'),
     )
-    expect(update?.values).toEqual([1_050, versionId, farmA])
+    expect(update?.values).toEqual([1_050, versionId, farmA, null, null])
     expect(update?.query).toContain(
       'AND deleted_at IS NULL RETURNING id, item_id AS "itemId"',
     )

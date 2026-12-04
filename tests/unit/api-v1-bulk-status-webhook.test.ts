@@ -213,7 +213,7 @@ describe('printer.alert.raised webhook', () => {
       path: '/webhooks',
       token,
       body: {
-        url: 'https://127.0.0.1:8123/alerts',
+        url: 'https://8.8.8.8/alerts',
         events: ['printer.alert.raised'],
       },
     })

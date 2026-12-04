@@ -1,0 +1,3 @@
+Ported from bloodf/u1control@9a3e3e0f612c34488e9dee7792e705d7a7335bee
+Source: src/u1control/usage.py and src/u1control/moonraker.py (host normalization)
+Upstream license: GNU General Public License version 3. See LICENSE.

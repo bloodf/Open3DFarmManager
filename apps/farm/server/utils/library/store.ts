@@ -175,6 +175,12 @@ const VERSION_COLUMNS = (tx: Sql, lite = false) =>
 const VERSION_BLOB_JOIN = (tx: Sql) =>
   tx`b.farm_id=v.farm_id AND b.sha256=v.sha256 AND b.storage_location=v.storage_location AND b.location_agent_id=v.location_agent_id`
 
+async function hasApprovedConnector(tx: Sql, farmId: string, agentId: string) {
+  const [enrolled] = await tx`SELECT 1 FROM farm.connector_enrollments
+    WHERE farm_id=${farmId}::uuid AND agent_id=${agentId}::uuid AND status='approved' FOR SHARE`
+  return Boolean(enrolled)
+}
+
 /**
  * Library metadata. Server mode keeps the file in the blob store; Connector mode
  * keeps it on the Connector and the server holds metadata, thumbnail and hash
@@ -418,9 +424,7 @@ export class PostgresLibrary {
         if (settings.storageMode === 'connector') {
           if (!input.agentId)
             return { ok: false as const, reason: 'invalid-input' as const }
-          const enrolled =
-            await tx`SELECT 1 FROM farm.connector_enrollments WHERE farm_id=${input.farmId}::uuid AND agent_id=${input.agentId}::uuid AND status='approved' FOR SHARE`
-          if (!enrolled[0])
+          if (!(await hasApprovedConnector(tx, input.farmId, input.agentId)))
             return { ok: false as const, reason: 'forbidden' as const }
         }
         return { ok: true as const, settings }
@@ -499,9 +503,7 @@ export class PostgresLibrary {
         if (settings.storageMode !== v.location)
           return { ok: false as const, reason: 'mode-mismatch' as const }
         if (v.location === 'connector') {
-          const enrolled =
-            await tx`SELECT 1 FROM farm.connector_enrollments WHERE farm_id=${farm}::uuid AND agent_id=${v.agentId!}::uuid AND status='approved' FOR SHARE`
-          if (!enrolled[0])
+          if (!(await hasApprovedConnector(tx, farm, v.agentId!)))
             return { ok: false as const, reason: 'forbidden' as const }
         }
         await lockLibraryBlob(tx as unknown as Sql, v.sha256)
@@ -532,29 +534,26 @@ export class PostgresLibrary {
         if (existingBlobs.some((b) => b.sizeBytes !== v.sizeBytes))
           return { ok: false as const, reason: 'invalid-input' as const }
 
-        const atTarget = existingBlobs.find(
+        let matched = existingBlobs.find(
           (b) =>
             b.storageLocation === v.location &&
             b.agentId === (v.agentId ?? null),
         )
-        // Keep enrollment ownership stable until this transaction commits.
-        const activeAgents =
-          v.location === 'server' && !atTarget
-            ? await tx<{ agentId: string }[]>`
-              SELECT agent_id AS "agentId" FROM farm.connector_enrollments
-              WHERE farm_id=${farm}::uuid AND status='approved' FOR SHARE`
-            : []
         // A revoked or foreign Connector cannot replace the fresh server bytes.
-        const reusableConnector =
-          v.location === 'server' && !atTarget
-            ? existingBlobs.find(
-                (b) =>
-                  b.storageLocation === 'connector' &&
-                  b.purgedAt == null &&
-                  activeAgents.some((agent) => agent.agentId === b.agentId),
-              )
-            : undefined
-        const matched = atTarget ?? reusableConnector
+        if (v.location === 'server' && !matched) {
+          for (const blob of existingBlobs) {
+            if (
+              blob.storageLocation !== 'connector' ||
+              blob.purgedAt != null ||
+              !blob.agentId
+            )
+              continue
+            if (await hasApprovedConnector(tx, farm, blob.agentId)) {
+              matched = blob
+              break
+            }
+          }
+        }
         // Retention removed the file at this location, but kept the row: the same bytes uploaded again restore it in place.
         const restoring = matched?.purgedAt != null
         const targetLocation = matched?.storageLocation ?? v.location

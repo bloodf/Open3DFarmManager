@@ -32,6 +32,8 @@ export function isKobraXActivePhase(phase: unknown): phase is string {
 }
 
 export interface KobraXAceSlotFact {
+  /** The raw report could not establish this slot identity. */
+  identityUnresolved?: true
   index: number
   materialType?: string
   /** Remaining material in percent, when the printer reports it. */
@@ -42,6 +44,8 @@ export interface KobraXAceSlotFact {
 }
 
 export interface KobraXAceBoxFact {
+  /** The raw report could not establish this box identity. */
+  identityUnresolved?: true
   id: number
   autoFeed: boolean | undefined
   loadedSlot: number
@@ -89,8 +93,16 @@ function parseBoxes(value: unknown): KobraXAceBoxFact[] | undefined {
     const box = record(raw)
     const slots = Array.isArray(box.slots) ? box.slots : []
     const drying = record(box.drying_status)
+    // ace._indexed permits positional fallback only when no index is reported.
+    const hasReportedIndex = slots
+      .slice(0, 4)
+      .some((entry) => record(entry).index != null)
     return {
       id: Number.isInteger(box.id) ? (box.id as number) : position,
+      ...(!Number.isInteger(box.id) &&
+      (value.length > 1 || box.id !== undefined)
+        ? { identityUnresolved: true as const }
+        : {}),
       autoFeed:
         typeof box.auto_feed === 'number'
           ? box.auto_feed !== 0
@@ -110,6 +122,9 @@ function parseBoxes(value: unknown): KobraXAceBoxFact[] | undefined {
           index: Number.isInteger(slot.index)
             ? (slot.index as number)
             : slotPosition,
+          ...(hasReportedIndex && !Number.isInteger(slot.index)
+            ? { identityUnresolved: true as const }
+            : {}),
           ...(typeof slot.type === 'string'
             ? { materialType: slot.type.slice(0, 64) }
             : {}),

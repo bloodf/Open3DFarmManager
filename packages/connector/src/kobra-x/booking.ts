@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
 import { SpoolmanConfig } from '../spoolman/config.ts'
 import type { SpoolmanSnapshot } from '../runtime/spoolman-provider.ts'
 import type { KobraXJobUsage } from './usage.ts'
@@ -8,19 +10,23 @@ export type KobraXBookingSkip =
   | 'inventory-unavailable'
   | 'exceeds-remaining'
   | 'already-booked'
+  | 'unresolved-identity'
+  | 'invalid-usage'
 
-export type KobraXBookingResult =
+export type KobraXBookingResult = { boxId?: number } & (
   | { slot: number; spoolId: number; grams: number; kind: 'booked' }
   | { slot: number; kind: 'skipped'; reason: KobraXBookingSkip }
   | { slot: number; spoolId: number; kind: 'failed' }
+)
 
 /** Records bookings per job and slot so a job is booked once. */
 export function createKobraXBookingLedger() {
   const booked = new Set<string>()
   return {
-    has: (jobKey: string, slot: number) => booked.has(`${jobKey}#${slot}`),
-    add: (jobKey: string, slot: number) => {
-      booked.add(`${jobKey}#${slot}`)
+    has: (jobKey: string, slot: number, boxId = 0) =>
+      booked.has(JSON.stringify([jobKey, boxId, slot])),
+    add: (jobKey: string, slot: number, boxId = 0) => {
+      booked.add(JSON.stringify([jobKey, boxId, slot]))
     },
   }
 }
@@ -39,7 +45,12 @@ export function createSpoolmanUseClient(options: {
   const timeoutMs = options.timeoutMs ?? 5000
   const request = options.fetch ?? fetch
   return async function use(spoolId: number, grams: number): Promise<boolean> {
-    if (!Number.isSafeInteger(spoolId) || spoolId <= 0 || !(grams > 0))
+    if (
+      !Number.isSafeInteger(spoolId) ||
+      spoolId <= 0 ||
+      !Number.isFinite(grams) ||
+      !(grams > 0)
+    )
       return false
     try {
       const response = await request(
@@ -71,8 +82,8 @@ export function createSpoolmanUseClient(options: {
  */
 export async function bookKobraXUsage(input: {
   usage: KobraXJobUsage
-  /** ACE slot to Spoolman spool id, from the operator's local configuration. */
-  slotSpools: Readonly<Record<number, number>>
+  /** Explicit "boxId:localSlot" keys; numeric keys are legacy first-box usage only. */
+  slotSpools: Readonly<Record<string | number, number>>
   snapshot: SpoolmanSnapshot
   use(spoolId: number, grams: number): Promise<boolean>
   ledger: KobraXBookingLedger
@@ -80,28 +91,79 @@ export async function bookKobraXUsage(input: {
   const results: KobraXBookingResult[] = []
   const items =
     input.snapshot.kind === 'observed' ? input.snapshot.inventory?.items : null
-  for (const { slot, grams } of input.usage.slots) {
-    const spoolId = input.slotSpools[slot]
-    if (spoolId === undefined) {
-      results.push({ slot, kind: 'skipped', reason: 'no-spool' })
+  for (const { boxId, slot, grams } of input.usage.slots) {
+    const identity = { slot, ...(boxId !== undefined ? { boxId } : {}) }
+    const key = boxId === undefined ? slot : `${boxId}:${slot}`
+    const spoolId = Object.hasOwn(input.slotSpools, key)
+      ? input.slotSpools[key]
+      : undefined
+    if (
+      !Number.isSafeInteger(slot) ||
+      slot < 0 ||
+      slot > 3 ||
+      (boxId !== undefined &&
+        (!Number.isSafeInteger(boxId) || boxId < -1 || boxId > 3))
+    ) {
+      results.push({
+        ...identity,
+        kind: 'skipped',
+        reason: 'unresolved-identity',
+      })
+    } else if (
+      !Number.isFinite(grams) ||
+      grams <= 0 ||
+      (spoolId !== undefined &&
+        (!Number.isSafeInteger(spoolId) || spoolId <= 0))
+    ) {
+      results.push({ ...identity, kind: 'skipped', reason: 'invalid-usage' })
+    } else if (spoolId === undefined && boxId !== undefined) {
+      results.push({
+        ...identity,
+        kind: 'skipped',
+        reason: 'unresolved-identity',
+      })
+    } else if (spoolId === undefined) {
+      results.push({ ...identity, kind: 'skipped', reason: 'no-spool' })
     } else if (!items) {
-      results.push({ slot, kind: 'skipped', reason: 'inventory-unavailable' })
-    } else if (input.ledger.has(input.usage.jobKey, slot)) {
-      results.push({ slot, kind: 'skipped', reason: 'already-booked' })
+      results.push({
+        ...identity,
+        kind: 'skipped',
+        reason: 'inventory-unavailable',
+      })
+    } else if (input.ledger.has(input.usage.jobKey, slot, boxId)) {
+      results.push({ ...identity, kind: 'skipped', reason: 'already-booked' })
     } else {
       const spool = items.find((item) => item.id === spoolId)
       if (!spool) {
-        results.push({ slot, kind: 'skipped', reason: 'spool-not-found' })
+        results.push({
+          ...identity,
+          kind: 'skipped',
+          reason: 'spool-not-found',
+        })
       } else if (
         spool.remaining_weight !== null &&
         grams > spool.remaining_weight
       ) {
-        results.push({ slot, kind: 'skipped', reason: 'exceeds-remaining' })
-      } else if (await input.use(spoolId, grams)) {
-        input.ledger.add(input.usage.jobKey, slot)
-        results.push({ slot, spoolId, grams, kind: 'booked' })
+        results.push({
+          ...identity,
+          kind: 'skipped',
+          reason: 'exceeds-remaining',
+        })
       } else {
-        results.push({ slot, spoolId, kind: 'failed' })
+        // usage.Ledger.begin_use: reserve before sending. A failed or thrown
+        // additive write has an unknown outcome and must never be repeated.
+        input.ledger.add(input.usage.jobKey, slot, boxId)
+        let applied = false
+        try {
+          applied = await input.use(spoolId, grams)
+        } catch {
+          /* Unknown outcome remains reserved. */
+        }
+        results.push(
+          applied
+            ? { ...identity, spoolId, grams, kind: 'booked' }
+            : { ...identity, spoolId, kind: 'failed' },
+        )
       }
     }
   }

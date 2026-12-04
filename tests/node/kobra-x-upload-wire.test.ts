@@ -380,7 +380,7 @@ test(
       assert.fail(`Timed out waiting for ${label}`)
     }
 
-    const observer = connect({
+    const publisher = connect({
       host: '127.0.0.1',
       port: mock.mqttPort,
       protocol: 'mqtts',
@@ -396,22 +396,24 @@ test(
     t.after(
       () =>
         new Promise<void>((resolve) => {
-          observer.end(true, {}, () => resolve())
+          publisher.end(true, {}, () => resolve())
         }),
     )
-    observer.on('error', () => {})
-    const queryIds: string[] = []
-    observer.on('message', (topic, payload) => {
-      if (topic === queries)
-        queryIds.push(JSON.parse(payload.toString()).msgid as string)
+    publisher.on('error', () => {})
+    let connections = 0
+    publisher.on('connect', () => {
+      connections++
     })
-    let subscriptions = 0
-    observer.on('connect', () => {
-      observer.subscribe(queries, () => {
-        subscriptions++
-      })
-    })
-    await until(() => subscriptions === 1, 'observer subscription')
+    await until(() => connections === 1, 'publisher connection')
+    // The Connector's info queries, as the broker received them. The mock
+    // grants no subscription to the query topic, and a relayed copy would be
+    // lost if the Connector reconnected before the subscriber did.
+    const queryIds = () =>
+      mock.calls.all
+        .filter((message) => message.topic === queries)
+        .map((message) => {
+          return JSON.parse(message.payload.toString()).msgid as string
+        })
 
     let disconnects = 0
     // Reports the adapter handed on, by ID. A delayed reply to a query it
@@ -436,7 +438,7 @@ test(
     })
     t.after(() => adapter.close())
     await until(
-      () => queryIds.length > 0 && adapter.facts().infoState === 'free',
+      () => queryIds().length > 0 && adapter.facts().infoState === 'free',
       'first info reply',
     )
 
@@ -446,7 +448,7 @@ test(
       extra: { msgid?: string; code?: number } = {},
       retain = false,
     ) {
-      observer.publish(
+      publisher.publish(
         `${reports}info/report`,
         JSON.stringify({
           type: 'info',
@@ -463,7 +465,7 @@ test(
     /** Returns once everything published before it was handled. */
     async function settled() {
       const temperature = ++fence
-      observer.publish(
+      publisher.publish(
         `${reports}tempature/report`,
         JSON.stringify({
           type: 'tempature',
@@ -492,10 +494,10 @@ test(
       return reason === 'not-authorized'
     }
     async function refresh() {
-      const before = queryIds.length
+      const before = queryIds().length
       adapter.refreshControlState()
-      await until(() => queryIds.length > before, 'newer info query')
-      return queryIds.at(-1)!
+      await until(() => queryIds().length > before, 'newer info query')
+      return queryIds().at(-1)!
     }
 
     // The mock announces its own upload address in the reply to the
@@ -514,7 +516,7 @@ test(
     const urls = {
       fileUploadurl: announced(token, `http://127.0.0.1:${mock.httpPort}`),
     }
-    const consumedId = queryIds[0]!
+    const consumedId = queryIds()[0]!
     publish({ urls: { fileUploadurl: '' } })
     await settled()
     assert.equal(await held(), false, 'withdrawn by an unsolicited report')
@@ -539,11 +541,11 @@ test(
     // forgotten and its late reply counts as unsolicited, which still
     // cannot set a token.
     const evictedId = await refresh()
-    const target = queryIds.length + 70
+    const target = queryIds().length + 70
     for (let index = 0; index < 70; index++) adapter.refreshControlState()
-    await until(() => queryIds.length >= target, 'many info queries')
-    const currentId = queryIds.at(-1)!
-    const staleId = queryIds.at(-2)!
+    await until(() => queryIds().length >= target, 'many info queries')
+    const currentId = queryIds().at(-1)!
+    const staleId = queryIds().at(-2)!
     await rejected('after many queries', evictedId, staleId)
     assert.equal(observed.get(evictedId), 'other', 'the oldest ID is forgotten')
     assert.equal(observed.has(staleId), false, 'a recent ID is still stale')
@@ -562,13 +564,13 @@ test(
     // reconnect, even though the new session holds one.
     const priorId = await refresh()
     mock.control.faults.clearFaults()
-    const queried = queryIds.length
+    const queried = queryIds().length
     await mock.control.disconnectClients()
     await until(
       () =>
         disconnects > 0 &&
-        subscriptions > 1 &&
-        queryIds.length > queried &&
+        connections > 1 &&
+        queryIds().length > queried &&
         adapter.snapshot().state === 'idle',
       'reconnect',
     )

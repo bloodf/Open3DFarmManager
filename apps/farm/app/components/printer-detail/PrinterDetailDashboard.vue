@@ -121,6 +121,7 @@ const props = defineProps<{
   }
   /** Per-printer history: the panel shows with the catalog reason when not advertised. */
   jobHistory?: {
+    printerKey: string
     advertised: boolean
     disabledReason?: string
     jobs: readonly PrinterHistoryJob[]

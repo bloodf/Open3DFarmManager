@@ -49,6 +49,12 @@ const outcomeLabels: Readonly<Record<string, string>> = {
   completed: 'Concluído',
   cancelled: 'Cancelado',
   in_progress: 'Em andamento',
+  error: 'Falhou',
+  failed: 'Falhou',
+  interrupted: 'Falhou',
+  klippy_shutdown: 'Falhou',
+  klippy_disconnect: 'Falhou',
+  server_exit: 'Falhou',
 }
 const sourceLabels: Readonly<Record<HistorySource, string>> = {
   moonraker: 'Impressora',
@@ -66,11 +72,13 @@ const unknownFile = 'Arquivo desconhecido'
 
 /**
  * pt-BR outcome for a Moonraker history status. A missing status is unknown;
- * any other unrecognised status failed.
+ * an unrecognised status remains unknown.
  */
 export function moonrakerOutcomeLabel(state: string): string {
   if (typeof state !== 'string' || !state.trim()) return unknownOutcome
-  return Object.hasOwn(outcomeLabels, state) ? outcomeLabels[state]! : 'Falhou'
+  return Object.hasOwn(outcomeLabels, state)
+    ? outcomeLabels[state]!
+    : 'Resultado desconhecido'
 }
 
 export function durationText(seconds: number | undefined): string {
@@ -107,35 +115,15 @@ function endOf(job: PrinterHistoryJob): number | undefined {
 const endedText = (end: number | undefined) =>
   (end === undefined ? undefined : formatDateTime(end)) ?? 'Não informada'
 
-/**
- * Merges the printer's own history with the OpenFarm job history of the same
- * printer. A job both know (same file, ends within the tolerance) is one row
- * carrying the OpenFarm library link. Newest first, never more than
- * HISTORY_MAX_ROWS.
- */
+/** Combine histories without assuming that matching filenames identify a job. */
 export function mergeHistory(
   printerJobs: readonly PrinterHistoryJob[],
   openfarmJobs: readonly JobHistoryItem[],
 ): HistoryRow[] {
-  const free = new Map(openfarmJobs.map((job) => [job.id, job]))
   const rows: HistoryRow[] = []
   for (const job of printerJobs.slice(0, HISTORY_MAX_ROWS)) {
     const end = endOf(job)
-    // A running job has not ended, so no finished record can be the same job.
     const running = job.state === 'in_progress'
-    const matchEnd = running || !job.file ? undefined : end
-    let best: JobHistoryItem | undefined
-    if (matchEnd !== undefined)
-      for (const candidate of free.values()) {
-        const gap = Math.abs(candidate.endedAt - matchEnd)
-        if (
-          candidate.filename === job.file &&
-          gap <= HISTORY_MATCH_TOLERANCE_MS &&
-          (!best || gap < Math.abs(best.endedAt - matchEnd))
-        )
-          best = candidate
-      }
-    if (best) free.delete(best.id)
     rows.push({
       key: `moonraker:${job.id}`,
       filename: job.file || unknownFile,
@@ -143,13 +131,11 @@ export function mergeHistory(
       endedAtMs: end ?? 0,
       ended: endedText(running ? undefined : end),
       duration: durationText(job.durationSeconds),
-      source: best ? 'both' : 'moonraker',
-      sourceLabel: sourceLabels[best ? 'both' : 'moonraker'],
-      ...(best?.librarySha256 ? { librarySha256: best.librarySha256 } : {}),
-      ...(best ? { openfarmJobId: best.id } : {}),
+      source: 'moonraker',
+      sourceLabel: sourceLabels.moonraker,
     })
   }
-  for (const job of free.values()) {
+  for (const job of openfarmJobs) {
     const end = isTime(job.endedAt) ? job.endedAt : undefined
     rows.push({
       key: `openfarm:${job.id}`,

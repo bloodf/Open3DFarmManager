@@ -413,9 +413,16 @@ const historyError = computed(() =>
     : undefined,
 )
 const jobHistory = computed(() => ({
+  printerKey: printerKey.value,
   advertised: jobAdvertised.value,
-  jobs: detailQueries.value.history ?? [],
-  totals: detailQueries.value.totals ?? null,
+  jobs:
+    detailFrame.value?.printerKey === printerKey.value
+      ? (detailQueries.value.history ?? [])
+      : [],
+  totals:
+    detailFrame.value?.printerKey === printerKey.value
+      ? (detailQueries.value.totals ?? null)
+      : null,
   openfarmJobs: openfarmJobs.value,
   pending:
     jobAdvertised.value &&

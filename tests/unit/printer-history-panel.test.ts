@@ -192,7 +192,7 @@ describe('history adapter', () => {
 })
 
 describe('history view', () => {
-  it('merges the printer and OpenFarm histories, linking known jobs once', () => {
+  it('keeps printer and OpenFarm jobs separate without a shared identity', () => {
     const rows = mergeHistory(base.jobs, [
       linked,
       { ...linked, id: 'of-dup' },
@@ -201,15 +201,17 @@ describe('history view', () => {
     expect(rows.map((row) => [row.filename, row.source])).toEqual([
       ['outro.gcode', 'openfarm'],
       ['peca-1.gcode', 'openfarm'],
-      ['peca-1.gcode', 'both'],
+      ['peca-1.gcode', 'openfarm'],
+      ['peca-1.gcode', 'moonraker'],
       ['peca-2.gcode', 'moonraker'],
     ])
-    expect(rows[2]).toMatchObject({
+    expect(rows[1]).toMatchObject({
       librarySha256: linked.librarySha256,
       openfarmJobId: 'of-1',
     })
     expect(rows[3]).not.toHaveProperty('librarySha256')
-    expect(rows[3]?.outcome).toBe('Cancelado')
+    expect(rows[4]).not.toHaveProperty('librarySha256')
+    expect(rows[4]?.outcome).toBe('Cancelado')
   })
 
   it('maps unknown states to failed and bounds rows and pages', () => {
@@ -250,7 +252,7 @@ describe('history view', () => {
 })
 
 describe('HistoryPanel', () => {
-  it('shows totals, merged rows and the replay link only for linked jobs', async () => {
+  it('shows totals, separate rows and the replay link only for linked jobs', async () => {
     const html = await renderFarmComponent(panel, base)
     for (const text of [
       'Trabalhos',
@@ -260,7 +262,8 @@ describe('HistoryPanel', () => {
       'Maior trabalho',
       '2 h 0 min',
       'peca-1.gcode',
-      'Impressora e OpenFarm',
+      'Impressora',
+      'OpenFarm',
       'Cancelado',
     ])
       expect(html).toContain(text)

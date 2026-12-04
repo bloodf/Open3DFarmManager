@@ -1,9 +1,8 @@
 <!-- SPDX-License-Identifier: MIT
 Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723 -->
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import Button from '../ui/Button.vue'
-import { historyFeedback } from '../../utils/orca-history-feedback/history-feedback.ts'
 import type { JobHistoryItem } from '../../utils/job-history-view.ts'
 import {
   durationText,
@@ -17,6 +16,7 @@ import {
 const props = defineProps<{
   /** True only when the printer advertises the `job` capability. */
   advertised: boolean
+  printerKey?: string
   /** Catalog reason shown when the capability is not advertised. */
   disabledReason?: string
   /** The printer's own jobs from the `history` query. */
@@ -34,10 +34,23 @@ const props = defineProps<{
 }>()
 
 const requested = ref(1)
+watch(
+  () => props.printerKey,
+  () => {
+    requested.value = 1
+  },
+)
 const rows = computed(() =>
   props.error
     ? []
-    : historyFeedback(mergeHistory(props.jobs, props.openfarmJobs), props.jobs),
+    : mergeHistory(
+        props.jobs,
+        props.printerKey === undefined
+          ? props.openfarmJobs
+          : props.openfarmJobs.filter(
+              (job) => job.printerKey === props.printerKey,
+            ),
+      ),
 )
 const view = computed(() => historyPage(rows.value, requested.value))
 const totalRows = computed(() => [

@@ -28,10 +28,10 @@ const inventoryPosition = (
 ): value is { farmId: string; connectorId: string } =>
   !!value &&
   typeof value === 'object' &&
-  uuidPattern.test(String((value as { farmId?: unknown }).farmId ?? '')) &&
-  uuidPattern.test(
-    String((value as { connectorId?: unknown }).connectorId ?? ''),
-  )
+  typeof (value as { farmId?: unknown }).farmId === 'string' &&
+  uuidPattern.test((value as { farmId: string }).farmId) &&
+  typeof (value as { connectorId?: unknown }).connectorId === 'string' &&
+  uuidPattern.test((value as { connectorId: string }).connectorId)
 
 const jobPosition = (
   value: unknown,

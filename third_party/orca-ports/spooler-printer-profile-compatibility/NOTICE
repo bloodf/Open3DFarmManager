@@ -1,0 +1,22 @@
+Printer profile compatibility snapshot port
+
+Spooler
+Copyright (C) 2026 Dan J Moore
+Copyright (C) 2026 Heitor Ramon Ribeiro and Spooler contributors
+Repository: https://github.com/bloodf/spooler
+
+Ported from bloodf/spooler@084e3da36b57d3cbe24fe173d6a4cb448cba7030:
+plugin/spooler/filament_profiles.py (_safe_name, _root_printer, target_printers, user_filament_compat)
+plugin/spooler/moonraker.py (moon_base)
+plugin/spooler/plate_check.py (split_list)
+Test fixtures follow tests/fake_bundle.py and tests/test_preset_link.py.
+
+SPDX-License-Identifier: GPL-3.0-only
+Upstream license is GPL-3.0, reproduced unchanged in LICENSE.
+Source SHA-256:
+d14be70038a8c1a46ca18600a169aa1a6fb1627ccdcf0acef46331bf46dd69ca  plugin/spooler/filament_profiles.py
+55d9ff409d07150a5385133417eefc2dc86093a9ffc1556d3dfaf5096d641398  plugin/spooler/moonraker.py
+a196bb8ce3c8a08d1d4b3516553921fd30615ac3f761e88c03cc0c5aadaeeac0  plugin/spooler/plate_check.py
+8abdcda916166f492e0d7e2bf6b109fab6430f76d62ec34771aac9bc99358756  tests/fake_bundle.py
+457c6b6781d53d7fc784daf2ac7b75d2b32b14859db91ba9ee8e3127d94980c9  tests/test_preset_link.py
+3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  LICENSE

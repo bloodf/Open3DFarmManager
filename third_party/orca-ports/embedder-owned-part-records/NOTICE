@@ -1,0 +1,21 @@
+SPDX-License-Identifier: GPL-3.0-only
+Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
+Portions adapted from bloodf/embedder, src/embedder/threemf.py (PART_NAME_RE, _part, Package.embedder_parts,
+MeshData.bbox, _value, _top_z), commit cd06ce1b4120f8e991b632108892edbef760eaee.
+Source: https://github.com/bloodf/embedder/blob/cd06ce1b4120f8e991b632108892edbef760eaee/src/embedder/threemf.py
+License: GPL-3.0-only (see LICENSE).
+
+Port: packages/shared/src/orca-embedder/embedder-owned-part-records.ts
+
+Deviations:
+- No archive I/O. The source reads the 3MF zip and model_settings.config; the port takes a caller-supplied,
+  already-resolved snapshot (objects -> parts with id, name, subtype, optional file and object-local bbox)
+  and layer tag strings. It never mutates, removes, inserts or writes parts, plates or archives.
+- Records add `file`, `localBounds` and `localHeight` (maxZ - minZ in the part's mesh frame) to the source
+  EmbedderPart fields; an absent or empty bbox stays null (unknown), never zero.
+- Bounded input (objects, total parts, id/text/tag length) with typed pt-BR refusals instead of exceptions.
+- `layerTagTopZ` adds a `known` flag beside the source -inf fallback.
+- html.unescape is reduced to numeric references and amp/lt/gt/quot/apos/nbsp; Python float() is reduced to
+  ASCII digits (non-ASCII Unicode digits that Python accepts read as unknown here).
+
+Not claimed: whole-archive support, plate-frame heights, insertion/removal, UI or runtime integration.

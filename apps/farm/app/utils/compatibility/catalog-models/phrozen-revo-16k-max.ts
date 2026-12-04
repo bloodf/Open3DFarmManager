@@ -23,7 +23,6 @@ export const catalogEntry = {
   protocolGrade: 'unverified',
   sources: [
     'https://us.phrozen3d.com/products/sonic-revomax-lcd-3d-printer',
-    'https://phrozen3d.com/en/products/sonic-mighty-revo-max',
     'https://helpcenter.phrozen3d.com/hc/en-us/articles/62991136236185-Sonic-Mighty-Revo-16K-MAX-Your-First-Print',
   ],
   capabilities: [],

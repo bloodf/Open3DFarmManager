@@ -51,9 +51,6 @@ describe('catálogo Phrozen Sonic Mighty Revo 16K MAX', () => {
       'https://us.phrozen3d.com/products/sonic-revomax-lcd-3d-printer',
     )
     expect(catalogEntry.sources).toContain(
-      'https://phrozen3d.com/en/products/sonic-mighty-revo-max',
-    )
-    expect(catalogEntry.sources).toContain(
       'https://helpcenter.phrozen3d.com/hc/en-us/articles/62991136236185-Sonic-Mighty-Revo-16K-MAX-Your-First-Print',
     )
     for (const source of catalogEntry.sources) {

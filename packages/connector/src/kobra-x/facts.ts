@@ -85,50 +85,75 @@ function nonnegative(value: unknown) {
 
 function parseBoxes(value: unknown): KobraXAceBoxFact[] | undefined {
   if (!Array.isArray(value)) return undefined
-  return value.slice(0, 4).map((raw, position) => {
-    const box = record(raw)
+  if (
+    value.length > 4 ||
+    value.some((box) => !box || typeof box !== 'object' || Array.isArray(box))
+  )
+    return []
+  const entries = value.slice(0, 4).map(record)
+  const ids = entries.map((box) =>
+    typeof box.id === 'number' &&
+    Number.isInteger(box.id) &&
+    box.id >= -1 &&
+    box.id <= 3
+      ? box.id
+      : entries.length === 1 && box.id === undefined
+        ? 0
+        : undefined,
+  )
+  if (ids.some((id) => id === undefined) || new Set(ids).size !== ids.length)
+    return []
+  return entries.flatMap((box, position) => {
+    const id = ids[position]
+    if (
+      id === undefined ||
+      ids.filter((candidate) => candidate === id).length !== 1
+    )
+      return []
     const slots = Array.isArray(box.slots) ? box.slots : []
     const drying = record(box.drying_status)
-    return {
-      id: Number.isInteger(box.id) ? (box.id as number) : position,
-      autoFeed:
-        typeof box.auto_feed === 'number'
-          ? box.auto_feed !== 0
-          : typeof box.auto_feed === 'boolean'
-            ? box.auto_feed
-            : undefined,
-      loadedSlot: Number.isInteger(box.loaded_slot)
-        ? (box.loaded_slot as number)
-        : -1,
-      dryingActive: typeof drying.status === 'number' && drying.status !== 0,
-      slots: slots.slice(0, 4).map((rawSlot, slotPosition) => {
-        const slot = record(rawSlot)
-        const remaining = nonnegative(slot.consumables_percent)
-        const weight = nonnegative(slot.weight)
-        const rgb = slot.color
-        return {
-          index: Number.isInteger(slot.index)
-            ? (slot.index as number)
-            : slotPosition,
-          ...(typeof slot.type === 'string'
-            ? { materialType: slot.type.slice(0, 64) }
-            : {}),
-          ...(remaining !== undefined && remaining <= 100
-            ? { remainingPercent: remaining }
-            : {}),
-          ...(weight !== undefined ? { weightGrams: weight } : {}),
-          ...(Array.isArray(rgb) &&
-          rgb.length === 3 &&
-          rgb.every((c) => Number.isInteger(c) && c >= 0 && c <= 255)
-            ? {
-                colorHex: Buffer.from([...(rgb as number[]), 255])
-                  .toString('hex')
-                  .toUpperCase(),
-              }
-            : {}),
-        }
-      }),
-    }
+    return [
+      {
+        id,
+        autoFeed:
+          typeof box.auto_feed === 'number'
+            ? box.auto_feed !== 0
+            : typeof box.auto_feed === 'boolean'
+              ? box.auto_feed
+              : undefined,
+        loadedSlot: Number.isInteger(box.loaded_slot)
+          ? (box.loaded_slot as number)
+          : -1,
+        dryingActive: typeof drying.status === 'number' && drying.status !== 0,
+        slots: slots.slice(0, 4).map((rawSlot, slotPosition) => {
+          const slot = record(rawSlot)
+          const remaining = nonnegative(slot.consumables_percent)
+          const weight = nonnegative(slot.weight)
+          const rgb = slot.color
+          return {
+            index: Number.isInteger(slot.index)
+              ? (slot.index as number)
+              : slotPosition,
+            ...(typeof slot.type === 'string'
+              ? { materialType: slot.type.slice(0, 64) }
+              : {}),
+            ...(remaining !== undefined && remaining <= 100
+              ? { remainingPercent: remaining }
+              : {}),
+            ...(weight !== undefined ? { weightGrams: weight } : {}),
+            ...(Array.isArray(rgb) &&
+            rgb.length === 3 &&
+            rgb.every((c) => Number.isInteger(c) && c >= 0 && c <= 255)
+              ? {
+                  colorHex: Buffer.from([...(rgb as number[]), 255])
+                    .toString('hex')
+                    .toUpperCase(),
+                }
+              : {}),
+          }
+        }),
+      },
+    ]
   })
 }
 
@@ -281,8 +306,8 @@ export function createKobraXFacts(
               .slice(0, 64),
           ) as Record<string, boolean>,
         )
-      const boxes = parseBoxes(data.multi_color_box)
-      if (boxes) next.boxes = boxes
+      if (Object.hasOwn(data, 'multi_color_box'))
+        next.boxes = parseBoxes(data.multi_color_box) ?? []
     }
     if (input.type === 'print' && isKobraXJobAction(input.action)) {
       const phase = input.state
@@ -300,8 +325,8 @@ export function createKobraXFacts(
       }
     }
     if (input.type === 'multiColorBox') {
-      const boxes = parseBoxes(data.multi_color_box)
-      if (boxes) next.boxes = boxes
+      if (Object.hasOwn(data, 'multi_color_box'))
+        next.boxes = parseBoxes(data.multi_color_box) ?? []
     }
     if (input.type === 'skip' && Array.isArray(data.skipped_objects))
       next.skippedObjects = data.skipped_objects.filter((id): id is number =>
@@ -322,7 +347,7 @@ export function createKobraXFacts(
     },
     reset() {
       uploadToken = undefined
-      facts = { ...facts, infoState: undefined, jobActive: false }
+      facts = { ...facts, infoState: undefined, jobActive: false, boxes: [] }
     },
   }
 }

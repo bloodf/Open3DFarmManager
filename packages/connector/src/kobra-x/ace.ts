@@ -33,22 +33,30 @@ const text = (value: unknown): value is string =>
   value.length <= 64 &&
   !/[\u0000-\u001f\u007f]/.test(value)
 
-function firstBox(report: KobraXReport) {
-  const boxes = report.data.multi_color_box
-  return Array.isArray(boxes) ? record(boxes[0]) : {}
-}
 function boxReport(report: KobraXReport, id: number) {
   const boxes = report.data.multi_color_box
-  return Array.isArray(boxes)
-    ? boxes.map(record).find((box) => box.id === id)
-    : undefined
+  if (!Array.isArray(boxes)) return undefined
+  const matches = boxes
+    .map(record)
+    .filter(
+      (box) =>
+        box.id === id ||
+        (boxes.length === 1 && box.id === undefined && id === 0),
+    )
+  return matches.length === 1 ? matches[0] : undefined
 }
 
 export function createKobraXAce(context: KobraXControlContext) {
-  const boxId = () => context.facts.get().boxes[0]?.id ?? 0
+  const boxId = (id?: number) => {
+    const boxes = context.facts.get().boxes
+    if (id === undefined) return boxes.length === 1 ? boxes[0]?.id : undefined
+    return boxes.some((box) => box.id === id) ? id : undefined
+  }
   return {
-    feed(slot: number, call: KobraXCall, id = boxId()) {
+    feed(slot: number, call: KobraXCall, requestedId?: number) {
+      const id = boxId(requestedId)
       if (!Number.isInteger(slot) || slot < 0) return refuse('invalid-value')
+      if (id === undefined) return refuse('unknown-slot')
       return runGated(context, { action: 'ace-feed', slot, boxId: id }, call, {
         type: 'multiColorBox',
         action: 'feed',
@@ -57,7 +65,9 @@ export function createKobraXAce(context: KobraXControlContext) {
       })
     },
 
-    retract(call: KobraXCall, id = boxId()) {
+    retract(call: KobraXCall, requestedId?: number) {
+      const id = boxId(requestedId)
+      if (id === undefined) return refuse('nothing-loaded')
       const slot = context.facts
         .get()
         .boxes.find((box) => box.id === id)?.loadedSlot
@@ -77,7 +87,10 @@ export function createKobraXAce(context: KobraXControlContext) {
     startDrying(
       input: { targetCelsius: number; minutes: number },
       call: KobraXCall,
+      requestedId?: number,
     ) {
+      const id = boxId(requestedId)
+      if (id === undefined) return refuse('unknown-box')
       if (
         !Number.isInteger(input.targetCelsius) ||
         input.targetCelsius < MIN_DRYING_CELSIUS ||
@@ -87,46 +100,61 @@ export function createKobraXAce(context: KobraXControlContext) {
         input.minutes > MAX_DRYING_MINUTES
       )
         return refuse('invalid-value')
-      return runGated(context, { action: 'ace-dry-start' }, call, {
+      return runGated(context, { action: 'ace-dry-start', boxId: id }, call, {
         type: 'multiColorBox',
         action: 'startDrying',
         data: {
-          id: boxId(),
+          id,
           target_temp: input.targetCelsius,
           duration: input.minutes,
         },
         effect(report) {
-          const drying = record(firstBox(report).drying_status)
+          const drying = record(boxReport(report, id)?.drying_status)
           return (
-            drying.status !== 0 && drying.target_temp === input.targetCelsius
+            typeof drying.status === 'number' &&
+            drying.status !== 0 &&
+            drying.target_temp === input.targetCelsius
           )
         },
       })
     },
 
-    stopDrying(call: KobraXCall) {
-      return runGated(context, { action: 'ace-dry-stop' }, call, {
+    stopDrying(call: KobraXCall, requestedId?: number) {
+      const id = boxId(requestedId)
+      if (id === undefined) return refuse('unknown-box')
+      return runGated(context, { action: 'ace-dry-stop', boxId: id }, call, {
         type: 'multiColorBox',
         action: 'stopDrying',
-        data: { id: boxId() },
-        effect: (report) => record(firstBox(report).drying_status).status === 0,
+        data: { id },
+        effect: (report) =>
+          record(boxReport(report, id)?.drying_status).status === 0,
       })
     },
 
-    setAutoFeed(enabled: boolean, call: KobraXCall) {
+    setAutoFeed(enabled: boolean, call: KobraXCall, requestedId?: number) {
+      const id = boxId(requestedId)
+      if (id === undefined) return refuse('unknown-box')
       const value = enabled ? 1 : 0
-      return runGated(context, { action: 'ace-auto-feed' }, call, {
+      return runGated(context, { action: 'ace-auto-feed', boxId: id }, call, {
         type: 'multiColorBox',
         action: 'setAutoFeed',
-        data: { id: boxId(), auto_feed: value },
-        effect: (report) => firstBox(report).auto_feed === value,
+        data: { id, auto_feed: value },
+        effect: (report) => boxReport(report, id)?.auto_feed === value,
       })
     },
 
-    editSlot(slot: number, edit: KobraXSlotEdit, call: KobraXCall) {
+    editSlot(
+      slot: number,
+      edit: KobraXSlotEdit,
+      call: KobraXCall,
+      requestedId?: number,
+    ) {
+      const id = boxId(requestedId)
+      if (id === undefined) return refuse('unknown-box')
       const known = context.facts
         .get()
-        .boxes[0]?.slots.some((s) => s.index === slot)
+        .boxes.find((box) => box.id === id)
+        ?.slots.some((s) => s.index === slot)
       const fields: Record<string, unknown> = {}
       if (edit.brandName !== undefined) fields.brand_name = edit.brandName
       if (edit.materialName !== undefined)
@@ -156,22 +184,27 @@ export function createKobraXAce(context: KobraXControlContext) {
             edit.remainingPercent <= 100))
       if (!Number.isInteger(slot) || !known) return refuse('unknown-slot')
       if (!valid) return refuse('invalid-value')
-      return runGated(context, { action: 'ace-slot-edit', slot }, call, {
-        type: 'multiColorBox',
-        action: 'editSlot',
-        data: { id: boxId(), index: slot, ...fields },
-        effect(report) {
-          const slots = firstBox(report).slots
-          const target = Array.isArray(slots)
-            ? record(slots.find((s) => record(s).index === slot))
-            : {}
-          return Object.entries(fields).every(([key, value]) =>
-            Array.isArray(value)
-              ? JSON.stringify(target[key]) === JSON.stringify(value)
-              : target[key] === value,
-          )
+      return runGated(
+        context,
+        { action: 'ace-slot-edit', slot, boxId: id },
+        call,
+        {
+          type: 'multiColorBox',
+          action: 'editSlot',
+          data: { id, index: slot, ...fields },
+          effect(report) {
+            const slots = boxReport(report, id)?.slots
+            const target = Array.isArray(slots)
+              ? record(slots.find((s) => record(s).index === slot))
+              : {}
+            return Object.entries(fields).every(([key, value]) =>
+              Array.isArray(value)
+                ? JSON.stringify(target[key]) === JSON.stringify(value)
+                : target[key] === value,
+            )
+          },
         },
-      })
+      )
     },
   }
 }

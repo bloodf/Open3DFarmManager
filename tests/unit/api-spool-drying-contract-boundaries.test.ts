@@ -1,5 +1,5 @@
 import type { RequestEvent } from 'nuxt/server'
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { SESSION_COOKIE_NAME } from '../../apps/farm/server/utils/auth/boundary.ts'
 import type { FeatureOperation } from '../../apps/farm/server/storage/postgres-spool-drying.ts'
 
@@ -376,5 +376,97 @@ describe('malformed input is refused before spool storage', () => {
       run('drying-create', { ...event, req: invalid } as typeof event),
     ).rejects.toMatchObject({ status: 400 })
     expect(mocks.postgres).not.toHaveBeenCalled()
+  })
+})
+
+// Cancelling a reader settles its pending read as a finished upload, so the
+// deadline has to refuse the request before it releases the stream.
+describe('an upload that stalls never reaches spool storage', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** Sends `text` and, unless `finished`, never ends the upload. */
+  function uploading(text: string, finished: boolean) {
+    let cancelled = false
+    let waiting = false
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(text))
+        if (finished) controller.close()
+      },
+      pull() {
+        waiting = true
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+    const headers = new Headers()
+    headers.set('cookie', `${SESSION_COOKIE_NAME}=sealed`)
+    headers.set('origin', origin)
+    headers.set('content-type', 'application/json')
+    return {
+      event: {
+        req: new Request(`${origin}/synthetic`, {
+          method: 'POST',
+          headers,
+          body: stream,
+          duplex: 'half',
+        } as RequestInit),
+        res: { headers: new Headers() },
+      } as unknown as Pick<RequestEvent, 'req' | 'res'>,
+      cancelled: () => cancelled,
+      waiting: () => waiting,
+    }
+  }
+
+  /** Lets queued work run while the fake clock stays before the deadline. */
+  async function settle(predicate: () => boolean) {
+    for (let i = 0; i < 200 && !predicate(); i++)
+      await vi.advanceTimersByTimeAsync(0)
+    expect(predicate()).toBe(true)
+  }
+
+  test.each([
+    ['a complete-looking object', JSON.stringify(drying)],
+    ['a partial object', JSON.stringify(drying).slice(0, 12)],
+  ])('answers 408 when the upload stalls after %s', async (_name, text) => {
+    const db = database()
+    const { spoolFeature } =
+      await import('../../apps/farm/server/services/spool-drying.ts')
+    vi.useFakeTimers()
+    const upload = uploading(text, false)
+    const outcome = expect(
+      spoolFeature(upload.event, farmId, 'drying-create'),
+    ).rejects.toMatchObject({
+      status: 408,
+      message: 'Tempo de envio esgotado.',
+    })
+    // The bytes arrive, the reader then waits for more, and the existing 5 s
+    // deadline is the only armed timer.
+    await settle(upload.waiting)
+    for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(0)
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(5000)
+    await outcome
+    expect(upload.cancelled()).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(mocks.postgres).not.toHaveBeenCalled()
+    expect(db.feature).toEqual([])
+    expect(db.touches).toEqual([])
+  })
+
+  test('accepts an upload that ends', async () => {
+    const db = database()
+    const { spoolFeature } =
+      await import('../../apps/farm/server/services/spool-drying.ts')
+    vi.useFakeTimers()
+    const upload = uploading(JSON.stringify(drying), true)
+    await expect(
+      spoolFeature(upload.event, farmId, 'drying-create'),
+    ).resolves.toEqual({ id: logId })
+    expect(vi.getTimerCount()).toBe(0)
+    expect(db.feature).toHaveLength(1)
   })
 })

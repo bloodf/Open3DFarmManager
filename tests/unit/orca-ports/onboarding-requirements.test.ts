@@ -1,3 +1,4 @@
+import { spoolmanRequirements } from '../../../apps/farm/app/utils/orca-onboarding-requirements/spoolman.ts'
 import { describe, expect, it } from 'vitest'
 import {
   describeSpoolmanResult,
@@ -40,5 +41,58 @@ describe('feedback de requisitos do Spoolman', () => {
     ).toBe(
       'O resultado da configuração é desconhecido. Verifique o Connector antes de tentar novamente.',
     )
+  })
+})
+
+describe('requisitos da configuração', () => {
+  const base = {
+    approvedCount: 0,
+    canManage: false,
+    keyState: { kind: 'unavailable', reason: 'missing' },
+    configuredCount: 1,
+    results: [],
+    checking: false,
+  } satisfies Parameters<typeof spoolmanRequirements>[0]
+
+  it('não trata configuração salva como conexão verificada', () => {
+    expect(spoolmanRequirements(base).map(({ label }) => label)).toEqual([
+      'Pendente',
+      'Configurado',
+      'Não verificado',
+    ])
+  })
+
+  it('mostra dispositivo pendente para quem pode configurar e progresso durante teste', () => {
+    expect(
+      spoolmanRequirements({
+        ...base,
+        approvedCount: 1,
+        canManage: true,
+        checking: true,
+      }).map(({ label }) => label),
+    ).toEqual(['Disponível', 'Pendente', 'Configurado', 'Verificando'])
+  })
+
+  it('exige resultado conhecido e alcançável para indicar verificação', () => {
+    const result = {
+      agentId: 'synthetic',
+      status: 'reachable',
+      configured: false,
+    } as const
+    expect(
+      spoolmanRequirements({ ...base, results: [result] }).at(-1)?.label,
+    ).toBe('Verificado')
+    expect(
+      spoolmanRequirements({
+        ...base,
+        results: [{ ...result, outcome: 'unknown' }],
+      }).at(-1)?.label,
+    ).toBe('Não verificado')
+    expect(
+      spoolmanRequirements({
+        ...base,
+        results: [{ ...result, status: 'unreachable' }],
+      }).at(-1)?.label,
+    ).toBe('Não verificado')
   })
 })

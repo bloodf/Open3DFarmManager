@@ -11,7 +11,8 @@ export function createReplayOutcomeLocks() {
     },
     record(itemId: string, result: ReplayResult) {
       if (result.outcome === 'outcome-unknown') locks.set(itemId, result)
-      else locks.delete(itemId)
+      // A later refused or unsent attempt says nothing about an uncertain one.
+      else if (result.outcome === 'applied') locks.delete(itemId)
     },
     confirmPrinterChecked(itemId: string) {
       locks.delete(itemId)

@@ -1,0 +1,12 @@
+Ported from bloodf/orca_print_calculator@6c72bfbb161a3f6a34e0a970b5d88d45de6f44cc, src/orca_print_calculator/core.py, _set_aside and load_json.
+License: MIT. See LICENSE in this directory.
+
+The upstream functions stat and read the settings file, parse it as UTF-8 JSON, return a deep copy of the default when the file is absent, and rename an oversized or unparsable file to <name>.corrupt-<timestamp> (with -1, -2, ... on collision) before returning the default. This port is a pure decision: the caller supplies the observed file snapshot (present bytes, oversized size, missing, or unreadable with denied/io cause), the default snapshot, the timestamp and the sibling names. It returns state and a planned set-aside effect only. It never reads, renames or writes files, and it never reports the set-aside as done; upstream raises an io error and does not return the default when the rename fails, so the default is usable only after the caller's rename succeeds.
+
+Deviations, all refusals that change nothing rather than quarantine:
+- Nesting deeper than 512 is refused (parse-limit). Upstream parses until Python recursion fails, then sets the file aside.
+- NaN, Infinity, -Infinity, integers outside the JavaScript safe range and numbers that overflow to infinity are refused (unsupported-value). Upstream accepts them as Python values that JavaScript cannot hold exactly.
+- An unreadable file is a typed refusal instead of a raised CoreError("denied" | "io").
+- The default must be JSON-compatible (plain objects, arrays, strings, finite numbers, booleans, null) within 100000 nodes; upstream deep-copies any Python object.
+- File names must be base names; existing names are limited to 1024. These limits are adapter boundaries, not upstream rules.
+Messages are pt-BR and never include paths or settings values. Runtime file I/O, UI wiring and save_json are not part of this port.

@@ -1,7 +1,15 @@
 // Refusal and revocation boundaries of the password change: the exported body
 // parser, and the POST /api/auth/password composition over in-memory doubles.
 // Not database, concurrency or transaction proof.
-import { beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+  vi,
+} from 'vitest'
 import handler from '../../apps/farm/server/api/auth/password.post.ts'
 import {
   authenticatedSession,
@@ -147,15 +155,67 @@ async function fixture() {
     async (accountId: string): Promise<CredentialSnapshot | null> =>
       accountId === stored.accountId ? { ...stored } : null,
   )
+  // Models the storage transaction: the credential update and the revocation
+  // of the account's other sessions are staged, then published together only
+  // when neither the revocation nor the simulated commit fails. Not database
+  // rollback proof.
+  const transaction = {
+    failRevoke: false,
+    failCommit: false,
+    events: [] as string[],
+  }
   const replacePassword = vi.fn(
-    async (snapshot: CredentialSnapshot, hash: string) => {
-      if (snapshot.credentialVersion !== stored.credentialVersion) return false
-      stored.passwordHash = hash
-      stored.credentialVersion = String(Number(stored.credentialVersion) + 1)
+    async (
+      snapshot: CredentialSnapshot,
+      hash: string,
+      revoke?: { keepSessionId: string; now: number },
+    ) => {
+      transaction.events.push('begin')
+      const working = { ...stored }
+      const revoked: string[] = []
+      try {
+        if (
+          snapshot.credentialVersion !== working.credentialVersion ||
+          snapshot.passwordHash !== working.passwordHash
+        ) {
+          transaction.events.push('commit')
+          return false
+        }
+        working.passwordHash = hash
+        working.credentialVersion = String(
+          Number(working.credentialVersion) + 1,
+        )
+        if (revoke) {
+          if (transaction.failRevoke)
+            throw new Error('synthetic revocation failure')
+          for (const id of [
+            'current_session',
+            'other_session',
+            'bystander_session',
+          ]) {
+            const row = sessions.sessionForTest(id)
+            if (
+              row &&
+              row.accountId === snapshot.accountId &&
+              row.id !== revoke.keepSessionId &&
+              row.revokedAt === null &&
+              row.createdAt <= revoke.now
+            )
+              revoked.push(id)
+          }
+        }
+        if (transaction.failCommit) throw new Error('synthetic commit failure')
+      } catch (error) {
+        transaction.events.push('rollback')
+        throw error
+      }
+      Object.assign(stored, working)
+      for (const id of revoked) await sessions.revokeSession(id, revoke!.now)
+      transaction.events.push('commit')
       return true
     },
   )
-  // A spy only: which rows bulk revocation touches belongs to storage.
+  // A capability spy only: revocation now happens inside replacePassword.
   const revokeOtherSessions = vi.fn(
     async (_accountId: string, _keep: string, _now: number) => {},
   )
@@ -193,6 +253,7 @@ async function fixture() {
     findByAccount,
     replacePassword,
     revokeOtherSessions,
+    transaction,
     expectUnchanged() {
       expect(replacePassword).not.toHaveBeenCalled()
       expect(revokeOtherSessions).not.toHaveBeenCalled()
@@ -244,6 +305,9 @@ describe('POST /api/auth/password', () => {
   let state: Awaited<ReturnType<typeof fixture>>
   beforeEach(async () => {
     state = await fixture()
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
   test.each([
@@ -389,13 +453,65 @@ describe('POST /api/auth/password', () => {
     expect(state.sessions.sessionForTest('other_session')?.revokedAt).toBeNull()
   })
 
+  test('a snapshot that went stale before replacement revokes nothing', async () => {
+    state.findByAccount.mockResolvedValueOnce({
+      ...state.stored,
+      credentialVersion: '-1',
+    })
+    await expect(change(state.cookie)).rejects.toMatchObject({
+      status: 401,
+      message: REFUSED,
+    })
+    expect(state.replacePassword).toHaveBeenCalledTimes(1)
+    expect(state.transaction.events).toEqual(['begin', 'commit'])
+    expect(state.revokeOtherSessions).not.toHaveBeenCalled()
+    expect(state.stored).toMatchObject({
+      passwordHash: currentHash,
+      credentialVersion: '0',
+    })
+    for (const id of ['current_session', 'other_session', 'bystander_session'])
+      expect(state.sessions.sessionForTest(id)?.revokedAt).toBeNull()
+  })
+
+  test.each([
+    ['revocation', 'failRevoke'],
+    ['commit', 'failCommit'],
+  ] as const)(
+    'a failed %s keeps the old password and sessions and reports no success',
+    async (_name, failure) => {
+      state.transaction[failure] = true
+      await expect(change(state.cookie)).rejects.toMatchObject({
+        status: 503,
+        message: 'Não foi possível alterar a senha agora.',
+      })
+      expect(state.replacePassword).toHaveBeenCalledTimes(1)
+      expect(state.transaction.events).toEqual(['begin', 'rollback'])
+      expect(state.revokeOtherSessions).not.toHaveBeenCalled()
+      expect(state.stored).toMatchObject({
+        passwordHash: currentHash,
+        credentialVersion: '0',
+      })
+      expect(await verifyPassword(state.stored.passwordHash, CURRENT)).toBe(
+        true,
+      )
+      for (const id of [
+        'current_session',
+        'other_session',
+        'bystander_session',
+      ])
+        expect(state.sessions.sessionForTest(id)?.revokedAt).toBeNull()
+    },
+  )
+
   test('does not change a password it cannot follow with revocation', async () => {
     delete state.runtime.sessions.revokeOtherSessions
     await expect(change(state.cookie)).rejects.toMatchObject({ status: 503 })
     state.expectUnchanged()
   })
 
-  test('a valid change replaces the hash, then revokes all but the calling session', async () => {
+  test('a valid change replaces the hash and revokes all but the calling session atomically', async () => {
+    const fixed = Date.now() + 5_000
+    vi.spyOn(Date, 'now').mockReturnValue(fixed)
     await expect(change(state.cookie)).resolves.toEqual({
       message: 'Senha alterada. As outras sessões foram encerradas.',
     })
@@ -411,15 +527,22 @@ describe('POST /api/auth/password', () => {
     expect(await verifyPassword(state.stored.passwordHash, NEXT)).toBe(true)
     expect(await verifyPassword(state.stored.passwordHash, CURRENT)).toBe(false)
 
-    expect(state.revokeOtherSessions).toHaveBeenCalledTimes(1)
-    expect(state.revokeOtherSessions).toHaveBeenCalledWith(
-      'account',
-      'current_session',
-      expect.any(Number),
+    expect(state.replacePassword.mock.calls[0]![1]).not.toContain(NEXT)
+    expect(state.replacePassword.mock.calls[0]![2]).toEqual({
+      keepSessionId: 'current_session',
+      now: fixed,
+    })
+    expect(state.transaction.events).toEqual(['begin', 'commit'])
+    expect(state.revokeOtherSessions).not.toHaveBeenCalled()
+    expect(state.sessions.sessionForTest('other_session')?.revokedAt).toBe(
+      fixed,
     )
-    expect(state.replacePassword.mock.invocationCallOrder[0]!).toBeLessThan(
-      state.revokeOtherSessions.mock.invocationCallOrder[0]!,
-    )
+    expect(
+      state.sessions.sessionForTest('current_session')?.revokedAt,
+    ).toBeNull()
+    expect(
+      state.sessions.sessionForTest('bystander_session')?.revokedAt,
+    ).toBeNull()
     await expect(
       authenticatedSession(event({ cookie: state.cookie }), state.runtime),
     ).resolves.toEqual({ accountId: 'account' })
@@ -430,6 +553,6 @@ describe('POST /api/auth/password', () => {
       message: REFUSED,
     })
     expect(state.replacePassword).toHaveBeenCalledTimes(1)
-    expect(state.revokeOtherSessions).toHaveBeenCalledTimes(1)
+    expect(state.revokeOtherSessions).not.toHaveBeenCalled()
   })
 })

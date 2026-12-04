@@ -8,6 +8,10 @@ export interface CredentialSnapshot {
   sessionVersion: string
 }
 
+const validId = (id: string) =>
+  typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)
+const validTime = (now: number) => Number.isSafeInteger(now) && now >= 0
+
 export class PostgresCredentials {
   private readonly sql: Sql
   constructor(sql: Sql) {
@@ -106,17 +110,35 @@ export class PostgresCredentials {
     })
   }
 
+  /**
+   * Replaces the password only when the credential snapshot is still current.
+   * With `revoke`, the same transaction revokes every other session of the
+   * account, so a committed password change never leaves old sessions active.
+   * A stale snapshot revokes nothing; a failed revocation rolls back the
+   * password change by throwing out of the transaction.
+   */
   async replacePassword(
     snapshot: CredentialSnapshot,
     passwordHash: string,
+    revoke?: { keepSessionId: string; now: number },
   ): Promise<boolean> {
+    if (
+      revoke !== undefined &&
+      (!validId(snapshot.accountId) ||
+        !validId(revoke.keepSessionId) ||
+        !validTime(revoke.now))
+    )
+      throw new Error('Invalid revocation request')
     return await this.sql.begin(async (tx) => {
       await tx`SET LOCAL statement_timeout = '2000ms'`
       await tx`SET LOCAL lock_timeout = '1000ms'`
       await tx`SELECT id FROM farm.session_accounts WHERE id = ${snapshot.accountId} FOR UPDATE`
       const rows =
         await tx`UPDATE farm.password_credentials SET password_hash = ${passwordHash}, credential_version = credential_version + 1 WHERE account_id = ${snapshot.accountId} AND credential_version::text = ${snapshot.credentialVersion} AND password_hash = ${snapshot.passwordHash} RETURNING account_id`
-      return rows.length === 1
+      if (rows.length !== 1) return false
+      if (revoke !== undefined)
+        await tx`UPDATE farm.account_sessions SET revoked_at = ${revoke.now} WHERE account_id = ${snapshot.accountId} AND id <> ${revoke.keepSessionId} AND revoked_at IS NULL AND created_at <= ${revoke.now}`
+      return true
     })
   }
 }

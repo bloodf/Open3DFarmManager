@@ -22,7 +22,7 @@ type Assignment = {
   printerKey: string
   createdAt: number
 }
-type Statement = { verb: string; values: unknown[] }
+type Statement = { verb: string; text: string; values: unknown[] }
 type Alert = { id: string; kind: string; label: string; message: string }
 
 const assignmentA: Assignment = {
@@ -44,7 +44,13 @@ function transaction(assignments: Assignment[], resolvedCount = 0) {
   const tx = Object.assign(
     async (parts: TemplateStringsArray, ...values: unknown[]) => {
       const verb = parts[0]!.trim().split(/\s+/)[0]!
-      statements.push({ verb, values })
+      // Placeholders are numbered as postgres binds them, so predicates can be
+      // checked against the parameter they read.
+      const text = parts
+        .map((part, index) => (index ? `$${index}${part}` : part))
+        .join('')
+        .replace(/\s+/g, ' ')
+      statements.push({ verb, text, values })
       if (verb === 'SELECT') {
         const [farmId, agentId, printerKey, at] = values
         return assignments.filter(
@@ -269,6 +275,104 @@ test('history is pruned only after an alert was resolved', async () => {
   assert.deepEqual(resolved.verbs, ['SELECT', 'UPDATE', 'DELETE'])
   assert.deepEqual(resolved.statements[2]!.values, [printerA])
   assert.ok(resolved.update!.values.includes(observedAt))
+})
+
+/** Asserts the bound parameters and predicate of the issued resolution. */
+function assertResolution(
+  update: Statement | undefined,
+  reportedState: string,
+  keptKeys: string[],
+) {
+  assert.ok(update)
+  assert.deepEqual(update.values, [
+    observedAt,
+    printerA,
+    reportedState,
+    keptKeys,
+  ])
+  assert.match(update.text, /resolved_at = greatest\(opened_at, \$1::bigint\)/)
+  assert.match(
+    update.text,
+    /WHERE printer_id = \$2::uuid AND resolved_at IS NULL/,
+  )
+  // Only offline and unknown reports keep earlier non-offline alerts open.
+  assert.match(
+    update.text,
+    /AND \(\$3 NOT IN \('offline', 'unknown'\) OR kind = 'offline-or-stale'\)/,
+  )
+  assert.match(update.text, /AND NOT \(alert_key = ANY\(\$4::text\[\]\)\)$/)
+}
+
+test('an unknown report keeps open alerts and adds no status alert of its own', async () => {
+  for (const resolvedCount of [0, 1]) {
+    const result = await record(printer({ state: 'unknown' }), {
+      resolvedCount,
+    })
+    assert.deepEqual(
+      result.verbs,
+      resolvedCount ? ['SELECT', 'UPDATE', 'DELETE'] : ['SELECT', 'UPDATE'],
+    )
+    assert.equal(result.insert, undefined)
+    // Nothing is kept by key, so the predicate alone limits resolution to a
+    // prior offline alert, matching the farm wall.
+    assertResolution(result.update, 'unknown', [])
+  }
+  // Optional alarms still raise while the status itself is unknown.
+  const withMaterial = await record(
+    printer({
+      state: 'unknown',
+      materials: [{ slot: 'external', remainingPercent: 1 }],
+    }),
+  )
+  assert.deepEqual(
+    withMaterial.inserted.map((alert) => alert.kind),
+    ['low-slot'],
+  )
+  assertResolution(withMaterial.update, 'unknown', [`${printerA}:low-slot`])
+})
+
+test('offline and authoritative reports keep their resolution behaviour', async () => {
+  const offline = await record(
+    printer({ state: 'offline', progress: undefined }),
+  )
+  assertResolution(offline.update, 'offline', [`${printerA}:offline-or-stale`])
+  for (const state of ['idle', 'printing', 'paused', 'error'] as const) {
+    const result = await record(printer({ state }))
+    assertResolution(
+      result.update,
+      state,
+      result.inserted.map((alert) => alert.id),
+    )
+  }
+  assert.deepEqual((await record(printer())).keptKeys, [])
+})
+
+test('an invalid printer state writes nothing, not even the assignment lookup', async () => {
+  const invalid: unknown[] = [
+    null,
+    undefined,
+    'idle',
+    [],
+    {},
+    { ...printer(), state: 'exploded' },
+    { ...printer(), state: undefined },
+    { ...printer(), printerKey: '' },
+    { ...printer(), printerKey: undefined },
+    { ...printer(), observedAt: -1 },
+    { ...printer(), observedAt: observedAt + 0.5 },
+    { ...printer(), observedAt: String(observedAt) },
+    { ...printer(), progress: Number.NaN },
+    { ...printer(), progress: 2 },
+    { ...printer(), injected: 'leak-field' },
+    {
+      ...printer({ state: 'error' }),
+      materials: [{ slot: 'external', remainingPercent: -1 }],
+    },
+  ]
+  for (const state of invalid) {
+    const result = await record(state as PrinterState, { resolvedCount: 1 })
+    assert.deepEqual(result.statements, [], JSON.stringify(state))
+  }
 })
 
 const now = 1_800_000_000_000

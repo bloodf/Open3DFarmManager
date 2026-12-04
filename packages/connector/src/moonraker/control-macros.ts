@@ -34,10 +34,17 @@ const LITERAL = /^(?:'([^']*)'|"([^"]*)"|(-?\d+(?:\.\d+)?))$/
 /** Parameters one macro body reads; first default seen for a name wins. */
 export function parseMacroParams(gcode: string): MacroParamSpec[] {
   const found = new Map<string, string | undefined>()
+  // The first default a name states wins, even when that default is not a
+  // safe literal: a dropped default is never replaced by a later one.
+  const defaulted = new Set<string>()
   for (const match of gcode.matchAll(USE)) {
     const name = match[1] ?? match[2] ?? match[3] ?? ''
     if (!MacroParamName.safeParse(name).success) continue
-    const literal = match[4] === undefined ? undefined : LITERAL.exec(match[4])
+    if (!found.has(name)) found.set(name, undefined)
+    const defaultText = match[4]
+    if (defaultText === undefined || defaulted.has(name)) continue
+    defaulted.add(name)
+    const literal = LITERAL.exec(defaultText)
     const value = literal?.[1] ?? literal?.[2] ?? literal?.[3]
     const usable =
       value !== undefined &&
@@ -45,8 +52,7 @@ export function parseMacroParams(gcode: string): MacroParamSpec[] {
       isWellFormedJsonString(value)
         ? value
         : undefined
-    if (!found.has(name) || (found.get(name) === undefined && usable))
-      found.set(name, usable)
+    found.set(name, usable)
   }
   return [...found]
     .slice(0, MACRO_PARAM_MAX_KEYS)
@@ -59,6 +65,10 @@ export function parseMacroParams(gcode: string): MacroParamSpec[] {
  * Parameters of every advertised macro, from a configfile query result.
  * `_`-prefixed (private) macros are never listed. A missing or malformed
  * result yields an empty map: unknown parameters are never guessed.
+ *
+ * A macro reads its own config section. A section whose name differs only in
+ * case is a distinct macro, so a case-insensitive name that matches more than
+ * one section is ambiguous and never guessed.
  */
 export function readMacroParams(
   result: unknown,
@@ -66,20 +76,38 @@ export function readMacroParams(
 ): MacroParamMap {
   const probe = Probe.safeParse(result)
   if (!probe.success) return Object.freeze({})
-  const sections = new Map(
-    Object.entries(probe.data.status.configfile.config).map(([key, value]) => [
-      key.toLowerCase(),
-      value,
-    ]),
-  )
+  const sections = new Map<string, Record<string, unknown>>()
+  const folded = new Map<string, Record<string, unknown> | undefined>()
+  for (const [key, value] of Object.entries(
+    probe.data.status.configfile.config,
+  )) {
+    sections.set(key, value)
+    const lower = key.toLowerCase()
+    folded.set(lower, folded.has(lower) ? undefined : value)
+  }
   const map: Record<string, readonly MacroParamSpec[]> = Object.create(null)
   for (const name of macros.slice(0, MAX_MACROS)) {
     if (name.startsWith('_') || !MacroName.safeParse(name).success) continue
-    const gcode = sections.get(`${SECTION}${name}`.toLowerCase())?.gcode
+    const section = `${SECTION}${name}`
+    const value = sections.get(section) ?? folded.get(section.toLowerCase())
+    const gcode = value?.gcode
     const params = typeof gcode === 'string' ? parseMacroParams(gcode) : []
     if (params.length) map[name] = Object.freeze(params)
   }
   return Object.freeze({ ...map })
+}
+
+/**
+ * The parameters one macro declares, read from own properties only: a name
+ * that resolves to an inherited object member is never a declaration.
+ */
+function declaredSpecs(
+  declared: MacroParamMap | undefined,
+  name: string,
+): readonly MacroParamSpec[] {
+  if (!declared || !Object.hasOwn(declared, name)) return []
+  const specs = declared[name]
+  return Array.isArray(specs) ? specs : []
 }
 
 /**
@@ -94,7 +122,7 @@ export function macroParamsAllowed(
   if (params === undefined) return true
   const parsed = MacroParams.safeParse(params)
   if (!parsed.success) return false
-  const known = new Set(declared?.[name]?.map((spec) => spec.name))
+  const known = new Set(declaredSpecs(declared, name).map((spec) => spec.name))
   return Object.keys(parsed.data).every((key) => known.has(key))
 }
 

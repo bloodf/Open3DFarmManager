@@ -1,4 +1,5 @@
 import {
+  MAX_LIBRARY_LIST_ENTRIES,
   migrationDestination,
   planMigration,
   type LibraryMigrationDirectionValue,
@@ -58,6 +59,29 @@ function reasonOf(error: unknown, fallback: MigrationStayReason) {
 /** A copy that fails early leaves its source unread: close the file or socket behind it. */
 function close(source: AsyncIterable<Uint8Array>) {
   ;(source as { destroy?: () => void }).destroy?.()
+}
+
+/**
+ * Releasing a hash drops its file and every row that names it, so it is done
+ * only when one listing proves all those rows (removed and missing ones too)
+ * belong to this move. A listing at the cap may be truncated and proves nothing.
+ * When the proof or the cleanup fails, whatever is left stays: nothing else is
+ * relied on to remove it, and the transfer is never repeated.
+ *
+ * List-then-release is not atomic: a version linked to the same hash in between
+ * would be dropped with it. The production path is not wired yet (its push is a
+ * placeholder that always fails); close that window before wiring it.
+ */
+async function releaseIfUnshared(
+  store: LibraryStore,
+  move: ReturnType<typeof planMigration>['moves'][number],
+): Promise<void> {
+  const rows = await store.list()
+  if (rows.length >= MAX_LIBRARY_LIST_ENTRIES) return
+  const moving = new Set(move.versions.map((v) => v.version_id))
+  if (rows.some((r) => r.sha256 === move.sha256 && !moving.has(r.version_id)))
+    return
+  await store.release([move.sha256])
 }
 
 export async function migrateLibrary(input: {
@@ -138,8 +162,8 @@ export async function migrateLibrary(input: {
         } finally {
           close(file.stream)
         }
-        // The server confirmed the copy. A failed local cleanup only leaves an orphan the sweep removes.
-        await store.release([move.sha256]).catch(() => undefined)
+        // The server confirmed the copy: the outcome is `moved` whatever the cleanup below does.
+        await releaseIfUnshared(store, move).catch(() => undefined)
         settle(move.versions, { moved: true })
       }
     } catch (error) {

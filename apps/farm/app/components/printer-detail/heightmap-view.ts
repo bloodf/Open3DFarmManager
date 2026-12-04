@@ -52,19 +52,27 @@ export function meshRowsFor(
   return source === 'probed' && mesh.probed?.length ? mesh.probed : mesh.rows
 }
 
-/** Minimum, maximum and range over the finite points; undefined for an empty mesh. */
+/**
+ * Minimum, maximum and range over the finite points; undefined for an empty
+ * mesh or one whose range is too large to represent.
+ */
 export function meshStats(rows: MeshRows): MeshStats | undefined {
-  const values = rows.flat().filter(Number.isFinite)
-  if (!values.length) return undefined
-  const min = Math.min(...values)
-  const max = Math.max(...values)
-  return {
-    min,
-    max,
-    range: max - min,
-    columns: Math.max(...rows.map((row) => row.length)),
-    rows: rows.length,
+  // Loops, not spread arguments: a large matrix must not overflow the stack.
+  let min = Infinity
+  let max = -Infinity
+  let columns = 0
+  for (const row of rows) {
+    columns = Math.max(columns, row.length)
+    for (const value of row) {
+      if (!Number.isFinite(value)) continue
+      min = Math.min(min, value)
+      max = Math.max(max, value)
+    }
   }
+  const range = max - min
+  // Also catches a mesh with no finite point, where the range is -Infinity.
+  if (!Number.isFinite(range)) return undefined
+  return { min, max, range, columns, rows: rows.length }
 }
 
 /** Viridis-like stops: dark blue (low) to yellow (high), readable without hue alone. */
@@ -130,10 +138,15 @@ export function projectMesh(
   const stats = meshStats(rows)
   const columns = stats?.columns ?? 0
   if (!stats || rows.length < 2 || columns < 2) return []
-  const spanX = Math.abs(bounds.max[0] - bounds.min[0]) || 1
-  const spanY = Math.abs(bounds.max[1] - bounds.min[1]) || 1
+  const span = (axis: 0 | 1) => {
+    const length = Math.abs(bounds.max[axis] - bounds.min[axis])
+    return Number.isFinite(length) && length > 0 ? length : 1
+  }
+  const spanX = span(0)
+  const spanY = span(1)
   const longest = Math.max(spanX, spanY)
-  const middle = (stats.min + stats.max) / 2
+  // Not (min + max) / 2: the sum of two huge heights overflows.
+  const middle = stats.min + stats.range / 2
   const yaw = view.yaw * RADIANS
   const pitch = view.pitch * RADIANS
   const scale = (Math.min(size.width, size.height) / 1.5) * 0.95
@@ -228,6 +241,8 @@ export type MeshTable = Readonly<{
 
 const along = (from: number, to: number, count: number, index: number) =>
   count < 2 ? from : from + ((to - from) * index) / (count - 1)
+const coordinate = (value: number) =>
+  Number.isFinite(value) ? number(value, 1) : '—'
 
 /** Table and flat colour grid model; rows run front (low Y) to back. */
 export function meshTable(
@@ -238,15 +253,24 @@ export function meshTable(
   if (!stats) return undefined
   return {
     columns: Array.from({ length: stats.columns }, (_, column) =>
-      number(along(bounds.min[0], bounds.max[0], stats.columns, column), 1),
+      coordinate(along(bounds.min[0], bounds.max[0], stats.columns, column)),
     ),
     rows: rows.map((row, index) => ({
-      label: number(along(bounds.min[1], bounds.max[1], rows.length, index), 1),
-      cells: row.map((value) => ({
-        value,
-        text: Number.isFinite(value) ? number(value) : '—',
-        fill: meshColor(value, stats.min, stats.max),
-      })),
+      label: coordinate(
+        along(bounds.min[1], bounds.max[1], rows.length, index),
+      ),
+      // One cell per column, so the colour grid cannot shift the points of a
+      // ragged matrix into another row.
+      cells: Array.from({ length: stats.columns }, (_, column) => {
+        const value = row[column] ?? Number.NaN
+        return Number.isFinite(value)
+          ? {
+              value,
+              text: number(value),
+              fill: meshColor(value, stats.min, stats.max),
+            }
+          : { value, text: '—', fill: 'transparent' }
+      }),
     })),
   }
 }

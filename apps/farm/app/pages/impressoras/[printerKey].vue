@@ -1320,6 +1320,7 @@ watch(
       <PrinterDetailMaterials
         v-if="vendorHasMaterials && !row.observation?.historical && !age?.stale"
         :materials="detailMaterials"
+        :model="state?.identity?.model ?? state?.machine?.model"
         :bindings="bindings"
         :active-spools="activeSpools"
         :heading="
@@ -1335,6 +1336,7 @@ watch(
     <PrinterDetailMaterials
       v-if="!vendorHasMaterials || row?.observation?.historical || age?.stale"
       :materials="displayedMaterials"
+      :model="state?.identity?.model ?? state?.machine?.model"
       :bindings="bindings"
       :active-spools="activeSpools"
       :historical="row?.observation?.historical || age?.stale"

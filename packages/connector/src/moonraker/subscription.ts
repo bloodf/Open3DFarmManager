@@ -15,7 +15,7 @@ import {
   SNAPMAKER_U1_STATUS_OBJECTS,
   isSnapmakerU1Model,
   isSnapmakerU1StatusObject,
-  mapSnapmakerU1Tools,
+  snapmakerU1Materials,
 } from './u1-tools.ts'
 import { snapmakerU1ToolHeaters } from './u1-marker.ts'
 import {
@@ -301,10 +301,7 @@ export function createMoonrakerSubscription(input: {
       }
       function u1Materials(): PrinterState['materials'] {
         if (!snapmakerU1) return undefined
-        return mapSnapmakerU1Tools(toolStatus).tools.map((tool) => ({
-          slot: tool.tool,
-          ...(tool.active === null ? {} : { active: tool.active }),
-        }))
+        return snapmakerU1Materials(toolStatus)
       }
       function publish(
         value: z.infer<typeof Snapshot>,

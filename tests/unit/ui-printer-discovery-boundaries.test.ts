@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { adoptionPrinter } from '../../apps/farm/app/utils/network-adoption.ts'
+import type { NetworkDiscovered } from '../../apps/farm/app/utils/network-map.ts'
 import {
   discoveryLabel,
   discoveryPrefill,
@@ -46,14 +47,20 @@ const found = (printer: Record<string, unknown>) => ({
   printers: [printer],
 })
 
-const reported = (overrides: Record<string, unknown>) => ({
-  agentId: 'agent',
-  vendor: 'moonraker',
-  host,
-  adopted: false,
-  lastSeen: '2026-01-01T00:00:00.000Z',
-  ...overrides,
-})
+// `host: undefined` models a report that carries no address at all.
+type ReportOverrides = Partial<Omit<NetworkDiscovered, 'host'>> & {
+  host?: string | undefined
+}
+
+const reported = (overrides: ReportOverrides) =>
+  ({
+    agentId: 'agent',
+    vendor: 'moonraker',
+    host,
+    adopted: false,
+    lastSeen: 1_767_225_600_000,
+    ...overrides,
+  }) as NetworkDiscovered
 
 describe('untrusted discovery data never reaches the view', () => {
   it('rejects unknown vendors, fields, reasons and shapes', () => {

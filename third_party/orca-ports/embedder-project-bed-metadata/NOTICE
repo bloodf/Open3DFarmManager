@@ -1,0 +1,9 @@
+Portions adapted from bloodf/embedder at cd06ce1b4120f8e991b632108892edbef760eaee.
+Source: https://github.com/bloodf/embedder/blob/cd06ce1b4120f8e991b632108892edbef760eaee/src/embedder/threemf.py
+Source functions: _project, _bed, Package.setting, _read.
+License: GPL-3.0-only (see LICENSE).
+
+This port accepts already parsed project and fallback settings snapshots instead of
+reading or parsing a 3MF archive. It reports malformed and missing inputs separately,
+limits input sizes and requires finite two-coordinate points. It retains input point
+order alongside source-style bounds; it does not rasterize or infer a bed shape.

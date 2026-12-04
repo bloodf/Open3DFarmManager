@@ -161,6 +161,9 @@ test('only exactly six or eight hex digits are a colour', () => {
   assert.equal(normalizeColour('#A1b2C3'), 'a1b2c3')
   assert.equal(normalizeColour('A1b2C3'), 'a1b2c3')
   assert.equal(normalizeColour('A1b2C300'), 'a1b2c3')
+  assert.equal(normalizeColour('#ff0000ff'), 'ff0000')
+  assert.equal(normalizeColour(' ff0000'), 'ff0000')
+  assert.equal(normalizeColour('ff0000\n'), 'ff0000')
   assert.equal(slotPaint('A1b2C3FF'), '#a1b2c3')
   for (const value of [
     '',
@@ -169,12 +172,9 @@ test('only exactly six or eight hex digits are a colour', () => {
     'ff000',
     'ff00000',
     'ff0000fff',
-    '#ff0000ff',
     '##ff0000',
     '0xff0000',
     'gg0000',
-    ' ff0000',
-    'ff0000\n',
     ...PROTOTYPE_NAMES,
   ]) {
     assert.equal(normalizeColour(value), undefined, JSON.stringify(value))

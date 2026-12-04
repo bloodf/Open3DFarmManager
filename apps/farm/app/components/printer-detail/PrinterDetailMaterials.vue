@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: GPL-3.0-only
-// Ported from bloodf/u1control@9a3e3e0f612c34488e9dee7792e705d7a7335bee
+// Ported from bloodf/u1control@9a3e3e0f612c34488e9dee7792e705d7a7335bee:ui/src/components/HeadCard.vue
+// See THIRD_PARTY_NOTICES.md.
 import { computed } from 'vue'
 import type { ActiveSpool } from '../../../../../packages/farm-protocol/src/status.ts'
 import type { PrinterState } from '../../../../../packages/farm-protocol/src/state.ts'
@@ -29,7 +30,7 @@ const trays = computed(() =>
 </script>
 
 <template>
-  <div v-if="materials?.length">
+  <div v-if="materials?.length || activeSpools?.length">
     <template v-if="historical">
       <h2>{{ heading }}</h2>
       <p>Materiais indisponíveis: os dados estão desatualizados.</p>

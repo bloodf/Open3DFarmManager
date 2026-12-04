@@ -19,7 +19,8 @@ const UPDATE_TABLES = [
 
 /**
  * Rejects effective privileges outside migration 0086: no elevated role
- * attributes, no extra memberships, INSERT only on the library tables, column
+ * attributes, no extra memberships, INSERT (table or column grant) only on the
+ * library tables, no REFERENCES even on a single column, column
  * UPDATE only where the import needs it, and no DELETE or TRUNCATE anywhere.
  */
 export async function validateSpoolImportRole(sql: Sql): Promise<void> {
@@ -38,10 +39,10 @@ export async function validateSpoolImportRole(sql: Sql): Promise<void> {
         AND (pg_has_role(current_user,c.relowner,'MEMBER')
           OR has_table_privilege(current_user,c.oid,'DELETE')
           OR has_table_privilege(current_user,c.oid,'TRUNCATE')
-          OR has_table_privilege(current_user,c.oid,'REFERENCES')
+          OR has_any_column_privilege(current_user,c.oid,'REFERENCES')
           OR has_table_privilege(current_user,c.oid,'TRIGGER')
           OR has_table_privilege(current_user,c.oid,'UPDATE')
-          OR (has_table_privilege(current_user,c.oid,'INSERT')
+          OR (has_any_column_privilege(current_user,c.oid,'INSERT')
               AND NOT (n.nspname='farm' AND c.relname = ANY(${WRITE_TABLES}::text[])))
           OR (has_any_column_privilege(current_user,c.oid,'UPDATE')
               AND NOT (n.nspname='farm' AND c.relname = ANY(${UPDATE_TABLES}::text[])))))

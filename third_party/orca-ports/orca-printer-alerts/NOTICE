@@ -1,0 +1,4 @@
+Source: bloodf/orca-ui-foundation
+Revision: f665bded26366b1ca5b23906f5d4b7ba83570723
+Files consulted: src/components/OuiBanner.vue, src/components/OuiRequirementList.vue
+License: MIT (see LICENSE)

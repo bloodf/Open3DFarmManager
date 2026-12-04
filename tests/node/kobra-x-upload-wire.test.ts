@@ -35,17 +35,21 @@ function tracker() {
       code = 200,
       state = 'done',
       infoQuery = false,
+      omitCode = false,
     }: {
       type?: string
       action?: string
-      code?: number
+      code?: unknown
       state?: string
       infoQuery?: boolean
+      /** Sends the report with no `code` field at all. */
+      omitCode?: boolean
     } = {},
   ) {
-    facts.report(parseKobraXReport(type, { action, state, code, data })!, {
-      infoQuery,
-    })
+    const message = omitCode
+      ? { action, state, data }
+      : { action, state, code, data }
+    facts.report(parseKobraXReport(type, message)!, { infoQuery })
   }
   /** The reply to this session's open info query. */
   const announce = (url: unknown = announced(TOKEN)) =>
@@ -354,6 +358,79 @@ test('refused reports neither set nor restore a token, and reset clears it', () 
   send({ urls })
   send({ state: 'free', urls: {} })
   assert.equal(facts.uploadToken(), undefined)
+})
+
+test('only an explicit success code on the current query reply sets or restores a token', () => {
+  const { facts, send, announce } = tracker()
+  const urls = { fileUploadurl: announced(TOKEN) }
+  // A reply to the open info query without an explicit success code is no
+  // proof of the address: it neither sets nor restores the token.
+  const unproven: { code?: unknown; state?: string; omitCode?: boolean }[] = [
+    { omitCode: true },
+    { omitCode: true, state: 'success' },
+    { code: '200' },
+    { code: '0' },
+    { code: null },
+    { code: true },
+    { code: 200.5 },
+    { code: -0.5 },
+    { code: 201 },
+    { code: 500 },
+    { code: 10111 },
+    { code: 200, state: 'failed' },
+    { code: 0, state: 'failed' },
+  ]
+  for (const options of unproven) {
+    const label = JSON.stringify(options)
+    send({ urls }, { ...options, infoQuery: true })
+    assert.equal(facts.uploadToken(), undefined, `sets: ${label}`)
+    // A withdrawn token is not restored by the same address either.
+    announce()
+    send({ urls: null })
+    assert.equal(facts.uploadToken(), undefined)
+    send({ urls }, { ...options, infoQuery: true })
+    assert.equal(facts.uploadToken(), undefined, `restores: ${label}`)
+    // An applicable current reply without proof fails closed: a held token
+    // is withdrawn, not kept, even when the address is the same.
+    announce()
+    assert.equal(facts.uploadToken(), TOKEN)
+    send({ urls }, { ...options, infoQuery: true })
+    assert.equal(facts.uploadToken(), undefined, `keeps: ${label}`)
+  }
+  // Explicit 0 and 200 set the token, but only on the current query reply.
+  for (const code of [0, 200]) {
+    send({ urls }, { code })
+    send({ urls }, { code, action: 'query', infoQuery: true })
+    send({ urls }, { code, type: 'status', infoQuery: true })
+    assert.equal(facts.uploadToken(), undefined, `uncorrelated ${code}`)
+    send({ urls }, { code, infoQuery: true })
+    assert.equal(facts.uploadToken(), TOKEN, `current ${code}`)
+    // An explicit success does not bypass address validation.
+    send(
+      {
+        urls: {
+          fileUploadurl: announced(TOKEN, `http://203.0.113.9:${PORT}`),
+        },
+      },
+      { code, infoQuery: true },
+    )
+    assert.equal(facts.uploadToken(), undefined, `foreign ${code}`)
+    send({ urls }, { code, infoQuery: true })
+    facts.reset()
+    assert.equal(facts.uploadToken(), undefined, `reset ${code}`)
+  }
+  // Partial current replies without the field still say nothing about it,
+  // whatever their code.
+  announce()
+  for (const options of unproven)
+    for (const data of [{}, { urls: {} }, { urls: { rtspUrl: 'x' } }]) {
+      send(data, { ...options, infoQuery: true })
+      assert.equal(facts.uploadToken(), TOKEN, JSON.stringify(options))
+    }
+  // Refused reports outside the current query reply carry no authority.
+  send({ urls: null }, { code: 500 })
+  send({ urls: null }, { omitCode: true, state: 'failed' })
+  assert.equal(facts.uploadToken(), TOKEN)
 })
 
 test(

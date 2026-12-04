@@ -12,6 +12,7 @@ import {
 } from '../utils/replay-availability.ts'
 import { replayWithRequestedAudit } from '../utils/library-replay-audit.ts'
 import { activeSlotSpools } from '../utils/slot-spools.ts'
+import { readReplaySpoolWeights } from '../utils/replay-spool-weights.ts'
 
 /**
  * The live, signed session replay needs: which printers can be picked right
@@ -94,6 +95,55 @@ export function useReplayLive(farmId: Ref<string>) {
           args: frozenArgs,
         }),
     })
+  }
+  send.spoolWeightScope = (printerKey) => {
+    const ready = view.ready.value
+    const row = ready?.rows.find(
+      (item) => item.assignment.printerKey === printerKey,
+    )
+    if (
+      !ready ||
+      ready.scope?.farmId !== farmId.value ||
+      !row ||
+      row.assignment.status !== 'active' ||
+      row.assignment.connectorStatus !== 'approved' ||
+      !liveFor(printerKey)?.live
+    )
+      return null
+    return JSON.stringify([
+      'farm-library',
+      farmId.value,
+      ready.scope.viewEpoch,
+      row.assignment.assignmentId,
+      row.assignment.agentId,
+    ])
+  }
+  send.readSpoolWeights = async (selection, signal) => {
+    if (send.spoolWeightScope?.(selection.printerKey) !== selection.scope)
+      return null
+    const row = view.ready.value?.rows.find(
+      (item) => item.assignment.printerKey === selection.printerKey,
+    )
+    if (
+      !row ||
+      !liveFor(selection.printerKey)?.materials.some(
+        (m) => m.slot === selection.slot,
+      )
+    )
+      return null
+    const weights = await readReplaySpoolWeights(
+      farmId.value,
+      row.assignment.assignmentId,
+      selection.slot,
+      signal,
+    )
+    return !signal.aborted &&
+      send.spoolWeightScope?.(selection.printerKey) === selection.scope &&
+      liveFor(selection.printerKey)?.materials.some(
+        (m) => m.slot === selection.slot,
+      )
+      ? weights
+      : null
   }
   send.reconnect = async (printerKey) => {
     const row = view.ready.value?.rows.find(

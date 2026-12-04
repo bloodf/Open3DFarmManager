@@ -11,6 +11,7 @@ import { observationAge, type FarmKeyState, type FarmRow } from './farm-view.ts'
 import type { ReplayPrinter, ReplayResult } from './replay-view.ts'
 import type { FarmPauseControlState } from './webrtc/farm-pause-control.ts'
 import type { ActiveSpool } from '../../../../packages/farm-protocol/src/status.ts'
+import type { ReplayWeightReader } from './replay-spool-weights.ts'
 
 /** The part of a printer the live session decides. */
 export type LiveReplayInfo = Pick<
@@ -96,6 +97,9 @@ export type ReplaySend = ((
 ) => Promise<ReplayResult>) & {
   /** Opens and closes a session with the printer; never sends a command. */
   reconnect?: (printerKey: string) => Promise<boolean>
+  /** Read-only built-in spool evidence, isolated from external Spoolman IDs. */
+  spoolWeightScope?: (printerKey: string) => string | null
+  readSpoolWeights?: ReplayWeightReader
 }
 
 /** A ready control session, as far as the replay send needs it. */

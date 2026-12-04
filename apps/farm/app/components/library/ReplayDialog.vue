@@ -1,11 +1,13 @@
 <script setup lang="ts">
+// SPDX-License-Identifier: AGPL-3.0-or-later
 import type { ReplaySend } from '../../utils/replay-live.ts'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import Dialog from '../ui/Dialog.vue'
 import Button from '../ui/Button.vue'
 import { locationLabel } from '../../utils/library-view.ts'
 import type { MatchedSlot } from '../../utils/filament-match.ts'
 import FilamentMatch from './FilamentMatch.vue'
+import { useReplaySpoolWeights } from '../../utils/replay-spool-weights.ts'
 import {
   replayDisplayedOutcome,
   replayMaySend,
@@ -109,6 +111,45 @@ const slotLabel = (m: ReplayPrinter['materials'][number], index: number) =>
   `Slot ${m.slot || index + 1}: ${m.materialType ?? 'material desconhecido'}`
 const slotValue = (m: ReplayPrinter['materials'][number], index: number) =>
   /^\d{1,3}$/.test(m.slot) ? Number(m.slot) : index
+// One display workflow per file filament. No weight can carry to another slot.
+const weightReviews = computed(() => tools.value.map(() => null))
+const selectedWeights = shallowRef<
+  Record<number, ReturnType<typeof useReplaySpoolWeights>['weights']>
+>({})
+watch(
+  weightReviews,
+  (_tools, _old, cleanup) => {
+    const reviews = tools.value.map((_tool, index) =>
+      useReplaySpoolWeights(
+        () => {
+          const printer = selected.value
+          const material = printer?.materials.find(
+            (m, at) => slotValue(m, at) === mapping.value[index],
+          )
+          const scope = printer && props.send.spoolWeightScope?.(printer.key)
+          return open.value && printer && material && scope
+            ? {
+                scope,
+                printerKey: printer.key,
+                slot: material.slot,
+                version: JSON.stringify([
+                  props.itemId,
+                  props.source.versionId,
+                  props.source.sha256,
+                ]),
+              }
+            : null
+        },
+        () => props.send.readSpoolWeights,
+      ),
+    )
+    selectedWeights.value = Object.fromEntries(
+      reviews.map((review, index) => [index, review.weights]),
+    )
+    cleanup(() => reviews.forEach((review) => review.stop()))
+  },
+  { immediate: true },
+)
 /** The slot chosen for a filament, as the match view shows it; null until one is chosen.
  * Spoolman's colour and percentage for the slot's active spool come first. */
 function chosen(index: number): MatchedSlot | null {
@@ -126,6 +167,7 @@ function chosen(index: number): MatchedSlot | null {
     colorHex: effectiveSlotColour(m),
     remainingPercent: m.remainingPercent,
     spoolmanRemainingPercent: m.spoolmanRemainingPercent,
+    ...selectedWeights.value[index]?.value,
   }
 }
 

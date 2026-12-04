@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later
+Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+-->
 <script setup lang="ts">
 import ColorScaleLegend from '../ui/charts/ColorScaleLegend.vue'
 import { computed, onMounted, ref, watch } from 'vue'
@@ -136,13 +139,23 @@ function run(op: MeshOp, name: string, event: Event) {
     <p v-for="reason in reasons" :key="reason" class="mesh-note">
       {{ reason }}
     </p>
+    <ul class="mesh-stats" aria-label="Resumo da malha">
+      <li>
+        Mínimo: {{ stats ? meshMm(stats.min) : ''
+        }}<span v-if="!stats" aria-label="Não informado">—</span>
+      </li>
+      <li>
+        Máximo: {{ stats ? meshMm(stats.max) : ''
+        }}<span v-if="!stats" aria-label="Não informado">—</span>
+      </li>
+      <li>
+        Variação:
+        {{ stats ? meshMm(stats.range) : ''
+        }}<span v-if="!stats" aria-label="Não informado">—</span>
+      </li>
+    </ul>
     <template v-if="table && stats">
       <p id="mesh-summary">{{ summary }}</p>
-      <ul class="mesh-stats" aria-label="Resumo da malha">
-        <li>Mínimo: {{ meshMm(stats.min) }}</li>
-        <li>Máximo: {{ meshMm(stats.max) }}</li>
-        <li>Variação: {{ meshMm(stats.range) }}</li>
-      </ul>
       <fieldset class="mesh-field">
         <legend>Pontos exibidos</legend>
         <label class="mesh-radio">
@@ -313,6 +326,7 @@ function run(op: MeshOp, name: string, event: Event) {
   gap: var(--space-2) var(--space-4);
   padding: 0;
   list-style: none;
+  font-variant-numeric: tabular-nums;
 }
 .mesh-field {
   display: flex;

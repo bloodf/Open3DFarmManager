@@ -105,16 +105,36 @@ const unsendable = [
   `${SECRET}€`,
 ]
 
+// A configured token is never dropped: that would send the request
+// anonymously. The refusal is fixed text with no cause.
+function refusedSafely(error: unknown) {
+  assert.ok(error instanceof Error)
+  assert.equal(error.message, 'Invalid Spoolman token')
+  assert.equal(error.cause, undefined)
+  assert.equal(String(error.stack).includes(SECRET), false)
+  return true
+}
+
 test('a token that cannot be an HTTP header value is refused', () => {
   for (const token of unsendable) {
-    assert.equal(spoolmanAuthorization({ token }), undefined)
+    assert.throws(() => spoolmanAuthorization({ token }), refusedSafely)
     // No silent downgrade to the other credential in the same record.
-    assert.equal(
-      spoolmanAuthorization({ token, username: 'ana', password: 'outra' }),
-      undefined,
+    assert.throws(
+      () =>
+        spoolmanAuthorization({ token, username: 'ana', password: 'outra' }),
+      refusedSafely,
     )
+    assert.throws(
+      () =>
+        readSpoolmanAuthorization(stored({ origin: ORIGIN, token }), ORIGIN),
+      refusedSafely,
+    )
+    // A record for another origin still yields no header without reading it.
     assert.equal(
-      readSpoolmanAuthorization(stored({ origin: ORIGIN, token }), ORIGIN),
+      readSpoolmanAuthorization(
+        stored({ origin: ORIGIN, token }),
+        'http://spoolman.invalid:7913',
+      ),
       undefined,
     )
   }

@@ -1,3 +1,10 @@
+<!--
+SPDX-License-Identifier: MIT
+Copyright (c) 2026 bloodf
+Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+Control-row layout and setpoint validation feedback adapted to farm controls.
+See third_party/orca-ports/orca-motion-panel/LICENSE.
+-->
 <script setup lang="ts">
 import { formatNumber } from '../../utils/ui-format.ts'
 import { computed, ref, watch } from 'vue'
@@ -11,6 +18,7 @@ import {
   mmText,
   babystepDelta,
   factorRequest,
+  factorText,
   jogRequest,
   positionText,
   unhomedAxes,
@@ -62,7 +70,15 @@ watch(
     flow.value = synced.flow
   },
 )
-const note = ref('')
+// Like OuiSetpoint's draft, validate what is currently typed without clamping.
+// The existing page owns confirmation and Connector owns command enforcement.
+const factorDraft = computed(() => factorRequest(speed.value, flow.value))
+const factorError = computed(() => {
+  const request = factorDraft.value
+  return (editedFactors.speed || editedFactors.flow) && 'note' in request
+    ? request.note
+    : ''
+})
 
 const can = (control: MotionControl) =>
   props.availability[control]?.available === true
@@ -98,13 +114,9 @@ function adjustZ(sign: 1 | -1, event: Event) {
   if (can('z_babystep') && delta !== undefined) emit('z-babystep', delta, event)
 }
 function applyFactors(event: Event) {
-  if (!can('set_factor')) return
-  const request = factorRequest(speed.value, flow.value)
-  if ('note' in request) {
-    note.value = request.note
-    return
-  }
-  note.value = ''
+  if (!props.factors || !can('set_factor')) return
+  const request = factorDraft.value
+  if ('note' in request) return
   emit('set-factor', request.speedPct, request.flowPct, event)
 }
 </script>
@@ -138,7 +150,7 @@ function applyFactors(event: Event) {
         >Desligar motores</Button
       >
     </p>
-    <fieldset class="motion-field">
+    <fieldset class="motion-field" :disabled="!can('jog')">
       <legend>Passo de movimento</legend>
       <label v-for="size in JOG_STEPS_MM" :key="size" class="motion-radio">
         <input
@@ -152,7 +164,7 @@ function applyFactors(event: Event) {
     </fieldset>
     <p class="motion-field">
       <label for="jog-feed">Velocidade do movimento (mm/min)</label>
-      <select id="jog-feed" v-model="feed">
+      <select id="jog-feed" v-model="feed" :disabled="!can('jog')">
         <option
           v-for="value in JOG_FEEDS_MM_MIN"
           :key="value"
@@ -180,7 +192,7 @@ function applyFactors(event: Event) {
         >
       </template>
     </div>
-    <fieldset class="motion-field">
+    <fieldset class="motion-field" :disabled="!can('z_babystep')">
       <legend>Ajuste fino do Z</legend>
       <label for="babystep-size">Tamanho do ajuste (mm)</label>
       <select id="babystep-size" v-model="babystep">
@@ -206,34 +218,48 @@ function applyFactors(event: Event) {
       >
     </fieldset>
     <form v-if="factors" class="motion-field" @submit.prevent="applyFactors">
-      <label for="factor-speed">Velocidade (%)</label>
-      <input
-        id="factor-speed"
-        v-model="speed"
-        @input="editedFactors.speed = true"
-        type="number"
-        inputmode="numeric"
-        min="10"
-        max="300"
-        step="1"
-        :disabled="!can('set_factor')"
-      />
-      <label for="factor-flow">Fluxo (%)</label>
-      <input
-        id="factor-flow"
-        v-model="flow"
-        @input="editedFactors.flow = true"
-        type="number"
-        inputmode="numeric"
-        min="50"
-        max="150"
-        step="1"
-        :disabled="!can('set_factor')"
-      />
-      <Button type="submit" :disabled="!can('set_factor')"
+      <div class="motion-control-row">
+        <label for="factor-speed">Velocidade (%)</label>
+        <span class="motion-control-value">{{ factorText(speedPct) }}</span>
+        <input
+          id="factor-speed"
+          v-model="speed"
+          @input="editedFactors.speed = true"
+          type="number"
+          inputmode="numeric"
+          min="10"
+          max="300"
+          step="1"
+          :disabled="!can('set_factor')"
+          :aria-invalid="factorError ? true : undefined"
+          :aria-describedby="factorError ? 'motion-factor-error' : undefined"
+        />
+      </div>
+      <div class="motion-control-row">
+        <label for="factor-flow">Fluxo (%)</label>
+        <span class="motion-control-value">{{ factorText(flowPct) }}</span>
+        <input
+          id="factor-flow"
+          v-model="flow"
+          @input="editedFactors.flow = true"
+          type="number"
+          inputmode="numeric"
+          min="50"
+          max="150"
+          step="1"
+          :disabled="!can('set_factor')"
+          :aria-invalid="factorError ? true : undefined"
+          :aria-describedby="factorError ? 'motion-factor-error' : undefined"
+        />
+      </div>
+      <Button
+        type="submit"
+        :disabled="!can('set_factor') || 'note' in factorDraft"
         >Aplicar fatores</Button
       >
-      <p v-if="note" role="status">{{ note }}</p>
+      <p v-if="factorError" id="motion-factor-error" role="alert">
+        {{ factorError }}
+      </p>
     </form>
     <p v-else>
       {{ factorsReason ?? 'Esta impressora não anuncia este recurso.' }}
@@ -242,6 +268,19 @@ function applyFactors(event: Event) {
 </template>
 
 <style scoped>
+.motion-control-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(4rem, 6rem);
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-height: 2.75rem;
+  width: 100%;
+  min-width: 0;
+}
+.motion-control-value {
+  text-align: end;
+  overflow-wrap: anywhere;
+}
 .motion-position {
   display: flex;
   flex-wrap: wrap;

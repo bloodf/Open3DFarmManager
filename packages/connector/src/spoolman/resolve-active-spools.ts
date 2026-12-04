@@ -1,9 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Dan J Moore
+// Copyright (C) 2026 Heitor Ramon Ribeiro and Spooler contributors
+// Ported from bloodf/spooler@084e3da36b57d3cbe24fe173d6a4cb448cba7030
 import {
   ActiveSpool,
   ActiveSpools,
   type ActiveSpool as ActiveSpoolRow,
 } from '@open3dfarmmanager/farm-protocol'
 import type { z } from 'zod'
+import { matchSpoolIdentity } from './identity.ts'
 import type { ActiveSpoolAssignment } from './active-assignments.ts'
 import { SpoolmanSpool, spoolmanRemainingPercent } from './read.ts'
 
@@ -47,9 +52,11 @@ export function resolveActiveSpools(input: {
   assignments: readonly ActiveSpoolAssignment[]
   inventory: readonly Spool[]
 }): ActiveSpools {
-  const byId = new Map(input.inventory.map((spool) => [spool.id, spool]))
   if (input.moonrakerSpoolId !== null) {
-    const spool = byId.get(input.moonrakerSpoolId)
+    const spool = matchSpoolIdentity(
+      { spoolId: input.moonrakerSpoolId },
+      input.inventory,
+    )
     return ActiveSpools.parse(spool ? [fromSpool('external', spool)] : [])
   }
   const rows: ActiveSpoolRow[] = []
@@ -59,7 +66,7 @@ export function resolveActiveSpools(input: {
     input.assignments.map((row) => [row.slot, row.spoolId]),
   )
   for (const [slot, spoolId] of bySlot) {
-    const spool = byId.get(spoolId)
+    const spool = matchSpoolIdentity({ spoolId }, input.inventory)
     if (!spool) continue
     rows.push(fromSpool(slot, spool))
   }

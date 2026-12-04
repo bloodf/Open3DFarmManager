@@ -1,4 +1,7 @@
 <script setup lang="ts">
+/* SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
+ * Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+ */
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import Button from '../ui/Button.vue'
 import Dialog from '../ui/Dialog.vue'
@@ -7,6 +10,7 @@ import {
   validateVendorForm,
   type VendorFormState,
 } from '../../utils/spool-library-format.ts'
+import { vendorFormDirty } from '../../utils/orca-spool-vendor-form/dirty.ts'
 import type { VendorItem } from '../../utils/spool-library-types.ts'
 
 const props = defineProps<{
@@ -24,6 +28,9 @@ const form = reactive<VendorFormState>({
   externalId: '',
   comment: '',
 })
+
+const initialForm = ref<VendorFormState>({ ...form })
+const dirty = computed(() => vendorFormDirty(form, initialForm.value))
 
 const fieldErrors = ref<Partial<Record<keyof VendorFormState, string>>>({})
 const errorBox = ref<HTMLElement | null>(null)
@@ -48,6 +55,7 @@ function resetFromProps() {
     form.externalId = ''
     form.comment = ''
   }
+  initialForm.value = { ...form }
 }
 
 watch(
@@ -68,7 +76,7 @@ watch(
 )
 
 async function submit() {
-  if (props.busy) return
+  if (props.busy || !dirty.value) return
   const result = validateVendorForm(form)
   if (!result.ok) {
     fieldErrors.value = result.errors
@@ -150,8 +158,11 @@ async function submit() {
       </Field>
 
       <div class="dialog-actions">
+        <span class="save-state" role="status">{{
+          busy ? 'Salvando…' : dirty ? 'Alterações não salvas' : ''
+        }}</span>
         <Button :disabled="busy" @click="open = false">Cancelar</Button>
-        <Button type="submit" class="primary" :disabled="busy">
+        <Button type="submit" class="primary" :disabled="busy || !dirty">
           {{ busy ? 'Salvando…' : 'Salvar fornecedor' }}
         </Button>
       </div>
@@ -191,6 +202,10 @@ async function submit() {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
+}
+.save-state {
+  margin-inline-end: auto;
+  align-self: center;
 }
 .primary {
   background: var(--color-accent);

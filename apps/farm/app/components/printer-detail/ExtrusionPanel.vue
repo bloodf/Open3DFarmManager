@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import Button from '../ui/Button.vue'
-import { fieldText } from '../../utils/printer-detail-view.ts'
-
-/** Same bounds the signed `extrude` command accepts. */
-const MAX_EXTRUDE_MM = 100
-const MAX_RETRACT_MM = 50
-const MAX_FEED = 6000
+import {
+  extrusionValues,
+  MAX_EXTRUDE_MM,
+  MAX_RETRACT_MM,
+  MAX_FEED,
+} from '../../utils/orca-extrusion-actions/validation.ts'
 
 const props = defineProps<{
   /** True only when the printer advertises the `extrude` control. */
@@ -40,22 +40,16 @@ function toolLabel(index: number) {
 
 function submit(direction: 1 | -1, event: Event) {
   if (disabled.value) return
-  const max = direction === 1 ? MAX_EXTRUDE_MM : MAX_RETRACT_MM
-  const mm = Number(length.value)
-  const rate = Number(feed.value)
-  if (fieldText(length.value) === '' || !(mm >= 0.1 && mm <= max)) {
-    note.value = `Informe um comprimento entre 0,1 e ${max} mm.`
-    return
-  }
-  if (fieldText(feed.value) === '' || !(rate >= 1 && rate <= MAX_FEED)) {
-    note.value = `Informe uma velocidade entre 1 e ${MAX_FEED} mm/min.`
+  const values = extrusionValues(length.value, feed.value, direction)
+  if (values.error !== undefined) {
+    note.value = values.error
     return
   }
   note.value = ''
   const selected = props.tools.includes(tool.value)
     ? tool.value
     : props.tools[0]!
-  emit('extrude', selected, direction * mm, rate, event)
+  emit('extrude', selected, values.lengthMm, values.feed, event)
 }
 </script>
 
@@ -66,7 +60,7 @@ function submit(direction: 1 | -1, event: Event) {
       {{ disabledReason ?? 'Esta impressora não anuncia este recurso.' }}
     </p>
     <form v-else class="extrusion" @submit.prevent>
-      <p v-if="disabled" id="extrusion-reason">
+      <p v-if="disabled" id="extrusion-reason" role="status">
         {{
           disabledReason ??
           'Indisponível: o bico precisa estar quente e a impressora parada.'
@@ -93,7 +87,11 @@ function submit(direction: 1 | -1, event: Event) {
         :max="MAX_EXTRUDE_MM"
         step="0.1"
         :disabled="disabled"
-        aria-describedby="extrusion-length-hint"
+        :aria-describedby="
+          disabled
+            ? 'extrusion-length-hint extrusion-reason'
+            : 'extrusion-length-hint'
+        "
       />
       <span id="extrusion-length-hint">
         Extrusão até {{ MAX_EXTRUDE_MM }} mm; retração até
@@ -109,12 +107,21 @@ function submit(direction: 1 | -1, event: Event) {
         :max="MAX_FEED"
         step="1"
         :disabled="disabled"
+        :aria-describedby="disabled ? 'extrusion-reason' : undefined"
       />
       <div class="extrusion__actions">
-        <Button type="button" :disabled="disabled" @click="submit(1, $event)"
+        <Button
+          type="button"
+          :disabled="disabled"
+          :aria-describedby="disabled ? 'extrusion-reason' : undefined"
+          @click="submit(1, $event)"
           >Extrudar</Button
         >
-        <Button type="button" :disabled="disabled" @click="submit(-1, $event)"
+        <Button
+          type="button"
+          :disabled="disabled"
+          :aria-describedby="disabled ? 'extrusion-reason' : undefined"
+          @click="submit(-1, $event)"
           >Retrair</Button
         >
       </div>

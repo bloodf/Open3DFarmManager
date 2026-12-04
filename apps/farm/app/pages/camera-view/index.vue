@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import CameraDisplay from '../../components/CameraDisplay.vue'
 import PageHeader from '../../components/ui/PageHeader.vue'
 import { useFarmView } from '../../composables/useFarmView.ts'
+import { cameraConnectionMessage } from '../../utils/camera-display.ts'
 
 // The viewer is an integration link destination. Its ticket arrives in the fragment.
 definePageMeta({ layout: false })
@@ -18,6 +19,23 @@ const stream = computed(() =>
     ? view.cameraFor(target.value.printerId)
     : null,
 )
+
+const connectionMessage = computed(() => {
+  const ready = view.ready.value
+  if (!ready)
+    return cameraConnectionMessage(
+      view.state.value.kind === 'loading' ? 'loading' : 'unavailable',
+    )
+  if (ready.scope?.farmId !== target.value?.farmId)
+    return cameraConnectionMessage('unavailable')
+  const row = ready.rows.find(
+    (item) => item.assignment.assignmentId === target.value?.printerId,
+  )
+  return cameraConnectionMessage(
+    row?.connection ??
+      (ready.inventory === 'loading' ? 'loading' : 'unavailable'),
+  )
+})
 
 onMounted(async () => {
   const ticket = window.location.hash.slice(1)
@@ -57,7 +75,11 @@ onMounted(async () => {
       <PageHeader title="Câmera da impressora" />
     </div>
     <div v-if="target" class="ops-panel">
-      <CameraDisplay :stream="stream" />
+      <CameraDisplay
+        :stream="stream"
+        :unavailable-message="connectionMessage"
+      />
+      <p>Visualização somente para leitura.</p>
     </div>
     <p v-else class="ops-panel" role="status">{{ status }}</p>
   </main>

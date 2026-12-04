@@ -1,3 +1,7 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
+Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+The remainder of this file is licensed under AGPL-3.0-or-later.
+-->
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref } from 'vue'
 import Button from '../ui/Button.vue'
@@ -37,7 +41,6 @@ const form = reactive<ImportFormState>({
 
 const running = ref(false)
 const progressStep = ref('')
-const progressValue = ref(0)
 const fileName = ref('')
 const error = ref('')
 const problems = ref<BundleProblem[]>([])
@@ -129,14 +132,12 @@ async function runImport(overrideDryRun?: boolean) {
 
   running.value = true
   report.value = null
-  progressValue.value = 25
   progressStep.value = dryRun
     ? 'Validando origem e preparando simulação…'
     : 'Validando origem e enviando dados para a farm…'
 
   try {
     await nextTick()
-    progressValue.value = 60
     progressStep.value = dryRun
       ? 'Simulando importação na farm…'
       : 'Importando registros na biblioteca da farm…'
@@ -150,7 +151,6 @@ async function runImport(overrideDryRun?: boolean) {
         timeout: 60_000,
       },
     )
-    progressValue.value = 100
     progressStep.value = response.report.dryRun
       ? 'Simulação concluída.'
       : 'Importação concluída.'
@@ -371,7 +371,7 @@ async function runImport(overrideDryRun?: boolean) {
 
         <div v-if="running" aria-busy="true" class="progress-box">
           <p role="status">{{ progressStep }}</p>
-          <ProgressBar label="Progresso da importação" :value="progressValue" />
+          <ProgressBar label="Progresso da importação" />
         </div>
 
         <div
@@ -384,14 +384,17 @@ async function runImport(overrideDryRun?: boolean) {
           <p>
             <strong>{{ error }}</strong>
           </p>
-          <ul v-if="problems.length" class="problem-list">
-            <li
-              v-for="(item, index) in problems"
-              :key="`${item.path}-${index}`"
-            >
-              <code>{{ item.path }}</code>: {{ item.problem }}
-            </li>
-          </ul>
+          <details v-if="problems.length">
+            <summary>Detalhes dos problemas</summary>
+            <ul class="problem-list">
+              <li
+                v-for="(item, index) in problems"
+                :key="`${item.path}-${index}`"
+              >
+                <code>{{ item.path }}</code>: {{ item.problem }}
+              </li>
+            </ul>
+          </details>
         </div>
 
         <div class="form-actions">

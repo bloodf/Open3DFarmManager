@@ -1,3 +1,7 @@
+<!--
+SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
+Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+-->
 <script setup lang="ts">
 import { computed } from 'vue'
 import Button from '../ui/Button.vue'
@@ -111,7 +115,7 @@ function onFarmChange(event: Event) {
     <header class="page-header">
       <div class="header-top">
         <div class="header-copy">
-          <h1>{{ title }}</h1>
+          <h1 :title="title">{{ title }}</h1>
           <p class="intro">{{ description }}</p>
         </div>
         <div class="header-meta">
@@ -148,12 +152,20 @@ function onFarmChange(event: Event) {
 
     <Toast :message="statusMessage ?? ''" />
 
-    <div v-if="loading" aria-busy="true" class="panel loading">
+    <section
+      v-if="loading"
+      aria-busy="true"
+      aria-labelledby="spool-loading-title"
+      data-state="loading"
+      class="panel loading"
+    >
+      <h2 id="spool-loading-title">{{ title }}</h2>
+      <p>{{ description }}</p>
       <p role="status">Carregando a biblioteca de bobinas…</p>
       <Skeleton />
       <Skeleton />
       <Skeleton />
-    </div>
+    </section>
 
     <div v-else-if="loadError" role="alert" class="panel error-panel">
       <ErrorState

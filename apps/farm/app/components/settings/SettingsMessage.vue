@@ -1,9 +1,15 @@
 <script setup lang="ts">
+// SPDX-License-Identifier: MIT
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
 import { ref } from 'vue'
 
 // Live region for the result of an action. It is always in the DOM so screen
 // readers announce text added later, and it takes focus after an action.
-defineProps<{ message: string; error?: boolean }>()
+defineProps<{
+  message: string
+  error?: boolean
+  tone?: 'info' | 'warn' | 'error' | 'success' | 'neutral'
+}>()
 const element = ref<HTMLElement | null>(null)
 defineExpose({ focus: () => element.value?.focus() })
 </script>
@@ -12,8 +18,9 @@ defineExpose({ focus: () => element.value?.focus() })
   <p
     ref="element"
     class="settings-message"
-    :class="{ failure: error, filled: message !== '' }"
-    :role="error ? 'alert' : 'status'"
+    :class="{ filled: message !== '' }"
+    :data-tone="error ? 'error' : (tone ?? 'info')"
+    :role="error || tone === 'error' ? 'alert' : 'status'"
     tabindex="-1"
   >
     {{ message }}
@@ -40,21 +47,32 @@ defineExpose({ focus: () => element.value?.focus() })
   background: var(--color-surface);
   overflow-wrap: anywhere;
 }
-/* The text and the glyph carry the outcome; the colour only reinforces it. */
+/* The mark distinguishes severity without relying on colour alone. */
 .settings-message.filled::before {
-  content: '✓ ';
+  content: 'ℹ ';
   font-weight: var(--font-weight-semibold);
-  color: var(--state-idle-color);
+  color: var(--state-printing-color);
 }
-.settings-message.filled {
-  border-color: var(--state-idle-color);
+.settings-message[data-tone='warn'].filled {
+  border-color: var(--state-paused-color);
 }
-.settings-message.failure.filled {
+.settings-message[data-tone='warn'].filled::before {
+  content: '! ';
+  color: var(--state-paused-color);
+}
+.settings-message[data-tone='error'].filled {
   border-color: var(--state-error-color);
 }
-.settings-message.failure.filled::before {
+.settings-message[data-tone='error'].filled::before {
   content: '! ';
   color: var(--state-error-color);
+}
+.settings-message[data-tone='success'].filled {
+  border-color: var(--state-idle-color);
+}
+.settings-message[data-tone='success'].filled::before {
+  content: '✓ ';
+  color: var(--state-idle-color);
 }
 .settings-message:focus-visible {
   outline: var(--focus-ring-width) solid var(--color-focus-ring);

@@ -59,6 +59,7 @@ const update = (eventtime: number, progress: number) =>
 async function loopback(
   input: {
     subscribe?: (socket: WsTestSocket) => void
+    status?: () => ReturnType<typeof selected>
     hangUpgrade?: boolean
   } = {},
 ) {
@@ -98,7 +99,23 @@ async function loopback(
         )
         return
       }
-      input.subscribe ? input.subscribe(socket) : socket.send(snapshot())
+      if (call.method === 'printer.objects.list') {
+        socket.send(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: call.id,
+            result: { objects: ['webhooks', 'print_stats', 'virtual_sdcard'] },
+          }),
+        )
+        return
+      }
+      if (input.subscribe) input.subscribe(socket)
+      else {
+        const reply = JSON.parse(snapshot())
+        reply.id = call.id
+        if (input.status) reply.result.status = input.status()
+        socket.send(JSON.stringify(reply))
+      }
     },
     onClose(socket) {
       sockets.delete(socket)
@@ -328,7 +345,10 @@ test('actual Node CLI persists opaque-key snapshots and FIFO deltas before queue
 }, 10000)
 
 test('a print state change queues a transition event before its state snapshot', async () => {
-  const service = await loopback()
+  let state = 'printing'
+  const service = await loopback({
+    status: () => ({ ...selected(), print_stats: { state } }),
+  })
   const temp = temporary()
   const data = join(temp.path, 'data')
   const job = launch(
@@ -343,6 +363,7 @@ test('a print state change queues a transition event before its state snapshot',
   )
   try {
     await job.until((text) => queued(text) === 1)
+    state = 'error'
     for (const socket of service.sockets)
       socket.send(
         JSON.stringify({

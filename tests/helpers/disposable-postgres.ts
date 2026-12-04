@@ -407,6 +407,7 @@ log_line_prefix = '%m [%p] '
 listen_addresses = '127.0.0.1'
 timezone = 'UTC'
 log_timezone = 'UTC'
+unix_socket_directories = ''
 `,
           )
 
@@ -438,6 +439,8 @@ log_timezone = 'UTC'
             `-p ${port}`,
             `-h 127.0.0.1`,
             `-k ${socketDir}`,
+            // TCP fixtures do not need a pathname-limited Unix socket.
+            "-c unix_socket_directories=''",
             ...remainingOpts,
           ].join(' ')
 

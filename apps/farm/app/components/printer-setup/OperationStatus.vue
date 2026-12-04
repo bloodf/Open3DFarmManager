@@ -1,4 +1,6 @@
 <script setup lang="ts">
+// SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
 import { describeRecoveryReason } from '../../utils/kobralink-onboarding.ts'
 import { usePrinterSetup } from '../../utils/printer-setup-state.ts'
 import { usePrinterSetupActions } from '../../utils/printer-setup-actions.ts'
@@ -16,6 +18,18 @@ const { cancelKobraX, reconcileKobraX, resetKobraForm } =
 </script>
 
 <template>
+  <p role="status" aria-live="polite" aria-atomic="true" class="live">
+    <template v-if="kobraStage === 'awaiting-reconcile' && kobraOperation">
+      Estado da operação não confirmado. Consulte o Connector antes de
+      continuar.
+    </template>
+    <template v-else-if="kobraStage === 'recovery-required' && kobraOperation">
+      Recuperação pendente no Connector.
+    </template>
+    <template v-else-if="kobraStage === 'confirmed' && kobraConfirmed">
+      Impressora confirmada e ativa em modo somente leitura.
+    </template>
+  </p>
   <section
     v-if="kobraStage === 'awaiting-reconcile' && kobraOperation"
     aria-labelledby="kobra-reconcile-heading"

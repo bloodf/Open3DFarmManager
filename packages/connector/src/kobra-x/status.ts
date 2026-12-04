@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
 import { boundPrinterString } from '@open3dfarmmanager/farm-protocol'
 import type { KobraXPrinterState } from './gate.ts'
 import {
@@ -11,6 +13,7 @@ import { isKobraXJobAction } from './job-actions.ts'
 import { anycubicAlert, isAnycubicFaultCode } from '../anycubic/alerts.ts'
 
 const preparing = new Set([
+  'updated',
   'checking',
   'hotbed_heating',
   'nozzle_heating',

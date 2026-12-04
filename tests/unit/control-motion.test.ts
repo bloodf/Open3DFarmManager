@@ -492,7 +492,20 @@ describe('MotionPanel', () => {
       'Fluxo (%)',
     ])
       expect(html).toContain(text)
-    expect(html).not.toContain('disabled')
+    expect(html).toMatch(
+      /<button[^>]*aria-label="X\+: mover para a direita"(?![^>]*disabled)[^>]*>/,
+    )
+    expect(html).toMatch(/<button[^>]*type="submit"[^>]*disabled[^>]*>/)
+    expect(html.match(/Indisponível/g)).toHaveLength(2)
+    const available = await renderFarmComponent(file, {
+      ...base,
+      speedPct: 100,
+      flowPct: 100,
+    })
+    for (const control of available.match(
+      /<(?:button|input|select|fieldset)\b[^>]*>/g,
+    ) ?? [])
+      expect(control).not.toContain('disabled')
   })
   it('says why commands are off and which axes are not homed', async () => {
     const html = await renderFarmComponent(file, {
@@ -507,16 +520,41 @@ describe('MotionPanel', () => {
   it('keeps babystep and factors on while jogging is refused', async () => {
     const html = await renderFarmComponent(file, {
       ...base,
+      speedPct: 100,
+      flowPct: 100,
       availability: {
         ...everything,
         jog: { available: false, reason: 'Comando indisponível.' },
       },
     })
-    expect(html.match(/disabled/g)).toHaveLength(6)
+    for (const label of ['X−', 'X+', 'Y−', 'Y+', 'Z−', 'Z+']) {
+      expect(html).toMatch(
+        new RegExp(
+          `<button[^>]*aria-label="${label.replace('+', '\\+')}:[^"]*"[^>]*disabled[^>]*>`,
+        ),
+      )
+    }
+    expect(html).toMatch(
+      /<fieldset class="motion-field"(?![^>]*disabled)[^>]*><legend>Ajuste fino do Z/,
+    )
+    expect(html).toMatch(/<button[^>]*type="submit"(?![^>]*disabled)[^>]*>/)
   })
   it('only enables the jog pad for homed axes', async () => {
     const html = await renderFarmComponent(file, { ...base, homedAxes: ['x'] })
-    expect(html.match(/disabled/g)).toHaveLength(4)
+    for (const label of ['X−', 'X+']) {
+      expect(html).toMatch(
+        new RegExp(
+          `<button[^>]*aria-label="${label.replace('+', '\\+')}:[^"]*"(?![^>]*disabled)[^>]*>`,
+        ),
+      )
+    }
+    for (const label of ['Y−', 'Y+', 'Z−', 'Z+']) {
+      expect(html).toMatch(
+        new RegExp(
+          `<button[^>]*aria-label="${label.replace('+', '\\+')}:[^"]*"[^>]*disabled[^>]*>`,
+        ),
+      )
+    }
   })
   it('reports an unavailable position without inventing one', async () => {
     const html = await renderFarmComponent(file, {

@@ -1,0 +1,3 @@
+Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+Source files: src/components/OuiPageHeader.vue and src/components/OuiEmpty.vue
+The source project is licensed under the MIT license reproduced in LICENSE.

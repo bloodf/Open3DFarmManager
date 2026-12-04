@@ -1,3 +1,4 @@
+import { parseBoundedJson } from '../../../../packages/farm-protocol/src/json.ts'
 import { checkMutationOrigin } from '../utils/auth/boundary.ts'
 import type {
   ApprovalProblem,
@@ -82,7 +83,8 @@ async function readDecision(request: Request): Promise<unknown> {
       text += decoder.decode(chunk.value, { stream: true })
     }
     text += decoder.decode()
-    const body = JSON.parse(text) as unknown
+    // Refuses duplicate members: `reject` must never be overridden by `approve`.
+    const body = parseBoundedJson(text, { maxBytes: MAX_BODY_BYTES })
     if (!body || typeof body !== 'object' || Array.isArray(body))
       return undefined
     const keys = Object.keys(body)

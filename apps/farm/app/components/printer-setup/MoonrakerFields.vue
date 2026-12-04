@@ -2,13 +2,16 @@
 Ported from bloodf/u1control@9a3e3e0f612c34488e9dee7792e705d7a7335bee -->
 <script setup lang="ts">
 import { usePrinterSetup } from '../../utils/printer-setup-state.ts'
+import { useU1OnboardingEvidence } from '../../utils/u1-onboarding-evidence.ts'
 
+const setup = usePrinterSetup()
 const {
   moonrakerOrigin,
   moonrakerApiKey,
   moonrakerUsername,
   moonrakerPassword,
-} = usePrinterSetup()
+} = setup
+const u1Review = useU1OnboardingEvidence(setup)
 </script>
 
 <template>
@@ -59,6 +62,25 @@ const {
     Suporte não qualificado. O Connector verifica o Moonraker em modo somente
     leitura antes de aceitar.
   </p>
+  <section v-if="u1Review" aria-labelledby="u1-requirements-heading">
+    <h3 id="u1-requirements-heading">Revisar requisitos da Snapmaker U1</h3>
+    <p>{{ u1Review.connection }}</p>
+    <dl>
+      <dt>Validação da conexão</dt>
+      <dd>{{ u1Review.validation }}</dd>
+      <dt>Firmware</dt>
+      <dd>{{ u1Review.firmware }}</dd>
+      <dt>Serviço de materiais</dt>
+      <dd>{{ u1Review.materials }}</dd>
+      <dt>Capacidades</dt>
+      <dd>{{ u1Review.capabilities }}</dd>
+    </dl>
+    <p>{{ u1Review.refusal }}</p>
+    <p>
+      A conexão degradada permanece somente leitura. Comandos do navegador
+      exigem conexão direta WebRTC e autorização do Connector.
+    </p>
+  </section>
 </template>
 
 <style scoped src="./printer-setup.css"></style>

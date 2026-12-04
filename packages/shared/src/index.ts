@@ -12,6 +12,12 @@ export type { Logger, LogLevel } from './log.ts'
 export { checkCompatibility } from './print-file/compatibility.ts'
 
 export {
+  checkOrganizerParams,
+  OrganizerParamsError,
+  ORGANIZER_MAX_COPIES,
+} from './orca-organizer/organizer-params.ts'
+export type { OrganizerParams } from './orca-organizer/organizer-params.ts'
+export {
   cylinder_mesh,
   triangle_normal,
 } from './orca-embedder/embedder-cylinder.ts'

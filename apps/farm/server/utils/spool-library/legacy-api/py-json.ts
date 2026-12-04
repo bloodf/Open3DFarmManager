@@ -34,7 +34,11 @@ function parseString(text: string, start: number): number {
       if (next === undefined)
         throw new Failure('Unterminated string starting at', start)
       if (next === 'u') {
-        if (!/^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6)))
+        // Python also rejects an escape that ends the document.
+        if (
+          i + 6 >= text.length ||
+          !/^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6))
+        )
           throw new Failure('Invalid \\uXXXX escape', i + 1)
         i += 6
         continue
@@ -101,6 +105,10 @@ export interface PyJsonError {
   text: string
 }
 
+/** Python indexes a string by code point, not by UTF-16 code unit. */
+const codePoints = (text: string): number =>
+  text.length - (text.match(/[\ud800-\udbff][\udc00-\udfff]/g)?.length ?? 0)
+
 /** What Python's `json.loads` raises for `text`, or null if it is valid. */
 export function pyJsonDecodeError(text: string): PyJsonError | null {
   try {
@@ -112,10 +120,11 @@ export function pyJsonDecodeError(text: string): PyJsonError | null {
     if (!(error instanceof Failure)) throw error
     const before = text.slice(0, error.position)
     const line = before.split('\n').length
-    const column = error.position - (before.lastIndexOf('\n') + 1) + 1
+    const column = codePoints(before.slice(before.lastIndexOf('\n') + 1)) + 1
+    const char = codePoints(before)
     return {
       msg: error.message,
-      text: `${error.message}: line ${line} column ${column} (char ${error.position})`,
+      text: `${error.message}: line ${line} column ${column} (char ${char})`,
     }
   }
 }

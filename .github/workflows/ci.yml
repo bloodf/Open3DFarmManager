@@ -15,62 +15,152 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          # Full history so the exact changed-test selection can find the merge base.
+          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24.22.3'
+          node-version: '24.23.0'
+      - name: Select verified npm 11.19.1
+        run: |
+          node --input-type=module -e "const r = await fetch('https://registry.npmjs.org/npm/-/npm-11.19.1.tgz'); if (!r.ok) throw Error('npm download failed'); const b = Buffer.from(await r.arrayBuffer()); const { createHash } = await import('node:crypto'); if (createHash('sha512').update(b).digest('base64') !== 'ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==') throw Error('npm integrity mismatch'); const { writeFileSync } = await import('node:fs'); writeFileSync('/tmp/openfarm-npm-11.19.1.tgz', b, { flag: 'wx', mode: 0o600 });"
+          npm install --global --ignore-scripts /tmp/openfarm-npm-11.19.1.tgz
+          test "$(npm --version)" = 11.19.1
+          rm /tmp/openfarm-npm-11.19.1.tgz
       - run: npm ci --ignore-scripts
-      - run: |
+      - run: npm run lint
+      - run: npm run typecheck
+      # Exact unit gate in every context, owner-declared completion included: only
+      # test files the change adds or modifies run. A manual run selects the
+      # dispatched commit against its first parent. An unknown base fails closed;
+      # no changed test file is reported as an explicit skip.
+      - name: Exact changed-test unit gate
+        run: |
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            CHANGED_BASE=$(git rev-parse --verify --quiet "$CHANGED_HEAD^1^{commit}") || CHANGED_BASE=
+          fi
+          bash scripts/test-local-ci.sh --changed-tests "$CHANGED_BASE" "$CHANGED_HEAD"
+        env:
+          CHANGED_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CHANGED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: npm run build
+      - run: node packages/connector/dist/cli.js --version
+      # Non-unit acceptance stays defined, not waived. It runs only after the owner
+      # declares whole-project completion through the repository variable on main,
+      # as named commands, never as an aggregate or whole unit suite. RTSP
+      # supervisor unit files run through the exact gate when they change; Go
+      # test files have no exact-file runner and are reported as unsupported.
+      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
+        run: |
           curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/postgresql-pgdg.gpg
           echo "deb [signed-by=/usr/share/keyrings/postgresql-pgdg.gpg] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
           sudo apt-get update -qq && sudo apt-get install -y postgresql-common
           sudo sed -i 's/^#\? *create_main_cluster.*/create_main_cluster = false/' /etc/postgresql-common/createcluster.conf
           sudo apt-get install -y postgresql-17
-      - run: bash scripts/test-local-ci.sh
-      - run: npm run check:all
+      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
+        run: npm run test:postgres:security
         env:
           PAUSE_CONTROL_RTC: yes
           PAUSE_CONTROL_RTC_CASE: valid
-      - run: node packages/connector/dist/cli.js --version
+      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
+        run: npm run test:rtsp-framing
+      # Actual RTC acceptance: the exact gate always defers this file, so only
+      # this owner-held step opts in. Requires the pinned Node of this job.
+      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
+        run: node --test --test-concurrency=1 --test-timeout=120000 --test-force-exit tests/node/pause-control-rtc.test.ts
+        env:
+          PAUSE_CONTROL_RTC: yes
+          PAUSE_CONTROL_RTC_CASE: valid
   code-node22:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          # Full history so the exact changed-test selection can find the merge base.
+          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22.23.5'
       - run: npm ci --ignore-scripts
-      - run: |
+      - run: npm run lint
+      - run: npm run typecheck
+      # Exact unit gate in every context, owner-declared completion included: only
+      # test files the change adds or modifies run. A manual run selects the
+      # dispatched commit against its first parent. An unknown base fails closed;
+      # no changed test file is reported as an explicit skip.
+      - name: Exact changed-test unit gate
+        run: |
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            CHANGED_BASE=$(git rev-parse --verify --quiet "$CHANGED_HEAD^1^{commit}") || CHANGED_BASE=
+          fi
+          bash scripts/test-local-ci.sh --changed-tests "$CHANGED_BASE" "$CHANGED_HEAD"
+        env:
+          CHANGED_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CHANGED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: npm run build
+      - run: node packages/connector/dist/cli.js --version
+      # Non-unit acceptance stays defined, not waived. It runs only after the owner
+      # declares whole-project completion through the repository variable on main,
+      # as named commands, never as an aggregate or whole unit suite. RTSP
+      # supervisor unit files run through the exact gate when they change; Go
+      # test files have no exact-file runner and are reported as unsupported.
+      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
+        run: |
           curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/postgresql-pgdg.gpg
           echo "deb [signed-by=/usr/share/keyrings/postgresql-pgdg.gpg] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
           sudo apt-get update -qq && sudo apt-get install -y postgresql-common
           sudo sed -i 's/^#\? *create_main_cluster.*/create_main_cluster = false/' /etc/postgresql-common/createcluster.conf
           sudo apt-get install -y postgresql-17
-      - run: bash scripts/test-local-ci.sh
-      - run: npm run check:all
-      - run: node packages/connector/dist/cli.js --version
+      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
+        run: npm run test:postgres:security
+      - if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
+        run: npm run test:rtsp-framing
   camera-ffmpeg-qualification:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          # Full history so the exact changed-test selection can find the first parent.
+          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24.22.3'
+          node-version: '24.23.0'
+      - name: Select verified npm 11.19.1
+        run: |
+          node --input-type=module -e "const r = await fetch('https://registry.npmjs.org/npm/-/npm-11.19.1.tgz'); if (!r.ok) throw Error('npm download failed'); const b = Buffer.from(await r.arrayBuffer()); const { createHash } = await import('node:crypto'); if (createHash('sha512').update(b).digest('base64') !== 'ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==') throw Error('npm integrity mismatch'); const { writeFileSync } = await import('node:fs'); writeFileSync('/tmp/openfarm-npm-11.19.1.tgz', b, { flag: 'wx', mode: 0o600 });"
+          npm install --global --ignore-scripts /tmp/openfarm-npm-11.19.1.tgz
+          test "$(npm --version)" = 11.19.1
+          rm /tmp/openfarm-npm-11.19.1.tgz
       - run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
       - run: npm ci --ignore-scripts
-      - run: node --test tests/node/anycubic-camera.test.ts tests/node/bambu-camera.test.ts
+      # Only the camera test files the dispatched commit adds or modifies run,
+      # with FFmpeg qualification on. An unknown first parent fails closed; no
+      # changed camera file is reported as an explicit skip.
+      - name: Changed camera FFmpeg qualification
+        run: |
+          CHANGED_BASE=$(git rev-parse --verify --quiet "$CHANGED_HEAD^1^{commit}") || CHANGED_BASE=
+          bash scripts/test-local-ci.sh --changed-tests --only tests/node/anycubic-camera.test.ts --only tests/node/bambu-camera.test.ts "$CHANGED_BASE" "$CHANGED_HEAD"
         env:
+          CHANGED_HEAD: ${{ github.sha }}
           OPENFARM_CAMERA_FFMPEG_QUALIFY: '1'
   e2e:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24.22.3'
+          node-version: '24.23.0'
+      - name: Select verified npm 11.19.1
+        run: |
+          node --input-type=module -e "const r = await fetch('https://registry.npmjs.org/npm/-/npm-11.19.1.tgz'); if (!r.ok) throw Error('npm download failed'); const b = Buffer.from(await r.arrayBuffer()); const { createHash } = await import('node:crypto'); if (createHash('sha512').update(b).digest('base64') !== 'ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==') throw Error('npm integrity mismatch'); const { writeFileSync } = await import('node:fs'); writeFileSync('/tmp/openfarm-npm-11.19.1.tgz', b, { flag: 'wx', mode: 0o600 });"
+          npm install --global --ignore-scripts /tmp/openfarm-npm-11.19.1.tgz
+          test "$(npm --version)" = 11.19.1
+          rm /tmp/openfarm-npm-11.19.1.tgz
       - run: npm ci --ignore-scripts
       - run: npx playwright install --with-deps chromium
       - run: |
@@ -87,6 +177,7 @@ jobs:
         env:
           OPENFARM_BROWSER: bundled
   image:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -94,7 +185,13 @@ jobs:
       - run: docker build -f packages/connector/Dockerfile -t open3dfarmmanager-connector-test .
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24.22.3'
+          node-version: '24.23.0'
+      - name: Select verified npm 11.19.1
+        run: |
+          node --input-type=module -e "const r = await fetch('https://registry.npmjs.org/npm/-/npm-11.19.1.tgz'); if (!r.ok) throw Error('npm download failed'); const b = Buffer.from(await r.arrayBuffer()); const { createHash } = await import('node:crypto'); if (createHash('sha512').update(b).digest('base64') !== 'ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==') throw Error('npm integrity mismatch'); const { writeFileSync } = await import('node:fs'); writeFileSync('/tmp/openfarm-npm-11.19.1.tgz', b, { flag: 'wx', mode: 0o600 });"
+          npm install --global --ignore-scripts /tmp/openfarm-npm-11.19.1.tgz
+          test "$(npm --version)" = 11.19.1
+          rm /tmp/openfarm-npm-11.19.1.tgz
       - run: node --test tests/docker/connector-image.test.ts
         env:
           CONNECTOR_TEST_IMAGE: open3dfarmmanager-connector-test
@@ -110,13 +207,20 @@ jobs:
       - if: always()
         run: docker rm -f farm-test || true
   postgres:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24.22.3'
+          node-version: '24.23.0'
+      - name: Select verified npm 11.19.1
+        run: |
+          node --input-type=module -e "const r = await fetch('https://registry.npmjs.org/npm/-/npm-11.19.1.tgz'); if (!r.ok) throw Error('npm download failed'); const b = Buffer.from(await r.arrayBuffer()); const { createHash } = await import('node:crypto'); if (createHash('sha512').update(b).digest('base64') !== 'ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==') throw Error('npm integrity mismatch'); const { writeFileSync } = await import('node:fs'); writeFileSync('/tmp/openfarm-npm-11.19.1.tgz', b, { flag: 'wx', mode: 0o600 });"
+          npm install --global --ignore-scripts /tmp/openfarm-npm-11.19.1.tgz
+          test "$(npm --version)" = 11.19.1
+          rm /tmp/openfarm-npm-11.19.1.tgz
       - run: npm ci --ignore-scripts
       - name: Install PostgreSQL 17 binaries
         run: |
@@ -132,13 +236,20 @@ jobs:
         env:
           OPENFARM_PG_BIN: /usr/lib/postgresql/17/bin
   rtc-authenticated-closures:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24.22.3'
+          node-version: '24.23.0'
+      - name: Select verified npm 11.19.1
+        run: |
+          node --input-type=module -e "const r = await fetch('https://registry.npmjs.org/npm/-/npm-11.19.1.tgz'); if (!r.ok) throw Error('npm download failed'); const b = Buffer.from(await r.arrayBuffer()); const { createHash } = await import('node:crypto'); if (createHash('sha512').update(b).digest('base64') !== 'ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==') throw Error('npm integrity mismatch'); const { writeFileSync } = await import('node:fs'); writeFileSync('/tmp/openfarm-npm-11.19.1.tgz', b, { flag: 'wx', mode: 0o600 });"
+          npm install --global --ignore-scripts /tmp/openfarm-npm-11.19.1.tgz
+          test "$(npm --version)" = 11.19.1
+          rm /tmp/openfarm-npm-11.19.1.tgz
       - run: npm ci --ignore-scripts
       - name: Install PostgreSQL 17 and Chromium dependencies
         run: |

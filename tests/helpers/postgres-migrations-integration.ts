@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import type { Sql } from 'postgres'
 import {
+  executableMigrationSql,
   loadMigrationCatalog,
   migrationCatalog,
   runMigrations,
@@ -94,8 +96,72 @@ export async function testPostgresMigrations(sql: Sql, through?: string) {
       .reverse()
       .map((entry) => entry.id)
     assert.ok(rollbackIds.length > 0)
-    for (const id of rollbackIds)
+    for (const id of rollbackIds) {
+      if (
+        id === '0056_print_library' &&
+        catalog.some(
+          (entry) => entry.id === '0135_library_version_client_references',
+        )
+      ) {
+        const library = catalog.find((entry) => entry.id === id)
+        assert.ok(library)
+        const history = await snapshot()
+        const rollbackFixture = new Error('Rollback retention fixture')
+        // Valid reference evidence, rolled back with its entire fixture after
+        // proving that the executable down refuses before touching user data.
+        await assert.rejects(
+          sql.begin(async (tx) => {
+            const farm = randomUUID()
+            const app = randomUUID()
+            const item = randomUUID()
+            const version = randomUUID()
+            const owner = 'migration_retention_fixture'
+            const hash = 'a'.repeat(64)
+            await tx`INSERT INTO farm.session_accounts (id) VALUES (${owner})`
+            await tx`INSERT INTO farm.farms (id) VALUES (${farm})`
+            await tx`INSERT INTO farm.integration_apps
+              (id, farm_id, name, sandbox, created_at, created_by)
+              VALUES (${app}, ${farm}, 'retention fixture', false, 1, ${owner})`
+            await tx`INSERT INTO farm.library_items
+              (id, farm_id, title, created_by, created_at)
+              VALUES (${item}, ${farm}, 'retention fixture', ${owner}, 1)`
+            await tx`INSERT INTO farm.library_blobs
+              (farm_id, sha256, size_bytes, storage_location, created_at)
+              VALUES (${farm}, ${hash}, 1, 'server', 1)`
+            await tx`INSERT INTO farm.library_versions
+              (id, farm_id, item_id, version_number, sha256, size_bytes,
+               storage_location, original_name, kind, uploaded_by, created_at)
+              VALUES (${version}, ${farm}, ${item}, 1, ${hash}, 1,
+                      'server', 'fixture.gcode', 'gcode', ${owner}, 1)`
+            await tx`INSERT INTO farm.library_version_client_references
+              (farm_id, app_id, version_id, client_reference)
+              VALUES (${farm}, ${app}, ${version}, 'retained evidence')`
+            await tx`SET CONSTRAINTS ALL IMMEDIATE`
+            const evidence = async () => [
+              ...(await tx`SELECT r.*, to_jsonb(v) AS version
+                FROM farm.library_version_client_references r
+                JOIN farm.library_versions v ON v.id = r.version_id`),
+            ]
+            const beforeEvidence = await evidence()
+            assert.equal(beforeEvidence.length, 1)
+            await assert.rejects(
+              tx.savepoint(async (savepoint) => {
+                await savepoint
+                  .unsafe(executableMigrationSql(library, 'down'))
+                  .simple()
+              }),
+              /Print library rollback refused: client references retained/,
+            )
+            assert.deepEqual(await evidence(), beforeEvidence)
+            throw rollbackFixture
+          }),
+          (error) => error === rollbackFixture,
+        )
+        assert.deepEqual(await snapshot(), history)
+        checks.push('populated-client-references-refuse-library-rollback')
+      }
       await runMigrations(sql, catalog, { kind: 'down', expectedLastId: id })
+    }
     const durable = catalog[durableIndex]
     assert.ok(durable)
     await assert.rejects(

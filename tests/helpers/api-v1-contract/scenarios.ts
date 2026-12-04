@@ -1736,7 +1736,441 @@ export const fixtures: Record<string, Fixture> = {
     missing: () => ({ method: 'GET', path: `/library/${ids.unknown}` }),
     fault: 'library-runtime',
   },
+  'GET /library/{itemId}/metadata': {
+    scopes: ['library:read'],
+    success: '200',
+    valid: () => ({ method: 'GET', path: metadataPath(ids.itemB) }),
+    more: [
+      {
+        name: 'server-held item',
+        run: (world) =>
+          asApp(world, farm(['library:read']), () => ({
+            method: 'GET',
+            path: metadataPath(SERVER_ITEM),
+          })),
+      },
+    ],
+    bad: () => ({ method: 'GET', path: metadataPath('not-a-uuid') }),
+    missing: () => ({ method: 'GET', path: metadataPath(ids.unknown) }),
+    fault: 'library-runtime',
+    extra: {
+      '400': [
+        {
+          name: 'unexpected query parameter',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${metadataPath(ids.itemB)}?fields=title`,
+            })),
+        },
+      ],
+      '404': [
+        {
+          name: 'item of another farm',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: metadataPath(seedForeignItem(world)),
+            })),
+        },
+        {
+          name: 'printer-only grant',
+          run: (world) =>
+            asApp(world, [{ scopes: ['library:read'], printerId: P }], () => ({
+              method: 'GET',
+              path: metadataPath(ids.itemB),
+            })),
+        },
+      ],
+    },
+  },
+  'PATCH /library/{itemId}/metadata': {
+    scopes: ['library:write'],
+    success: '200',
+    valid: () => metadataPatch(ids.itemB, { title: 'Renamed' }),
+    more: [
+      {
+        name: 'tags and notes of a server-held item',
+        run: (world) =>
+          asApp(world, farm(['library:write']), () =>
+            metadataPatch(SERVER_ITEM, {
+              tags: [' PLA ', 'PLA', ''],
+              notes: 'Brim on',
+            }),
+          ),
+      },
+    ],
+    bad: () => metadataPatch('not-a-uuid', { title: 'Renamed' }),
+    missing: () => metadataPatch(ids.unknown, { title: 'Renamed' }),
+    fault: 'library-runtime',
+    extra: {
+      '400': [
+        {
+          name: 'no field to change',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () =>
+              metadataPatch(ids.itemB, {}),
+            ),
+        },
+        {
+          name: 'unknown field',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () =>
+              metadataPatch(ids.itemB, { title: 'Renamed', sha256: 'ab' }),
+            ),
+        },
+        {
+          name: 'title longer than 200 characters',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () =>
+              metadataPatch(ids.itemB, { title: 'x'.repeat(201) }),
+            ),
+        },
+        {
+          name: 'more than 32 tags',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () =>
+              metadataPatch(ids.itemB, {
+                tags: Array.from({ length: 33 }, (_, index) => `t${index}`),
+              }),
+            ),
+        },
+        {
+          name: 'revision beyond the safe-integer range',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () => ({
+              ...metadataPatch(ids.itemB, { title: 'Renamed' }),
+              body: { expectedMetadataRevision: 2 ** 53, title: 'Renamed' },
+            })),
+        },
+        {
+          name: 'unexpected query parameter',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () => {
+              const request = metadataPatch(ids.itemB, { title: 'Renamed' })
+              return { ...request, path: `${request.path}?force=1` }
+            }),
+        },
+      ],
+      '404': [
+        {
+          name: 'item of another farm',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () =>
+              metadataPatch(seedForeignItem(world), { title: 'Renamed' }),
+            ),
+        },
+        {
+          name: 'printer-only grant',
+          run: (world) =>
+            asApp(world, [{ scopes: ['library:write'], printerId: P }], () =>
+              metadataPatch(ids.itemB, { title: 'Renamed' }),
+            ),
+        },
+      ],
+      '409': [
+        {
+          name: 'stale metadata revision',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () => ({
+              ...metadataPatch(ids.itemB, { title: 'Renamed' }),
+              body: { expectedMetadataRevision: 1, title: 'Renamed' },
+            })),
+        },
+      ],
+      '413': [
+        {
+          name: 'body over 32 KiB',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () => ({
+              method: 'PATCH',
+              path: metadataPath(ids.itemB),
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ notes: 'a'.repeat(33 * 1024) }),
+            })),
+        },
+      ],
+      '415': [
+        {
+          name: 'not JSON',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () => ({
+              method: 'PATCH',
+              path: metadataPath(ids.itemB),
+              headers: { 'content-type': 'text/plain' },
+              body: '{}',
+            })),
+        },
+      ],
+    },
+  },
+  'GET /library/{itemId}/versions': {
+    scopes: ['library:read'],
+    success: '200',
+    valid: () => ({ method: 'GET', path: versionsPath(ids.itemB) }),
+    more: [
+      {
+        name: 'server-held item, one per page',
+        run: (world) =>
+          asApp(world, farm(['library:read']), () => ({
+            method: 'GET',
+            path: `${versionsPath(SERVER_ITEM)}?limit=1`,
+          })),
+      },
+      {
+        name: 'empty page after the last version',
+        run: (world) =>
+          asApp(world, farm(['library:read']), () => ({
+            method: 'GET',
+            path: `${versionsPath(ids.itemB)}?cursor=${versionCursor(ids.itemB, 1, ids.versionB)}`,
+          })),
+      },
+    ],
+    bad: () => ({ method: 'GET', path: versionsPath('not-a-uuid') }),
+    missing: () => ({ method: 'GET', path: versionsPath(ids.unknown) }),
+    fault: 'library-runtime',
+    extra: {
+      '400': [
+        {
+          name: 'unexpected query parameter',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${versionsPath(ids.itemB)}?includeDeleted=true`,
+            })),
+        },
+        {
+          name: 'repeated limit',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${versionsPath(ids.itemB)}?limit=1&limit=2`,
+            })),
+        },
+        {
+          name: 'limit above 100',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${versionsPath(ids.itemB)}?limit=101`,
+            })),
+        },
+        {
+          name: 'limit of zero',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${versionsPath(ids.itemB)}?limit=0`,
+            })),
+        },
+        {
+          name: 'cursor that is not base64url JSON',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${versionsPath(ids.itemB)}?cursor=bm90LWpzb24`,
+            })),
+        },
+        {
+          name: 'cursor of another item',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${versionsPath(ids.itemB)}?cursor=${versionCursor(ids.itemA, 1, ids.versionA)}`,
+            })),
+        },
+        {
+          name: 'cursor with an unsafe version number',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: `${versionsPath(ids.itemB)}?cursor=${versionCursor(ids.itemB, 2 ** 53, ids.versionB)}`,
+            })),
+        },
+      ],
+      '404': [
+        {
+          name: 'item of another farm',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: versionsPath(seedForeignItem(world)),
+            })),
+        },
+        {
+          name: 'printer-only grant',
+          run: (world) =>
+            asApp(world, [{ scopes: ['library:read'], printerId: P }], () => ({
+              method: 'GET',
+              path: versionsPath(ids.itemB),
+            })),
+        },
+      ],
+    },
+  },
+  'GET /library/versions/{versionId}/thumbnail': {
+    scopes: ['library:read'],
+    success: '200',
+    valid: (world) => thumbnailRead(world),
+    more: [
+      {
+        name: 'JPEG thumbnail of a connector-held version',
+        run: (world) =>
+          asApp(world, farm(['library:read']), () =>
+            thumbnailRead(world, {
+              thumbnail: {
+                mimeType: 'image/jpeg',
+                data: Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString('base64'),
+              },
+              storageLocation: 'connector',
+            }),
+          ),
+      },
+    ],
+    bad: () => ({ method: 'GET', path: thumbnailPath('not-a-uuid') }),
+    missing: () => ({ method: 'GET', path: thumbnailPath(ids.unknown) }),
+    fault: 'library-runtime',
+    extra: {
+      '304': [
+        {
+          name: 'matching entity tag',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              ...thumbnailRead(world),
+              headers: { 'if-none-match': `"${THUMBNAIL_SHA256}"` },
+            })),
+        },
+        {
+          name: 'wildcard entity tag',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () =>
+              conditionalThumbnailRead(world),
+            ),
+        },
+      ],
+      '400': [
+        {
+          name: 'unexpected query parameter',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => {
+              const read = thumbnailRead(world)
+              return { ...read, path: `${read.path}?size=large` }
+            }),
+        },
+      ],
+      '401': [
+        {
+          name: 'conditional read without a token',
+          run: (world) => send(conditionalThumbnailRead(world)),
+        },
+      ],
+      '403': [
+        {
+          name: 'conditional read without library:read',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () =>
+              conditionalThumbnailRead(world),
+            ),
+        },
+      ],
+      '404': [
+        {
+          name: 'conditional read of another farm version',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () =>
+              conditionalThumbnailRead(world, { farmId: ids.farmB }),
+            ),
+        },
+        {
+          name: 'conditional read with a printer-only grant',
+          run: (world) =>
+            asApp(world, [{ scopes: ['library:read'], printerId: P }], () =>
+              conditionalThumbnailRead(world),
+            ),
+        },
+        {
+          name: 'version stored without a thumbnail',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () => ({
+              method: 'GET',
+              path: thumbnailPath(ids.versionServer),
+            })),
+        },
+      ],
+    },
+  },
+  'DELETE /library/items/{itemId}/versions/{versionId}': {
+    scopes: ['library:write'],
+    success: '204',
+    valid: () => deleteVersion(ids.versionB),
+    bad: () => deleteVersion('not-a-uuid'),
+    missing: () => deleteVersion(ids.unknown),
+    fault: 'library-runtime',
+    extra: {
+      '400': [
+        {
+          name: 'unexpected query parameter',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () => ({
+              ...deleteVersion(ids.versionB),
+              path: `${deleteVersion(ids.versionB).path}?force=true`,
+            })),
+        },
+      ],
+      '403': [
+        {
+          name: 'library:read alone',
+          run: (world) =>
+            asApp(world, farm(['library:read']), () =>
+              deleteVersion(ids.versionB),
+            ),
+        },
+      ],
+      '404': [
+        {
+          name: 'version of another farm',
+          run: (world) =>
+            asApp(world, farm(['library:write']), () => {
+              thumbnailRead(world, { farmId: ids.farmB })
+              return deleteVersion(THUMBNAIL_VERSION)
+            }),
+        },
+        {
+          name: 'printer-only grant',
+          run: (world) =>
+            asApp(world, [{ scopes: ['library:write'], printerId: P }], () =>
+              deleteVersion(ids.versionB),
+            ),
+        },
+        {
+          name: 'version already deleted',
+          run: (world) => {
+            world.libraryStore.softDeleteVersion(ids.versionB, world.clock - 1)
+            return asApp(world, farm(['library:write']), () =>
+              deleteVersion(ids.versionB),
+            )
+          },
+        },
+      ],
+      '409': [
+        {
+          name: 'database guard refuses a version an unresolved job uses',
+          run: (world) => {
+            world.libraryDeletionStore.inUse.add(ids.versionB)
+            return asApp(world, farm(['library:write']), () =>
+              deleteVersion(ids.versionB),
+            )
+          },
+        },
+      ],
+    },
+  },
 }
+
+const deleteVersion = (versionId: string): CallInput => ({
+  method: 'DELETE',
+  path: `/library/items/${ids.itemB}/versions/${versionId}`,
+})
 
 const GCODE = `; generated by OrcaSlicer 2.1
 ; printer_model = Ender 3
@@ -1753,6 +2187,93 @@ function libraryUpload(farmId: string, name = 'part.gcode') {
     contentBase64: Buffer.from(`${GCODE}; ${name}\n`).toString('base64'),
   }
 }
+
+/** The world's server-held item. */
+const SERVER_ITEM = 'aaaaaaaa-2222-4222-8222-aaaaaaaaaaa3'
+const FOREIGN_ITEM = 'aaaaaaaa-2222-4222-8222-aaaaaaaaaae1'
+const metadataPath = (itemId: string) => `/library/${itemId}/metadata`
+const metadataPatch = (
+  itemId: string,
+  change: Record<string, unknown>,
+): CallInput => ({
+  method: 'PATCH',
+  path: metadataPath(itemId),
+  body: { expectedMetadataRevision: 0, ...change },
+})
+
+/** Seeds an item in farm B, outside every farm A grant, and returns its id. */
+function seedForeignItem(world: World): string {
+  world.libraryStore.seed({
+    id: 'aaaaaaaa-3333-4333-8333-aaaaaaaaaae1',
+    itemId: FOREIGN_ITEM,
+    farmId: ids.farmB,
+    title: 'foreign',
+    originalName: 'foreign.gcode',
+    kind: 'gcode',
+    sha256: 'ef'.repeat(32),
+    sizeBytes: 64,
+    plateCount: 1,
+    storageLocation: 'connector',
+    agentId: ids.agentB,
+    createdAt: 1,
+    versionNumber: 1,
+  })
+  return FOREIGN_ITEM
+}
+
+const versionsPath = (itemId: string) => `/library/${itemId}/versions`
+/** A version page cursor in the documented encoding. */
+const versionCursor = (itemId: string, versionNumber: number, id: string) =>
+  Buffer.from(JSON.stringify([itemId, versionNumber, id])).toString('base64url')
+
+const THUMBNAIL_VERSION = 'aaaaaaaa-3333-4333-8333-aaaaaaaaaad1'
+const THUMBNAIL_SHA256 = 'cd'.repeat(32)
+const thumbnailPath = (versionId: string) =>
+  `/library/versions/${versionId}/thumbnail`
+
+/** Seeds a version holding a thumbnail and returns the request that reads it. */
+function thumbnailRead(
+  world: World,
+  {
+    farmId = ids.farmA,
+    storageLocation = 'server',
+    // The read path checks the signature only, so a bare PNG header is enough.
+    thumbnail = {
+      mimeType: 'image/png',
+      data: Buffer.from('89504e470d0a1a0a', 'hex').toString('base64'),
+    },
+  }: {
+    farmId?: string
+    storageLocation?: 'server' | 'connector'
+    thumbnail?: { mimeType: 'image/png' | 'image/jpeg'; data: string }
+  } = {},
+): CallInput {
+  world.libraryStore.seed({
+    id: THUMBNAIL_VERSION,
+    itemId: 'aaaaaaaa-2222-4222-8222-aaaaaaaaaad1',
+    farmId,
+    title: 'thumbnail',
+    originalName: 'thumbnail.gcode',
+    kind: 'gcode',
+    sha256: THUMBNAIL_SHA256,
+    sizeBytes: 64,
+    plateCount: 1,
+    storageLocation,
+    agentId: storageLocation === 'connector' ? ids.agentA : null,
+    createdAt: 1,
+    versionNumber: 1,
+    metadata: { thumbnail },
+  })
+  return { method: 'GET', path: thumbnailPath(THUMBNAIL_VERSION) }
+}
+
+const conditionalThumbnailRead = (
+  world: World,
+  options?: Parameters<typeof thumbnailRead>[1],
+): CallInput => ({
+  ...thumbnailRead(world, options),
+  headers: { 'if-none-match': '*' },
+})
 
 const wrongScope = (scopes: IntegrationScope[]): IntegrationScope =>
   scopes.includes('printers:read') ? 'inventory:read' : 'printers:read'
@@ -2040,6 +2561,12 @@ function token(): Scenario[] {
       },
     },
   ]
+}
+
+/** Scenarios of one fixture operation only, without building the others. */
+export function scenariosFor(op: string): Scenario[] {
+  const fixture = fixtures[op]
+  return fixture ? authed(op, fixture) : []
 }
 
 export function allScenarios(): Scenario[] {

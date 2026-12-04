@@ -74,7 +74,7 @@ export async function openAnycubicCameraSource(input: {
         }
         if (signal.aborted || !input.isCurrent()) return
         const args = ['-hide_banner', '-loglevel', 'quiet', '-nostdin']
-        if (source.kind === 'kobra-x-flv') {
+        if (url.protocol === 'http:') {
           // FLV supplies its AVC configuration before the first frame. A
           // multi-second probe can burst more frames than the RTC admission allows.
           args.push('-analyzeduration', '1', '-probesize', '32768')

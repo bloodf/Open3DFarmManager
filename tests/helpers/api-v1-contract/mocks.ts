@@ -33,6 +33,12 @@ export const jobsRuntime = async () => ({
       throw new Error('library runtime down')
     return { service: world.library }
   },
+  integrationLibraryDeletionRuntime: async () => {
+    const world = currentWorld()
+    if (world.faults.has('library-runtime'))
+      throw new Error('library runtime down')
+    return { service: world.libraryDeletion }
+  },
 })
 
 export const signalling = () => ({

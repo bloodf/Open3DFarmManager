@@ -130,6 +130,10 @@ describe('integration API v1 OpenAPI spec', () => {
         '/library',
         '/library/settings',
         '/library/{itemId}',
+        '/library/{itemId}/metadata',
+        '/library/{itemId}/versions',
+        '/library/items/{itemId}/versions/{versionId}',
+        '/library/versions/{versionId}/thumbnail',
         '/jobs',
         '/jobs/{jobId}',
         '/jobs/{jobId}/actions',
@@ -222,6 +226,55 @@ describe('integration API v1 OpenAPI spec', () => {
       'client-certificate-missing',
     ])
       expect(readiness).toContain(`\`${reason}\``)
+  })
+
+  it('describes the optional opaque library clientReference (#994)', async () => {
+    type Schema = {
+      required?: string[]
+      properties?: Record<string, { $ref?: string } & Schema>
+      allOf?: Schema[]
+      type?: string
+      maxLength?: number
+    }
+    const schemas = committed.components.schemas as Record<string, Schema>
+    const reference = { $ref: '#/components/schemas/LibraryClientReference' }
+    expect(schemas.LibraryClientReference).toMatchObject({
+      type: 'string',
+      maxLength: 2048,
+    })
+    expect(schemas.LibraryClientReference).not.toHaveProperty('minLength')
+    expect(schemas.LibraryClientReference).not.toHaveProperty('pattern')
+    // Optional on the request, the version view and the event data only.
+    for (const name of ['LibraryUpload', 'LibraryVersion']) {
+      expect(schemas[name]!.properties!.clientReference, name).toEqual(
+        reference,
+      )
+      expect(schemas[name]!.required, name).not.toContain('clientReference')
+    }
+    const envelope = schemas.LibraryVersionCreatedEvent!.allOf![1]!
+    const event = envelope.properties!.data as Schema
+    expect(event.properties!.clientReference).toEqual(reference)
+    expect(event.required).toEqual([
+      'farmId',
+      'itemId',
+      'versionId',
+      'storageMode',
+      'sha256',
+    ])
+    for (const name of [
+      'LibraryItem',
+      'LibraryItemMetadata',
+      'LibraryUploadResult',
+    ])
+      expect(schemas[name]!.properties, name).not.toHaveProperty(
+        'clientReference',
+      )
+    const guide = await readFile(
+      new URL('../../docs/INTEGRATION-API.md', import.meta.url),
+      'utf8',
+    )
+    expect(guide).toContain('An upload may carry an optional `clientReference`')
+    expect(guide).toContain("The app's first reference for a version")
   })
 
   it('keeps the spec and token endpoint public and everything else scoped', () => {

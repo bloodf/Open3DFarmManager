@@ -35,6 +35,7 @@ import { selectRtcFarmScenarios } from '../tests/helpers/rtc-farm-acceptance-sce
 import { startSnapshotCamera } from '../tests/helpers/rtc-farm-snapshot-camera.ts'
 import { startRtspCamera } from '../tests/helpers/rtc-farm-rtsp-camera.ts'
 import { runAllAcceptance } from './rtc-farm-all-mode.ts'
+import { createBrowserTempDirectory } from './browser-temp-directory.ts'
 
 const exec = promisify(execFile)
 const env = process.env
@@ -169,6 +170,8 @@ const stopGroup = (child: ChildProcess | undefined) => {
 // signal: best-effort synchronous cleanup of exactly this run, then exit.
 let interrupted = false
 let localDb: Awaited<ReturnType<typeof startLocalPostgres>> | undefined
+// Short base for browser sockets, outside the long work directory.
+let browserTemp: string | undefined
 let dbPassword = randomBytes(32).toString('hex')
 const interrupt = () => {
   if (interrupted) {
@@ -205,6 +208,7 @@ const interrupt = () => {
     }
     localDb?.stopSync()
     rmSync(requestedRoot ? workDir : workRoot, { recursive: true, force: true })
+    if (browserTemp) rmSync(browserTemp, { recursive: true, force: true })
     process.exit(130)
   }
   interrupted = true
@@ -279,6 +283,8 @@ try {
   await mkdir(workDir, { recursive: true, mode: 0o700 })
   await mkdir(evidence, { recursive: true, mode: 0o700 })
   ledger({ resource: 'work-directory', path: workDir, dbPort })
+  browserTemp = await createBrowserTempDirectory()
+  ledger({ resource: 'browser-temp-directory', path: browserTemp })
   const free = await statfs(workRoot, { bigint: true })
   assert.ok(free.bavail * free.bsize >= 4n * 1024n ** 3n, 'Need 4 GiB free')
   assert.equal(
@@ -479,6 +485,7 @@ try {
             PGPASSWORD: dbPassword,
             SIGNALLING_HTTPS_LEDGER: rowLedger,
             SIGNALLING_HTTPS_LAYER: layer,
+            SIGNALLING_HTTPS_BROWSER_TEMP_BASE: browserTemp,
           },
           timeoutMs: 300000,
         },
@@ -611,6 +618,14 @@ try {
       force: true,
     })
     ledger({ removed: 'work-directory', path: workDir })
+  } catch (error) {
+    cleanupFailure ??= error
+  }
+  try {
+    if (browserTemp) {
+      await rm(browserTemp, { recursive: true, force: true, maxRetries: 5 })
+      ledger({ removed: 'browser-temp-directory', path: browserTemp })
+    }
   } catch (error) {
     cleanupFailure ??= error
   }

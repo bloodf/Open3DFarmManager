@@ -11,14 +11,7 @@ import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
-import {
-  appendFile,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  writeFile,
-} from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -362,8 +355,6 @@ export function disposablePostgres(
         }
         tempDir = await mkdtemp(join(tmpdir(), 'o3dfm-pg-'))
         dataDir = join(tempDir, 'data')
-        const socketDir = join(tempDir, 's')
-        await mkdir(socketDir, { recursive: true, mode: 0o700 })
         const logDir = join(dataDir, 'log')
         logPath = join(logDir, 'postgresql.log')
         const pgCtlLog = join(tempDir, 'pg_ctl.log')
@@ -405,6 +396,7 @@ log_directory = 'log'
 log_filename = 'postgresql.log'
 log_line_prefix = '%m [%p] '
 listen_addresses = '127.0.0.1'
+unix_socket_directories = ''
 timezone = 'UTC'
 log_timezone = 'UTC'
 `,
@@ -434,12 +426,9 @@ log_timezone = 'UTC'
             }
           }
 
-          const pgOpts = [
-            `-p ${port}`,
-            `-h 127.0.0.1`,
-            `-k ${socketDir}`,
-            ...remainingOpts,
-          ].join(' ')
+          const pgOpts = [`-p ${port}`, `-h 127.0.0.1`, ...remainingOpts].join(
+            ' ',
+          )
 
           await exec(bins.pg_ctl, [
             '-D',

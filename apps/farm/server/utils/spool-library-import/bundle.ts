@@ -200,7 +200,9 @@ function num(
   v: unknown,
   rule: { min: number; positive?: boolean },
 ): number | null | undefined {
-  if (v === undefined || v === null || v === '') return null
+  if (v === undefined || v === null) return null
+  // Blank text (including whitespace only) is absent, never Number('  ') === 0.
+  if (typeof v === 'string' && v.trim() === '') return null
   const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN
   if (!Number.isFinite(n) || n < rule.min || (rule.positive && n <= 0)) {
     c.add(path, 'invalid number')
@@ -548,10 +550,22 @@ export function normalizeBundle(input: unknown): BundleResult {
   const rawSpools = list(c, input['spools'], 'spools', LIMITS.spools)
 
   // Explicit records win; nested objects fill in what the top level lacks.
-  const vendorSources = new Map<string, { raw: unknown; path: string }>()
-  const filamentSources = new Map<string, { raw: unknown; path: string }>()
+  // Nested copies of one id with no explicit record must agree once normalized.
+  type Source = {
+    raw: unknown
+    path: string
+    explicit: boolean
+    canonical?: string
+  }
+  type Normalize = (c: Collector, raw: unknown, path: string) => unknown
+  const vendorSources = new Map<string, Source>()
+  const filamentSources = new Map<string, Source>()
+  /** Normalized form for comparison only; a scratch Collector keeps counts and problems untouched. */
+  const canonical = (normalize: Normalize, raw: unknown, path: string) =>
+    stableStringify(normalize(new Collector(), raw, path))
   const remember = (
-    map: Map<string, { raw: unknown; path: string }>,
+    map: Map<string, Source>,
+    normalize: Normalize,
     raw: unknown,
     path: string,
     explicit: boolean,
@@ -560,39 +574,65 @@ export function normalizeBundle(input: unknown): BundleResult {
     // Anything without a usable id still has to be validated (and refused), never silently dropped.
     // Keys are canonical ids, so two spellings of one id are one record.
     const key = (isObj(raw) ? idText(raw['id']) : null) ?? `noid:${path}`
-    if (explicit || !map.has(key)) map.set(key, { raw, path })
+    const known = map.get(key)
+    if (explicit || !known) return void map.set(key, { raw, path, explicit })
+    if (known.explicit) return
+    known.canonical ??= canonical(normalize, known.raw, known.path)
+    if (canonical(normalize, raw, path) !== known.canonical)
+      c.add(path, `conflicts with ${known.path}`)
   }
   rawVendors.forEach((r, i) =>
-    remember(vendorSources, r, `vendors[${i}]`, true),
+    remember(vendorSources, vendor, r, `vendors[${i}]`, true),
   )
   rawFilaments.forEach((r, i) =>
-    remember(filamentSources, r, `filaments[${i}]`, true),
+    remember(filamentSources, filament, r, `filaments[${i}]`, true),
   )
   rawFilaments.forEach((r, i) => {
     if (isObj(r))
-      remember(vendorSources, r['vendor'], `filaments[${i}].vendor`, false)
+      remember(
+        vendorSources,
+        vendor,
+        r['vendor'],
+        `filaments[${i}].vendor`,
+        false,
+      )
   })
   rawSpools.forEach((r, i) => {
     if (!isObj(r) || !isObj(r['filament'])) return
-    remember(filamentSources, r['filament'], `spools[${i}].filament`, false)
+    remember(
+      filamentSources,
+      filament,
+      r['filament'],
+      `spools[${i}].filament`,
+      false,
+    )
     remember(
       vendorSources,
+      vendor,
       r['filament']['vendor'],
       `spools[${i}].filament.vendor`,
       false,
     )
   })
 
+  // Derived records count against the same limits as listed ones; refuse, never truncate.
+  const withinLimit = (name: 'vendors' | 'filaments', size: number) => {
+    if (size <= LIMITS[name]) return true
+    c.add(name, `at most ${LIMITS[name]} records are accepted`)
+    return false
+  }
   const vendors: ImportVendor[] = []
-  for (const { raw, path } of vendorSources.values()) {
-    const v = vendor(c, raw, path)
-    if (v) vendors.push(v)
-  }
+  if (withinLimit('vendors', vendorSources.size))
+    for (const { raw, path } of vendorSources.values()) {
+      const v = vendor(c, raw, path)
+      if (v) vendors.push(v)
+    }
   const filaments: ImportFilament[] = []
-  for (const { raw, path } of filamentSources.values()) {
-    const f = filament(c, raw, path)
-    if (f) filaments.push(f)
-  }
+  if (withinLimit('filaments', filamentSources.size))
+    for (const { raw, path } of filamentSources.values()) {
+      const f = filament(c, raw, path)
+      if (f) filaments.push(f)
+    }
   const spoolIds = new Set<string>()
   const spools: ImportSpool[] = []
   rawSpools.forEach((raw, i) => {

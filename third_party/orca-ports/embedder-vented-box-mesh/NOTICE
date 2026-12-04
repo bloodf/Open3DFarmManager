@@ -1,0 +1,4 @@
+Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
+Source: src/embedder/geometry.py (vented_box_mesh)
+Licensed under GPL-3.0; see LICENSE in this directory.
+Modified 2026-12-04: TypeScript port adds input bounds and explicit refusal.

@@ -123,14 +123,16 @@ export async function plateSource(
   const metadata = zip.entries.find(
     (item) => item.name === 'Metadata/slice_info.config' && !item.directory,
   )
-  if (metadata && metadata.uncompressedSize <= MAX_METADATA) {
+  if (
+    metadata &&
+    (metadata.uncompressedSize > MAX_METADATA ||
+      metadata.compressedSize > MAX_METADATA)
+  )
+    return { kind: 'refused', reason: 'too-large', plate }
+  if (metadata) {
     try {
-      const parsed = parseWeights(
-        new TextDecoder('utf-8', { fatal: true }).decode(
-          await zip.read(metadata.name, MAX_METADATA),
-        ),
-        plate,
-      )
+      const xml = decodeMetadata(await zip.read(metadata.name, MAX_METADATA))
+      const parsed = xml === undefined ? undefined : parseWeights(xml, plate)
       if (parsed === undefined)
         return { kind: 'refused', reason: 'unsupported-metadata', plate }
       weights = parsed
@@ -143,10 +145,82 @@ export async function plateSource(
   return { kind: 'plate', name, size: entry.uncompressedSize, weights }
 }
 
+/** ElementTree reads XML bytes, not UTF-8 text. This is its demonstrated encoding subset. */
+function decodeMetadata(bytes: Uint8Array): string | undefined {
+  const utf16 =
+    (bytes[0] === 0xff && bytes[1] === 0xfe) ||
+    (bytes[0] === 0x3c && bytes[1] === 0)
+      ? 'utf-16le'
+      : (bytes[0] === 0xfe && bytes[1] === 0xff) ||
+          (bytes[0] === 0 && bytes[1] === 0x3c)
+        ? 'utf-16be'
+        : undefined
+  let text: string
+  try {
+    // Inspect an ASCII declaration before decoding Latin-1 bytes. Buffer's Latin-1
+    // mapping preserves U+0080..U+009F; WHATWG TextDecoder uses Windows-1252.
+    const prefix = utf16
+      ? new TextDecoder(utf16, { fatal: true }).decode(bytes)
+      : Buffer.from(bytes).toString('latin1').replace(/^ï»¿/, '')
+    const declaration = /^<\?xml\s+[^?]*\?>/.exec(prefix)?.[0]
+    const encoding = /\bencoding\s*=\s*(['"])([^'"]+)\1/
+      .exec(declaration ?? '')?.[2]
+      ?.toLowerCase()
+    if (encoding === 'utf-16-le' || encoding === 'utf-16-be') return ''
+    if (
+      encoding &&
+      ![
+        'utf-8',
+        'utf8',
+        'utf-16',
+        'iso-8859-1',
+        'iso8859-1',
+        'ascii',
+        'us-ascii',
+      ].includes(encoding)
+    )
+      return undefined
+    if (
+      (utf16 && encoding && encoding !== 'utf-16') ||
+      (!utf16 && encoding === 'utf-16')
+    )
+      return ''
+    if (utf16) text = prefix
+    else if (encoding === 'iso-8859-1' || encoding === 'iso8859-1')
+      text = Buffer.from(bytes).toString('latin1').replace(/^ï»¿/, '')
+    else {
+      if (
+        (encoding === 'ascii' || encoding === 'us-ascii') &&
+        bytes.some((byte) => byte > 127)
+      )
+        return ''
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    }
+  } catch {
+    // ElementTree ParseError: corrupt encoding contributes no weights.
+    return ''
+  }
+  return text
+}
+
 function parseWeights(
   xml: string,
   plate: number,
 ): ReadonlyArray<readonly [number, number]> | undefined {
+  // XML declarations must precede the root and follow XML declaration syntax.
+  if (/^<\?xml(?:\s|\?>)/.test(xml)) {
+    const declaration =
+      /^<\?xml\s+version\s*=\s*(['"])[^'"]+\1(?:\s+encoding\s*=\s*(['"])[A-Za-z][A-Za-z0-9._-]*\2)?(?:\s+standalone\s*=\s*(['"])(?:yes|no)\3)?\s*\?>/.exec(
+        xml,
+      )
+    if (!declaration) return []
+    xml = xml.slice(declaration[0].length)
+  }
+  if (
+    /<\?xml(?:\s|\?>)/i.test(xml) ||
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/u.test(xml)
+  )
+    return []
   // Resolve simple internal entities within the metadata limit; external entities are refused.
   const entities = new Map<string, string>()
   const doctype = /<!DOCTYPE\s+[\w:.-]+\s*\[([\s\S]*?)\]\s*>/.exec(xml)

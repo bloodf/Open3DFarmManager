@@ -40,6 +40,13 @@ const nonNegative = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
     ? value
     : undefined
+/** Epoch seconds as milliseconds; zero or beyond the protocol's integer range is no time. */
+const epochMs = (value: unknown): number | undefined => {
+  const seconds = nonNegative(value)
+  if (!seconds) return undefined
+  const milliseconds = Math.round(seconds * 1000)
+  return Number.isSafeInteger(milliseconds) ? milliseconds : undefined
+}
 
 /** Valid finished jobs of one `server.history.list` result; malformed or unfinished entries are skipped. */
 export function parseMoonrakerHistoryPage(result: unknown): {
@@ -56,9 +63,9 @@ export function parseMoonrakerHistoryPage(result: unknown): {
       typeof item?.status === 'string' && Object.hasOwn(OUTCOMES, item.status)
         ? OUTCOMES[item.status]
         : undefined
-    const end = nonNegative(item?.end_time)
-    if (!item || !outcome || end === undefined || end === 0) continue
-    const start = nonNegative(item.start_time)
+    const endedAt = epochMs(item?.end_time)
+    if (!item || !outcome || endedAt === undefined) continue
+    const startedAt = epochMs(item.start_time)
     const filename =
       typeof item.filename === 'string'
         ? boundPrinterString(
@@ -71,8 +78,8 @@ export function parseMoonrakerHistoryPage(result: unknown): {
     jobs.push({
       outcome,
       ...(filename ? { filename } : {}),
-      ...(start ? { startedAt: Math.round(start * 1000) } : {}),
-      endedAt: Math.round(end * 1000),
+      ...(startedAt === undefined ? {} : { startedAt }),
+      endedAt,
       ...(printDuration === undefined ? {} : { printDuration }),
       ...(totalDuration === undefined ? {} : { totalDuration }),
       ...(filament === undefined ? {} : { filamentUsedMm: filament }),

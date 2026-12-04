@@ -44,6 +44,7 @@ Follow [AGENTS.md](../AGENTS.md) for the project's binding rules. The following 
 - Unit tests are selected per changed file. Run only the exact changed test files by explicit path, for example `npx vitest run <file>` or `node --test <file>`, and confirm the runner reports only those files. Do not run whole directories or the whole unit suite, and do not use `npx vitest related` or broad name filters.
 - Playwright, journey and e2e suites, and the PostgreSQL, Go, RTSP, security and other integration suites stay on hold until the same completion declaration. Final acceptance is deferred, not waived. When the condition is met, run the permitted suites once through their own commands and report each one.
 - AGENTS.md overrides the whole-suite modes described in [AI tooling](ai-tooling.md), including `scripts/checks.sh final` and `npm run check:all`. Do not run them before the completion declaration.
+- The completion declaration changes only which standalone integration, security and e2e commands are deferred. It does not authorize whole-unit fanout. `npm run check:all`, `npm run test` and `npm run test:node`, and any other command that runs the whole unit suite, stay forbidden before and after completion, and the exact-file unit rule keeps applying through final acceptance.
 - Safety enforcement stays in the Connector. Automated tests use simulators only and never send commands to physical printers.
 
 ## Tooling preparation

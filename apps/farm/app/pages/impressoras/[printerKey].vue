@@ -1084,6 +1084,7 @@ watch(
           :printer-key="row.assignment.printerKey"
           :farm-id="ready?.scope?.farmId ?? ''"
           :agent-id="row.assignment.agentId"
+          :model="state?.identity?.model ?? state?.machine?.model"
           :can-save="availability('file_op').available"
           :connect="(signal) => connectFiles(row!, signal)"
           :enabled="live && pauseEnabled && !commandInFlight"

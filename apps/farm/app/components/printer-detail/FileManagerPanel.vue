@@ -14,11 +14,19 @@ import {
 } from '../../utils/library-view.ts'
 import { printableEntry } from '../../utils/files-view.ts'
 import { visibleEntries } from '../../utils/orca-file-browser/list.ts'
+import { isU1Model } from '../../utils/orca-u1-materials/view.ts'
+import { readU1SlicerTools } from '../../../../../packages/shared/src/orca-u1/u1-slicer-tools.ts'
+import {
+  u1TopView,
+  type U1TopView,
+} from '../../../../../packages/shared/src/orca-u1/u1-top-view.ts'
+import U1FilePreview from './U1FilePreview.vue'
 
 const props = defineProps<{
   printerKey: string
   farmId: string
   agentId: string
+  model?: string
   canSave: boolean
   connect: Parameters<typeof createFilesSession>[0]['connect']
   enabled: boolean
@@ -49,6 +57,22 @@ const selectedFile = computed(() =>
 const downloadTooLarge = computed(
   () => (selectedFile.value?.size ?? 0) > MAX_PRINTER_DOWNLOAD_BYTES,
 )
+const isU1 = computed(() => isU1Model(props.model))
+const previewUnavailable = computed(() => {
+  if (!selectedFile.value) return ''
+  if (!/\.(gcode|gco|g)$/i.test(selectedFile.value.name))
+    return 'A prévia aceita arquivos G-code de texto (.gcode, .gco ou .g).'
+  if (downloadTooLarge.value)
+    return `A prévia aceita arquivos de até ${MAX_PRINTER_DOWNLOAD_BYTES / 1024} KiB.`
+  return ''
+})
+type Preview =
+  | { kind: 'idle' | 'loading' }
+  | { kind: 'error'; message: string }
+  | { kind: 'ready'; geometry: U1TopView; tools: readonly number[] }
+const preview = shallowRef<Preview>({ kind: 'idle' })
+let previewSession: ReturnType<typeof createFilesSession> | undefined
+const previewLoading = computed(() => preview.value.kind === 'loading')
 const fileGroup = useId()
 const library = shallowRef<{ settings: { storageMode: StorageMode } }>()
 const libraryAgent = computed(() =>
@@ -85,6 +109,7 @@ watch(
 const busy = computed(() =>
   ['loading', 'preparing', 'uploading', 'starting'].includes(status.value.kind),
 )
+const fileActionBusy = computed(() => busy.value || previewLoading.value)
 const session = createFilesSession({
   connect: (signal) => props.connect(signal),
   available: () => props.enabled,
@@ -104,7 +129,7 @@ function browse(path: string) {
   void session.list(props.printerKey, path)
 }
 function mutate(input: unknown, event: Event) {
-  if (!props.enabled || !props.canEdit || busy.value) return
+  if (!props.enabled || !props.canEdit || fileActionBusy.value) return
   const args = FileOperation.safeParse(input)
   if (args.success) emit('file-op', args.data, event)
   else
@@ -117,7 +142,7 @@ function download(save: boolean) {
   if (
     !selected.value ||
     downloadTooLarge.value ||
-    busy.value ||
+    fileActionBusy.value ||
     !props.enabled ||
     (save && !libraryAvailable.value)
   )
@@ -153,6 +178,95 @@ function download(save: boolean) {
     setTimeout(() => URL.revokeObjectURL(url), 0)
   })
 }
+function resetPreview() {
+  const previous = previewSession
+  previewSession = undefined
+  previous?.cancel()
+  preview.value = { kind: 'idle' }
+}
+async function loadPreview() {
+  const file = selectedFile.value
+  if (
+    !file ||
+    !isU1.value ||
+    !props.enabled ||
+    fileActionBusy.value ||
+    previewUnavailable.value
+  )
+    return
+
+  const request = createFilesSession({
+    connect: (signal) => props.connect(signal),
+    available: () => props.enabled,
+    files: () => {},
+    changed: (state) => {
+      if (previewSession === request && state.kind === 'error')
+        preview.value = {
+          kind: 'error',
+          message: 'Não foi possível obter o arquivo pela conexão direta.',
+        }
+    },
+  })
+  previewSession = request
+  preview.value = { kind: 'loading' }
+  try {
+    await request.download(props.printerKey, file.name, async (received) => {
+      const bytes = await received.arrayBuffer()
+      if (previewSession !== request) return
+      if (bytes.byteLength > MAX_PRINTER_DOWNLOAD_BYTES) {
+        preview.value = {
+          kind: 'error',
+          message: 'O arquivo excede o limite da prévia.',
+        }
+        return
+      }
+      let text = ''
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      } catch {
+        // An unreadable UTF-8 file is handled by the same G-code check below.
+      }
+      const lines = text.split(/\r\n|\r|\n/).map((line) => line.trimStart())
+      if (
+        /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text) ||
+        !lines.some((line) => /^[GMT]\d+(?:\s|;|$)/.test(line))
+      ) {
+        preview.value = {
+          kind: 'error',
+          message: 'O arquivo não contém G-code de texto válido.',
+        }
+        return
+      }
+      const result = u1TopView(lines)
+      if (result.kind !== 'preview') {
+        preview.value = {
+          kind: 'error',
+          message:
+            result.kind === 'empty'
+              ? 'O G-code não contém camadas com trajetórias que a prévia possa mostrar.'
+              : result.reason === 'limit-exceeded'
+                ? 'O G-code excede os limites de processamento da prévia.'
+                : 'O G-code contém dados inválidos para a prévia.',
+        }
+        return
+      }
+      const slicer = readU1SlicerTools(lines, {})
+      preview.value =
+        slicer.kind === 'ok'
+          ? {
+              kind: 'ready',
+              geometry: result.preview,
+              tools: slicer.metadata.usedTools,
+            }
+          : {
+              kind: 'error',
+              message: 'O G-code excede os limites de processamento da prévia.',
+            }
+    })
+  } finally {
+    if (previewSession === request) previewSession = undefined
+  }
+}
 function upload(event: Event) {
   const input = event.currentTarget as HTMLInputElement
   const file = input.files?.[0]
@@ -160,12 +274,31 @@ function upload(event: Event) {
   input.value = ''
 }
 watch(
+  [() => props.farmId, () => props.agentId, () => props.printerKey],
+  () => {
+    resetPreview()
+    session.cancel()
+    directory.value = ''
+    entries.value = []
+    selected.value = ''
+    query.value = ''
+    status.value = { kind: 'idle' }
+  },
+  { flush: 'sync' },
+)
+watch([selectedFile, isU1, () => props.enabled], resetPreview, {
+  flush: 'sync',
+})
+watch(
   () => props.enabled,
   (enabled) => {
     if (!enabled) session.cancel()
   },
 )
-onBeforeUnmount(session.cancel)
+onBeforeUnmount(() => {
+  resetPreview()
+  session.cancel()
+})
 </script>
 
 <template>
@@ -231,7 +364,7 @@ onBeforeUnmount(session.cancel)
     <p>
       <button
         type="button"
-        :disabled="!enabled || busy || !selected || downloadTooLarge"
+        :disabled="!enabled || fileActionBusy || !selected || downloadTooLarge"
         @click="download(false)"
       >
         Baixar arquivo
@@ -239,17 +372,46 @@ onBeforeUnmount(session.cancel)
       <button
         v-if="libraryAvailable"
         type="button"
-        :disabled="!enabled || busy || !selected || downloadTooLarge"
+        :disabled="!enabled || fileActionBusy || !selected || downloadTooLarge"
         @click="download(true)"
       >
         Salvar na biblioteca
       </button>
+      <button
+        v-if="isU1"
+        type="button"
+        :disabled="
+          !enabled || fileActionBusy || !selectedFile || !!previewUnavailable
+        "
+        @click="loadPreview"
+      >
+        Prévia do G-code
+      </button>
     </p>
+    <template v-if="isU1">
+      <p role="status">
+        {{
+          previewUnavailable ||
+          (preview.kind === 'loading'
+            ? 'Carregando prévia…'
+            : preview.kind === 'error'
+              ? preview.message
+              : preview.kind === 'ready'
+                ? 'Prévia carregada.'
+                : '')
+        }}
+      </p>
+      <U1FilePreview
+        v-if="preview.kind === 'ready'"
+        :geometry="preview.geometry"
+        :tools="preview.tools"
+      />
+    </template>
     <p v-if="downloadTooLarge">
       O arquivo excede o limite de {{ MAX_PRINTER_DOWNLOAD_BYTES / 1024 }} KiB
       para baixar ou salvar na biblioteca.
     </p>
-    <fieldset :disabled="!canEdit || !enabled || busy">
+    <fieldset :disabled="!canEdit || !enabled || fileActionBusy">
       <legend>Organizar arquivos</legend>
       <label
         >Nome da nova pasta <input v-model="folder" maxlength="255"
@@ -287,7 +449,7 @@ onBeforeUnmount(session.cancel)
         Excluir arquivo
       </button>
     </fieldset>
-    <fieldset :disabled="!canPrint || !enabled || busy">
+    <fieldset :disabled="!canPrint || !enabled || fileActionBusy">
       <legend>Impressão</legend>
       <label v-if="!directory"
         >Enviar arquivo

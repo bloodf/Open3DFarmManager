@@ -1,4 +1,11 @@
+import { closeSync, openSync, realpathSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import { chromium, type Browser, type LaunchOptions } from '@playwright/test'
+
+const temporaryDirectoryHandles = new Map<string, number>()
+process.once('exit', () => {
+  for (const handle of temporaryDirectoryHandles.values()) closeSync(handle)
+})
 
 export type BrowserOptions = LaunchOptions & {
   browserName?: 'chromium'
@@ -29,7 +36,32 @@ export function browserOptions<T extends object = BrowserOptions>(
     options.channel = 'chrome'
   }
 
-  return Object.assign(options, overrides) as BrowserOptions & T
+  const result = Object.assign(options, overrides) as BrowserOptions & T
+  // Chrome creates a Unix socket under TMPDIR, whose path has a short limit.
+  // On Linux, /proc provides a shorter spelling of the same directory.
+  const env = result.env ?? process.env
+  const temporaryDirectory = env.TMPDIR
+  if (
+    process.platform === 'linux' &&
+    temporaryDirectory &&
+    isAbsolute(temporaryDirectory)
+  ) {
+    try {
+      const directory = realpathSync(temporaryDirectory)
+      let handle = temporaryDirectoryHandles.get(directory)
+      if (handle === undefined) {
+        handle = openSync(directory, 'r')
+        temporaryDirectoryHandles.set(directory, handle)
+      }
+      const alias = `/proc/${process.pid}/fd/${handle}`
+      if (alias.length < temporaryDirectory.length) {
+        result.env = { ...env, TMPDIR: alias }
+      }
+    } catch {
+      // Leave an invalid or inaccessible TMPDIR for the caller to diagnose.
+    }
+  }
+  return result
 }
 
 /**

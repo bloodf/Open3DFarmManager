@@ -54,13 +54,19 @@ export function canonicalOrigin(value: unknown): string | null {
 
 async function boundedText(response: Response): Promise<string> {
   const declared = Number(response.headers.get('content-length') ?? 0)
-  if (declared > MAX_BODY) throw new SourceError('source-too-large')
+  if (declared > MAX_BODY) {
+    await response.body?.cancel().catch(() => {})
+    throw new SourceError('source-too-large')
+  }
   const reader = response.body?.getReader()
   if (!reader) throw new SourceError('source-invalid')
   const chunks: Uint8Array[] = []
   let size = 0
   for (;;) {
-    const { done, value } = await reader.read()
+    // A timeout or dropped connection mid-body is not a malformed answer.
+    const { done, value } = await reader.read().catch(() => {
+      throw new SourceError('source-unavailable')
+    })
     if (done) break
     size += value.byteLength
     if (size > MAX_BODY) {

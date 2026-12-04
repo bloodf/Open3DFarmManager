@@ -71,7 +71,10 @@ function threeMfMetadata(project: ThreeMfProject): PrintFileMetadata {
       printerProfile: project.printerProfile,
       estimatedTimeSeconds: plate?.estimatedTimeSeconds,
       thumbnail: plate?.thumbnail,
-      objectCount: plate?.objects.filter((o) => !o.skipped).length,
+      // No declared objects is unknown, not zero: the G-code count stands.
+      objectCount: plate?.objects.length
+        ? plate.objects.filter((o) => !o.skipped).length
+        : undefined,
     }),
     ...(tools.length
       ? { tools }

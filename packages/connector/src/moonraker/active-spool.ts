@@ -79,5 +79,10 @@ export async function readMoonrakerActiveSpoolId(input: {
     !Object.hasOwn(result, 'spool_id')
   )
     throw new Error('Invalid Moonraker active spool')
-  return parseMoonrakerActiveSpoolId(body)
+  const spoolId = parseMoonrakerActiveSpoolId(body)
+  // A malformed identity is unknown, not "no spool". 0 still means none.
+  const raw: unknown = Reflect.get(result, 'spool_id')
+  if (spoolId === null && raw !== null && raw !== 0)
+    throw new Error('Invalid Moonraker active spool')
+  return spoolId
 }

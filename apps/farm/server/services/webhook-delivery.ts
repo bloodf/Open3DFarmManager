@@ -153,6 +153,9 @@ export async function sendWebhook(delivery: WebhookDelivery) {
       },
     )
     outbound.on('error', () => resolve(false))
+    // A protocol upgrade closes the request without a response or an error, and
+    // the abort signal cannot fail it afterwards.
+    outbound.on('close', () => resolve(false))
     outbound.end(delivery.body)
   })
 }

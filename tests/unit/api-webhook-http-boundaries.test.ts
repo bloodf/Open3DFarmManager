@@ -43,7 +43,7 @@ function principal(
 /** In-memory double that, like the real store, matches rows by owner. */
 function fakeStore() {
   const subscription = randomUUID()
-  const rows = new Map([[subscription, owner]])
+  const rows = new Map<string, string>([[subscription, owner]])
   const store = {
     list: vi.fn<Store['list']>(async () => ({ data: [], nextCursor: null })),
     sandbox: vi.fn<Store['sandbox']>(async () => false),

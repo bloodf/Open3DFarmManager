@@ -353,7 +353,10 @@ describe('frozen version snapshots', () => {
       const again = (pinned?: boolean) =>
         method === 'link'
           ? store.link(sha('pin me'), rewrite, pinned)
-          : store.put(bytes('pin me'), { meta: rewrite, pinned })
+          : store.put(bytes('pin me'), {
+              meta: rewrite,
+              ...(pinned === undefined ? {} : { pinned }),
+            })
       const expected = (pinned: boolean) => [
         expect.objectContaining({
           name: 'original.gcode',

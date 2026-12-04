@@ -1,0 +1,13 @@
+SPDX-License-Identifier: GPL-3.0-only
+
+Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee.
+Source: https://github.com/bloodf/embedder/blob/cd06ce1b4120f8e991b632108892edbef760eaee/src/embedder/session.py#L380-L387
+Licensed under GNU GPL version 3. See LICENSE.
+
+The port resolves grade and surface independently using request fields, then
+validated Settings, then the upstream defaults. Explicit null and undefined
+are refused with bad_request. Upstream treats Python None as missing.
+
+The accepted names mirror the magnet-grade and fridge-surface factor keys in
+embedder-fridge-targets.ts. Factor values and force calculations live in that
+existing port.

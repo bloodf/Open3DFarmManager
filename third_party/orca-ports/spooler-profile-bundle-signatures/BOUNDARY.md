@@ -1,0 +1,3 @@
+The port receives generated profile values, optional state text, and an enumerated snapshot of regular files as bytes. The caller owns directory traversal, reading, writing, and reloads. A null bundle means the directory is absent; an empty list means it exists but contains no files. The port does not install or authorize anything.
+
+The bounded interface refuses duplicate or unsafe paths, oversized inputs, deeply nested values, and numbers outside safe integers. This deliberately narrower JSON domain avoids changing Python's float serialization. State hashes with unsupported truthy types are refused rather than approximating Python's string conversion.

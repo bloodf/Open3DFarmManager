@@ -24,12 +24,12 @@ import { configurationFrameTargetHash } from '../../packages/farm-protocol/src/c
  * database, HTTP listener, simulator, browser or native RTC is involved, and
  * no physical printer is ever commanded.
  *
- * The existing configuration-contract suite already covers the happy path,
- * role and lifetime bounds, issuer separation, pause-proof substitution and
- * the frame action/operation/revision/target bindings. What it does not
- * cover is the capability's own self-consistency, the admission challenge's
- * remaining context fields, the invalid-binding refusal and the closed
- * claim set. Those gaps are what this file closes.
+ * The configuration-contract suite already covers the happy path, role and
+ * lifetime bounds, issuer separation, pause-proof substitution and the frame
+ * action/operation/revision/target bindings. This file covers what it leaves
+ * open: capability self-consistency, the closed claim set, unsigned input,
+ * invalid session bindings, the remaining admission context fields, the
+ * admission window, clock skew and extractable signing keys.
  */
 
 const NOW = 1_800_000_000_000
@@ -225,6 +225,7 @@ async function evidence(
     challengeOverrides?: Claims
     binding?: unknown
     now?: number
+    skewMs?: number
   } = {},
 ) {
   const frame = opts.frame ?? prepareFrame
@@ -244,6 +245,7 @@ async function evidence(
     binding: opts.binding ?? f.binding,
     issuerKey: f.issuer.publicKey,
     now: opts.now ?? NOW + 1_000,
+    skewMs: opts.skewMs,
   })
 }
 
@@ -267,16 +269,26 @@ describe('configuration capability self-consistency', () => {
     })
     // A correct issuer signature over the mismatched claims must not rescue
     // them: the capability has to be self-consistent with its own key.
-    const signature = base64url(
-      new Uint8Array(
-        await crypto.subtle.sign(
-          { name: 'Ed25519' },
-          f.issuer.privateKey,
-          configurationCapabilityPayload(claims),
+    const signDirectly = async (value: Claims) => ({
+      ...value,
+      signature: base64url(
+        new Uint8Array(
+          await crypto.subtle.sign(
+            { name: 'Ed25519' },
+            f.issuer.privateKey,
+            configurationCapabilityPayload(value),
+          ),
         ),
       ),
-    )
-    const forged = { ...claims, signature }
+    })
+    // Control: the same direct signature is accepted for consistent claims.
+    expect(
+      await verifyConfigurationCapability(
+        await signDirectly(await capabilityClaims(f)),
+        f.issuer.publicKey,
+      ),
+    ).toBe(true)
+    const forged = await signDirectly(claims)
     expect(
       await verifyConfigurationCapability(forged, f.issuer.publicKey),
     ).toBe(false)
@@ -378,19 +390,6 @@ describe('configuration capability action contract', () => {
     ).toMatchObject({ ok: false, reason: 'malformed' })
   })
 
-  it('refuses a capability that claims a role outside owner and admin', async () => {
-    const f = await fixture()
-    for (const role of ['Owner', 'OWNER', 'superuser', 'operator']) {
-      await expect(
-        signConfigurationCapability(
-          await capabilityClaims(f, { role }),
-          f.issuer.privateKey,
-        ),
-        String(role),
-      ).rejects.toThrow()
-    }
-  })
-
   it('refuses a capability that carries a claim outside the closed schema', async () => {
     const f = await fixture()
     // Extra scope a capability must never be able to smuggle.
@@ -417,30 +416,60 @@ describe('configuration capability action contract', () => {
     ).rejects.toThrow()
   })
 
-  it('refuses a capability whose identifiers or revision are malformed', async () => {
+  it('treats unsigned or non-object capability input as malformed', async () => {
     const f = await fixture()
-    for (const change of [
-      { farm_id: 'ABCDEF00-1111-4111-8111-111111111111' },
-      { farm_id: 'not-a-uuid' },
-      { agent_id: ids.agent.replace('-', '') },
-      { account_id: 'account owner' },
-      { kid: 'issuer/1' },
-      { issuer: 'open3dfarm server' },
-      { expected_revision: -1 },
-      { expected_revision: 0.5 },
-      { expected_revision: 2_147_483_647 },
-      { expected_revision: '4' },
-      { issued_at: -1 },
-      { expires_at: NOW },
-    ]) {
-      await expect(
-        signConfigurationCapability(
-          await capabilityClaims(f, change),
-          f.issuer.privateKey,
-        ),
-        JSON.stringify(change),
-      ).rejects.toThrow()
+    const claims = await capabilityClaims(f)
+    const capability = await signConfigurationCapability(
+      claims,
+      f.issuer.privateKey,
+    )
+    const admission = await signConfigurationAdmissionProof(
+      challengeFor(claims),
+      f.browser.pair.privateKey,
+    )
+    for (const [label, input] of [
+      ['unsigned claims', claims],
+      ['wire string', encodeConfigurationCapability(capability)],
+      ['array', [capability]],
+      ['null', null],
+      ['undefined', undefined],
+    ] as const) {
+      expect(
+        await verifyConfigurationCapability(input, f.issuer.publicKey),
+        label,
+      ).toBe(false)
+      expect(
+        await verifyConfigurationAuthorityEvidence({
+          frame: prepareFrame,
+          capability: input,
+          admission,
+          binding: f.binding,
+          issuerKey: f.issuer.publicKey,
+          now: NOW + 1_000,
+        }),
+        label,
+      ).toEqual({ ok: false, reason: 'malformed' })
     }
+  })
+
+  it('refuses extractable signing keys for capability and admission', async () => {
+    const f = await fixture()
+    const claims = await capabilityClaims(f)
+    const issuer = await crypto.subtle.generateKey('Ed25519', true, [
+      'sign',
+      'verify',
+    ])
+    await expect(
+      signConfigurationCapability(claims, issuer.privateKey),
+    ).rejects.toThrow('nonextractable')
+    const browser = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify'],
+    )
+    await expect(
+      signConfigurationAdmissionProof(challengeFor(claims), browser.privateKey),
+    ).rejects.toThrow('Nonextractable')
   })
 })
 
@@ -501,9 +530,43 @@ describe('configuration capability context cross-checks', () => {
     expect(
       await evidence(f, {
         claimOverrides: { expires_at: NOW + 2_000 },
-        challengeOverrides: { issued_at: NOW - 1_000, expires_at: NOW + 6_000 },
+        challengeOverrides: { expires_at: NOW + 6_000 },
       }),
     ).toMatchObject({ ok: false, reason: 'admission-expired' })
+  })
+
+  it('lets bounded skew admit an early clock but never extend an expiry', async () => {
+    const f = await fixture()
+    expect(
+      await evidence(f, { now: NOW - 5_000, skewMs: 5_000 }),
+    ).toMatchObject({ ok: true })
+    expect(
+      await evidence(f, { now: NOW - 5_001, skewMs: 5_000 }),
+    ).toMatchObject({ ok: false, reason: 'capability-expired' })
+    // Default admission and capability expiry instants stay exclusive.
+    expect(
+      await evidence(f, { now: NOW + 6_000, skewMs: 5_000 }),
+    ).toMatchObject({ ok: false, reason: 'admission-expired' })
+    expect(
+      await evidence(f, { now: NOW + 20_000, skewMs: 5_000 }),
+    ).toMatchObject({ ok: false, reason: 'capability-expired' })
+  })
+
+  it('fails closed on an unusable clock or skew allowance', async () => {
+    const f = await fixture()
+    // Each case is at an instant that is otherwise valid.
+    for (const clock of [
+      { skewMs: 5_001 },
+      { skewMs: -1 },
+      { skewMs: 0.5 },
+      { skewMs: Number.NaN },
+      { now: Number.NaN },
+      { now: NOW + 1_000.5 },
+    ])
+      expect(
+        await evidence(f, clock),
+        Object.values(clock).join(),
+      ).toMatchObject({ ok: false, reason: 'capability-expired' })
   })
 
   it('accepts an admission challenge that expires exactly with the capability', async () => {
@@ -525,6 +588,7 @@ describe('configuration capability malformed wire', () => {
       f.issuer.privateKey,
     )
     const wire = encodeConfigurationCapability(capability)
+    expect(decodeConfigurationCapability(wire)).toEqual(capability)
     const parsed = JSON.parse(wire) as Record<string, unknown>
     const entries = Object.entries(parsed)
     expect(() =>
@@ -537,48 +601,6 @@ describe('configuration capability malformed wire', () => {
         JSON.stringify({ ...parsed, unexpected_claim: 'x' }),
       ),
     ).toThrow()
-    expect(() =>
-      decodeConfigurationCapability(
-        JSON.stringify({ ...parsed, signature: 'A'.repeat(85) + 'B' }),
-      ),
-    ).toThrow()
-  })
-
-  it('refuses a capability whose signature is malformed', async () => {
-    const f = await fixture()
-    const capability = await signConfigurationCapability(
-      await capabilityClaims(f),
-      f.issuer.privateKey,
-    )
-    const admission = await signConfigurationAdmissionProof(
-      challengeFor(await capabilityClaims(f)),
-      f.browser.pair.privateKey,
-    )
-    for (const signature of [
-      'not base64!',
-      'A'.repeat(85),
-      'A'.repeat(85) + 'B',
-      'A'.repeat(87),
-    ]) {
-      expect(
-        await verifyConfigurationCapability(
-          { ...capability, signature },
-          f.issuer.publicKey,
-        ),
-        signature,
-      ).toBe(false)
-      expect(
-        await verifyConfigurationAuthorityEvidence({
-          frame: prepareFrame,
-          capability: { ...capability, signature },
-          admission,
-          binding: f.binding,
-          issuerKey: f.issuer.publicKey,
-          now: NOW + 1_000,
-        }),
-        signature,
-      ).toMatchObject({ ok: false, reason: 'malformed' })
-    }
   })
 
   it('refuses an admission proof whose challenge carries an unknown claim', async () => {

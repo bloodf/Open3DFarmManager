@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+// Copyright (c) 2026 bloodf
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+// OuiSetpoint finite readout handling; see third_party/orca-ports/orca-motion-panel/LICENSE.
 import { formatNumber } from '../../utils/ui-format.ts'
 /** Pure helpers of the motion panel: steps, labels and readout text. */
 
@@ -33,6 +36,13 @@ export function positionText(
       ? 'Indisponível'
       : mmText(value)
   }`
+}
+
+/** A missing or non-finite source reading must never look like a reported zero. */
+export function factorText(value: number | undefined): string {
+  return value === undefined || !Number.isFinite(value)
+    ? 'Indisponível'
+    : `${number(value)} %`
 }
 
 /** Axes known not to be homed; empty when the printer reports nothing. */

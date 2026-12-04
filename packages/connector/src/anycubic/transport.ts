@@ -5,6 +5,16 @@ import {
   type AnycubicPairingRequired,
   type PinMismatch,
 } from './tls-trust.ts'
+// GPL-3.0-only helper ported from bloodf/kobracontrol (see its header).
+import {
+  KOBRA_POLL_EVERY_MS,
+  kobraCountRefusal,
+  kobraDelayAfterSession,
+  kobraNextRetryDelay,
+  kobraPollQueries,
+  kobraReadRequest,
+} from './orca-connection-policy.ts'
+import { anycubicLanModel } from './models.ts'
 
 export interface AnycubicLanClientOptions {
   host: string
@@ -71,10 +81,21 @@ export function createAnycubicLanClient(options: AnycubicLanClientOptions) {
       /^[A-Za-z]+\/report$/.test(value.slice(prefix.length))
     )
   }
+  const modelId = serial.split('/')[0]!
+  // `models.ts` models answer on the `web` topic their reference validated;
+  // the slicer-topic poll stays off for them and their reports stay pushed.
+  const polls = anycubicLanModel(modelId) === undefined
   let stopped = false
   let retries = 0
   let inflight = 0
   let timer: ReturnType<typeof setTimeout> | undefined
+  let poll: ReturnType<typeof setInterval> | undefined
+  // Reconnect pacing: the delay grows after each failed attempt and starts
+  // again only after a stable session or an operator retry.
+  let delay = limits.reconnectDelayMs
+  let openedAt: number | undefined
+  let refusals = 0
+  let held = false
   let settle: () => void = () => {}
   const done = new Promise<void>((resolve) => {
     settle = resolve
@@ -140,6 +161,9 @@ export function createAnycubicLanClient(options: AnycubicLanClientOptions) {
     if (stopped) return done
     stopped = true
     clearTimeout(timer)
+    clearInterval(poll)
+    timer = poll = undefined
+    held = false
     signal.removeEventListener('abort', close)
     client.end(true, {}, () => {
       try {
@@ -168,13 +192,32 @@ export function createAnycubicLanClient(options: AnycubicLanClientOptions) {
       }
       if (stopped) return
       retries = 0
+      refusals = 0
+      openedAt = performance.now()
       try {
         onConnection('connected')
       } catch {
         void close()
+        return
       }
+      // Read-only snapshot, then read-only polls. Nothing else is published.
+      if (!polls) return
+      ask(true)
+      clearInterval(poll)
+      poll = setInterval(() => ask(false), KOBRA_POLL_EVERY_MS)
     })
   })
+  function ask(initial: boolean) {
+    if (stopped || !client.connected) return
+    // The print state lives in the report decoder, not here, so the periodic
+    // poll leaves out print/query; the login snapshot still asks it.
+    for (const query of kobraPollQueries(initial, false)) {
+      const request = kobraReadRequest(serial, query)
+      // QoS 0 and fire-and-forget: a lost read is simply asked again at the
+      // next poll, never retried.
+      client.publish(request.topic, request.payload, { qos: 0, retain: false })
+    }
+  }
   client.on('packetreceive', (packet) => {
     if (
       packet.cmd === 'publish' &&
@@ -192,6 +235,8 @@ export function createAnycubicLanClient(options: AnycubicLanClientOptions) {
     }
   })
   client.on('close', () => {
+    clearInterval(poll)
+    poll = undefined
     if (stopped) return
     try {
       onConnection('disconnected')
@@ -199,16 +244,53 @@ export function createAnycubicLanClient(options: AnycubicLanClientOptions) {
       void close()
       return
     }
+    if (openedAt !== undefined) {
+      delay = kobraDelayAfterSession(
+        openedAt,
+        performance.now(),
+        delay,
+        limits.reconnectDelayMs,
+      )
+      openedAt = undefined
+    } else {
+      const counted = kobraCountRefusal(modelId, refusals)
+      refusals = counted.refusals
+      if (counted.held) {
+        // Another app holds this one-client printer: wait for retry().
+        held = true
+        return
+      }
+    }
     if (retries++ >= limits.maxReconnects) {
       void close()
       return
     }
-    timer = setTimeout(() => {
-      if (!stopped) client.reconnect()
-    }, limits.reconnectDelayMs)
+    schedule(delay)
+    delay = kobraNextRetryDelay(delay)
   })
+  function schedule(ms: number) {
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      timer = undefined
+      if (!stopped) client.reconnect()
+    }, ms)
+  }
+  /**
+   * Operator retry: ends a hold or a pending backoff wait and connects again
+   * at once, with the delay started over. Reads only; it never resends a
+   * command. Returns false when nothing was waiting.
+   */
+  function retry() {
+    if (stopped || (!held && timer === undefined)) return false
+    held = false
+    refusals = 0
+    retries = 0
+    delay = limits.reconnectDelayMs
+    schedule(0)
+    return true
+  }
   signal.addEventListener('abort', close, { once: true })
   if (signal.aborted) void close()
   else client.connect()
-  return { done, close }
+  return { done, close, retry, held: () => held }
 }

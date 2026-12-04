@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { PrinterState } from './state.ts'
 import { SpoolInventory } from './inventory.ts'
+import { isWellFormedJsonString } from './string-bounds.ts'
 
 import {
   DiscoveryPrinter,
@@ -26,11 +27,20 @@ export type DiscoveryResults = z.infer<typeof DiscoveryResults>
 export const MAX_HEARTBEAT_HEALTH_BYTES = 32 * 1024
 
 const counter = z.number().int().nonnegative()
-const measurement = z.number().nonnegative().nullable()
+/**
+ * The link health of one printer. A heartbeat row and a printer state carry
+ * the same link health, so both read the same contract: an error code stays a
+ * code, and every text stays well-formed Unicode the wire can carry.
+ */
+const linkHealth = PrinterState.shape.linkHealth.unwrap()
 export const HeartbeatHealth = z
   .strictObject({
     connector: z.strictObject({
-      version: z.string().min(1).max(64),
+      version: z
+        .string()
+        .min(1)
+        .max(64)
+        .refine(isWellFormedJsonString, 'Invalid Unicode'),
       uptimeMs: counter,
       queueBacklog: counter,
       /** Records the Connector dropped because the server refused them. */
@@ -43,12 +53,7 @@ export const HeartbeatHealth = z
       .array(
         z.strictObject({
           printerKey: PrinterState.shape.printerKey,
-          state: z.enum(['connected', 'reconnecting', 'offline']),
-          lastSuccessAt: counter.nullable(),
-          p50Ms: measurement,
-          p95Ms: measurement,
-          reconnects: counter,
-          lastErrorCode: z.string().max(64).nullable(),
+          ...linkHealth.shape,
         }),
       )
       .max(100),

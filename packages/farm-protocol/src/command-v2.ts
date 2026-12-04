@@ -1,4 +1,9 @@
-import { ExtendedControlAction, ControlArguments } from './control-actions.ts'
+import {
+  ExtendedControlAction,
+  ControlArguments,
+  GCODE_LINE_MAX_BYTES,
+  LibraryPrintArgs,
+} from './control-actions.ts'
 import { z } from 'zod'
 import { canonicalize } from './canonical.ts'
 import { parseBoundedJson } from './json.ts'
@@ -61,6 +66,16 @@ export const SignedCommandV2 = z
 export type SignedCommandV2 = z.infer<typeof SignedCommandV2>
 export const CommandV2 = UnsignedCommandV2
 export type CommandV2 = UnsignedCommandV2
+// Parser limits sized to the widest shape the schema accepts: a print start
+// with a full AMS mapping and a full-length G-code line. The schema still
+// decides what is valid.
+const AMS_MAPPING_MAX_ENTRIES = 64 // AmsMapping's maximum length
+const MAX_COMMAND_V2_VALUES =
+  1 + // root object
+  Object.keys(fields).length +
+  1 + // sig
+  Object.keys(LibraryPrintArgs.shape).length +
+  AMS_MAPPING_MAX_ENTRIES
 export function encodeCommandV2(input: unknown): string {
   const wire = canonicalize(SignedCommandV2.parse(input))
   if (new TextEncoder().encode(wire).byteLength > MAX_COMMAND_V2_WIRE_BYTES)
@@ -74,8 +89,8 @@ export function decodeCommandV2(wire: unknown): SignedCommandV2 {
     parseBoundedJson(wire, {
       maxBytes: MAX_COMMAND_V2_WIRE_BYTES,
       maxDepth: 4,
-      maxValues: 32,
-      maxStringChars: 255,
+      maxValues: MAX_COMMAND_V2_VALUES,
+      maxStringChars: GCODE_LINE_MAX_BYTES,
     }),
   )
   if (encodeCommandV2(parsed) !== wire)

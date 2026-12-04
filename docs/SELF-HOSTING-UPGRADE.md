@@ -90,3 +90,26 @@ Keep all backups and volumes. Restoring the dump discards writes made after the 
 
 4. Select the previous immutable application release and apply its pending migrations. Reconcile accounts, memberships, Connector and integration credentials, and revocations changed since the backup. Check separately managed files referenced by the restored configuration.
 5. Point the application at the restored database and configuration. Verify `/readyz`, expected data, and configuration loading. Restart only Connectors that support the restore marker. Verify a pre-backup session is rejected and its browser key is revoked. Confirm browser control remains blocked until an authenticated current key set is confirmed. Users must sign in again and register new browser keys for approval. Reopen access only after every check succeeds; on any failure, keep access closed and investigate.
+
+## Isolated rehearsal against real images
+
+The rehearsal in step 1 restores a dump into a disposable database and compares table counts and configuration checksums against the destination image. It runs against a private Compose project with its own volume and an internal network without published ports, and it never reads the production Compose file or mounts existing volumes.
+
+The real rehearsal exercises the whole path against two built images. It is opt-in and does not run in `check:all`:
+
+```sh
+npm run test:upgrade-rehearsal                       # reports skip; does not access Docker
+OPENFARM_DOCKER_REHEARSAL=1 npm run test:upgrade-rehearsal
+```
+
+Requirements: the project's Node and npm versions, Docker with Compose and Buildx, and at least 10 GiB free. The test builds `origin/main~1` and `HEAD` from Git revisions, records the full SHAs, and uses unique tags. The previous reference must be an ancestor of the checkout. It does not use production services.
+
+The test creates an account, a farm, and the owner membership through the normal `/api/auth/bootstrap` endpoint of the previous release. For the writers, it calls the backup and upgrade path in `scripts/self-host/upgrade.ts` and checks readiness and counts before and after. The images are local: the pull step checks that they exist and does not query a registry. The custom-format dump is also restored into another disposable database, and its snapshot is compared with the original.
+
+A separate volume holds a private v1 Connector collection file without real credentials. `scripts/connector-config-backup.ts` validates and copies that file for backup and restore; the test compares bytes and SHA-256 after recreating services with the current image. That service is passive: the test proves configuration persistence only, without starting collection or connecting to printers. It does not prove hardware or firmware upgrades.
+
+Each run uses its own project, internal network, volumes, tags, and BuildKit builder. Cleanup removes the services, volumes, network, tags, and builder, even on failure. It never runs a global prune. Logs and the `baseline.json`, `report.json`, and `cleanup.json` reports are written to a private directory outside the checkout; the path is printed. Set `OPENFARM_REHEARSAL_EVIDENCE` to choose that directory. If cleanup fails, the manifest is retained and the test fails.
+
+### Recorded run (15 Nov 2026)
+
+Recorded on this environment (OrbStack Docker): previous revision `bdeba78d49fc46b724f2922c5969712edd3a188b` (`origin/main~1`) and current revision `8ed8e3d8004d5fd6e1ba94c903bbe5daa014472a`, both built with the product Dockerfile on PostgreSQL 17. All 27 existing tables kept their counts (one account, one credential, one farm, one owner membership, one session, two authentication rate-limit records, one watermark; the rest were empty). The dump restored successfully into a second disposable database. Connector collection v1 configuration kept SHA-256 `29fd631b5dd188ab0ae48d8109cb75b44ef4cce3edb202b42ece82b080fa3c06`, and the restore produced identical bytes. This result applies only to these revisions and this data; it does not cover every older version or real production configuration. Both revisions precede the current upgrade and restore scripts, so this run does not qualify the procedures above.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later
+Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723 -->
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import Button from '../ui/Button.vue'
@@ -239,6 +241,20 @@ const heaterReason = computed(
     >
       <template #sistema><slot name="sistema" /></template>
       <template #painel>
+        <p
+          v-if="
+            !printStatus?.capabilities.includes('job') &&
+            !hasHeaters &&
+            !hasMotion &&
+            supportedOnly &&
+            !extrusion &&
+            !macros &&
+            !outputs &&
+            !$slots.painel
+          "
+        >
+          Nenhum painel disponível neste momento.
+        </p>
         <PrintStatusPanel
           v-if="printStatus?.capabilities.includes('job')"
           :frame="printStatus"
@@ -389,13 +405,19 @@ const heaterReason = computed(
       </template>
     </Tabs>
     <section v-if="tabs.unavailable.length" aria-labelledby="unavailable-title">
-      <h2 id="unavailable-title">Recursos indisponíveis</h2>
-      <p v-if="vendorCatalog">{{ vendorCatalog.hardwareNote }}</p>
-      <ul>
-        <li v-for="tab in tabs.unavailable" :key="tab.id">
-          <strong>{{ tab.label }}:</strong> {{ tab.reason }}
-        </li>
-      </ul>
+      <details>
+        <summary>
+          <h2 id="unavailable-title" class="printer-detail__disclosure-title">
+            Recursos indisponíveis ({{ tabs.unavailable.length }})
+          </h2>
+        </summary>
+        <p v-if="vendorCatalog">{{ vendorCatalog.hardwareNote }}</p>
+        <ul>
+          <li v-for="tab in tabs.unavailable" :key="tab.id">
+            <strong>{{ tab.label }}:</strong> {{ tab.reason }}
+          </li>
+        </ul>
+      </details>
     </section>
   </div>
 </template>
@@ -416,6 +438,9 @@ const heaterReason = computed(
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-4);
+}
+.printer-detail__disclosure-title {
+  display: inline;
 }
 .printer-detail__stop {
   font-weight: bold;

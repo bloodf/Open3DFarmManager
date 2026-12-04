@@ -1,8 +1,11 @@
 <script setup lang="ts">
+// SPDX-License-Identifier: GPL-3.0-only
+// Ported from bloodf/spooler@084e3da36b57d3cbe24fe173d6a4cb448cba7030
 import { formatWeight } from '../utils/ui-format.ts'
 import FarmSpool from './spool-art/FarmSpool.vue'
 import { resolveSpoolLevel, spoolLevelLabel } from '../utils/spool-level.ts'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { spoolMatches, stockState } from '../utils/orca-stock-browser/stock.ts'
 import {
   spoolInventoryStale,
   type FarmRow,
@@ -16,6 +19,21 @@ const props = defineProps<{
   connected: boolean
   rows: readonly FarmRow[]
 }>()
+const query = ref('')
+const material = ref('')
+const materials = computed(() =>
+  [
+    ...new Set(
+      props.items.flatMap((item) =>
+        !spoolInventoryStale(item, props.now)
+          ? (item.inventory?.spools ?? [])
+              .map((spool) => spool.material)
+              .filter((value): value is string => !!value)
+          : [],
+      ),
+    ),
+  ].sort((a, b) => a.localeCompare(b, 'pt-BR')),
+)
 const sections = computed(() =>
   props.items.map((item) => {
     const seconds = Math.floor((props.now.mono - item.received.mono) / 1000)
@@ -24,6 +42,11 @@ const sections = computed(() =>
       .map((row) => row.assignment.printerKey)
     return {
       item,
+      filtered: (item.inventory?.spools ?? []).filter(
+        (spool) =>
+          spoolMatches(spool, query.value) &&
+          (!material.value || spool.material === material.value),
+      ),
       label: names.length
         ? `Connector das impressoras ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` e mais ${names.length - 3}` : ''}`
         : 'Connector',
@@ -68,6 +91,26 @@ function grams(value: number | null) {
   <section aria-labelledby="spools-heading" class="spools">
     <h2 id="spools-heading">Estoque de filamento</h2>
     <p>Somente leitura. Os dados vêm do Spoolman, pelo Connector.</p>
+    <div
+      v-if="
+        materials.length ||
+        sections.some(
+          (section) => !section.stale && section.item.inventory?.spools.length,
+        )
+      "
+      class="filters"
+    >
+      <label>Buscar bobinas <input v-model="query" type="search" /></label>
+      <label
+        >Material
+        <select v-model="material">
+          <option value="">Todos</option>
+          <option v-for="option in materials" :key="option" :value="option">
+            {{ option }}
+          </option>
+        </select></label
+      >
+    </div>
     <div role="status">
       <p v-if="!sections.length">
         {{
@@ -97,6 +140,9 @@ function grams(value: number | null) {
           Exibindo 0 de {{ section.item.inventory.total }} bobinas. O Connector
           não pôde enviar o detalhe. Consulte o Spoolman.
         </p>
+        <p v-else-if="!section.filtered.length">
+          Nenhuma bobina corresponde aos filtros no estoque recebido.
+        </p>
         <div
           v-else
           class="scroll"
@@ -107,7 +153,7 @@ function grams(value: number | null) {
           <table>
             <caption>
               Bobinas ({{
-                section.item.inventory.spools.length
+                section.filtered.length
               }}
               de
               {{
@@ -125,10 +171,7 @@ function grams(value: number | null) {
               </tr>
             </thead>
             <tbody>
-              <tr
-                v-for="(spool, index) in section.item.inventory.spools"
-                :key="index"
-              >
+              <tr v-for="(spool, index) in section.filtered" :key="index">
                 <th scope="row">{{ spool.name ?? 'Sem nome' }}</th>
                 <td>{{ spool.material ?? 'Indisponível' }}</td>
                 <td>
@@ -148,7 +191,16 @@ function grams(value: number | null) {
                 </td>
                 <td>{{ grams(spool.remainingGrams) }}</td>
                 <td>{{ spool.location ?? 'Sem local' }}</td>
-                <td>{{ spool.archived ? 'Arquivada' : 'Ativa' }}</td>
+                <td>
+                  {{ spool.archived ? 'Arquivada' : 'Ativa' }} ·
+                  {{
+                    stockState(spool.remainingGrams) === 'empty'
+                      ? 'Vazia'
+                      : stockState(spool.remainingGrams) === 'unknown'
+                        ? 'Estoque desconhecido'
+                        : 'Com filamento'
+                  }}
+                </td>
               </tr>
             </tbody>
           </table>
@@ -168,6 +220,15 @@ function grams(value: number | null) {
 <style scoped>
 .spools {
   margin-bottom: 1.5rem;
+}
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+.filters label {
+  display: grid;
+  gap: 0.25rem;
 }
 .scroll {
   overflow-x: auto;

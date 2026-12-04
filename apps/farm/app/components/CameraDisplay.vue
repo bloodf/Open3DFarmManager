@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import {
+  cameraPictureState,
   createCameraDisplaySession,
   type CameraDisplayState,
 } from '../utils/camera-display.ts'
@@ -9,6 +10,7 @@ import {
 const props = defineProps<{
   stream: MediaStream | null
   printerName?: string
+  unavailableMessage?: string
 }>()
 const video = ref<HTMLVideoElement | null>(null)
 const state = ref<CameraDisplayState>('closed')
@@ -63,7 +65,8 @@ const view = computed(() => {
   if (props.stream && !started.value) return 'paused'
   if (state.value === 'loading') return 'loading'
   if (state.value === 'error') return 'error'
-  if (state.value === 'closed') return 'unavailable'
+  if (cameraPictureState(state.value, !!props.stream) === 'closed')
+    return 'unavailable'
   return 'live'
 })
 </script>
@@ -132,7 +135,9 @@ const view = computed(() => {
         <template v-else-if="state === 'error'">
           Não foi possível exibir a câmera. A visualização foi encerrada.
         </template>
-        <template v-else-if="state === 'closed'">Câmera indisponível.</template>
+        <template v-else-if="state === 'closed'">{{
+          unavailableMessage ?? 'Câmera indisponível.'
+        }}</template>
         <template v-else>Câmera ao vivo.</template>
       </p>
       <!-- WCAG 2.2.2: moving content can always be stopped and shown again. -->

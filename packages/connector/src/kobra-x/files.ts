@@ -7,6 +7,7 @@ import {
 } from './context.ts'
 import { kobraXGate } from './gate.ts'
 import { isKobraXActivePhase, kobraXPrintSlots } from './facts.ts'
+import { isKobraXJobAction } from './job-actions.ts'
 import {
   refusedLocally,
   reportRefusal,
@@ -128,7 +129,12 @@ export function createKobraXFiles(context: KobraXControlContext) {
     })
   }
 
-  /** Upload over `POST /gcode_upload`. The upload is the single send of this command. */
+  /**
+   * Upload over `POST /gcode_upload` on the configured address, with the token
+   * the printer announced in this session. The upload is the single send of
+   * this command. Wire format: bloodf/OrcaSlicer@d0a76d08d3493352c6c575ee242e2d71356e400e
+   * src/slic3r/Utils/KobraXSession.cpp, `Session::upload`.
+   */
   async function upload(
     input: { filename: string; content: Blob },
     call: KobraXCall,
@@ -142,14 +148,18 @@ export function createKobraXFiles(context: KobraXControlContext) {
       facts: context.facts.get(),
     })
     if (reason) return refuse(reason)
+    // No announced token means no upload. The LAN token is never a substitute.
+    const token = context.facts.uploadToken()
+    if (!token) return refuse('upload-not-announced')
     const release = context.claim()
     if (!release) return refuse('busy')
     try {
       const form = new FormData()
-      form.append('file', input.content, input.filename)
+      form.append('filename', input.filename)
+      form.append('gcode', input.content, input.filename)
       const url = new URL('/gcode_upload', `http://${context.address}`)
       url.port = String(context.httpPort)
-      url.searchParams.set('s', context.token)
+      url.searchParams.set('s', token)
       let allowed = false
       try {
         allowed = call.beforeSend() === true
@@ -165,6 +175,10 @@ export function createKobraXFiles(context: KobraXControlContext) {
       try {
         response = await (context.fetch ?? fetch)(url, {
           method: 'POST',
+          headers: {
+            'X-File-Length': String(input.content.size),
+            'X-BBL-Client-Type': 'slicer',
+          },
           body: form,
           redirect: 'error',
           signal,
@@ -284,8 +298,11 @@ export function createKobraXFiles(context: KobraXControlContext) {
     let startedReport: KobraXReport | undefined
     let ended: KobraXReport | undefined
     const stop = context.requests.onReport((report) => {
+      // Only a job action is evidence about the job (`getSliceParam`, for
+      // one, answers something else with the same fields).
       if (
         report.type !== 'print' ||
+        !isKobraXJobAction(report.action) ||
         (report.state !== 'stoped' && report.state !== 'finished') ||
         !startedReport
       )

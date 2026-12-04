@@ -4,6 +4,8 @@ import { resolveFarmScope } from '../utils/farm-scope.ts'
 import { fetchFarmMemberships } from '../composables/useFarmMemberships.ts'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import Button from '../components/ui/Button.vue'
+import StatusBadge from '../components/ui/StatusBadge.vue'
+import { spoolmanRequirements } from '../utils/orca-onboarding-requirements/spoolman.ts'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import Skeleton from '../components/ui/Skeleton.vue'
@@ -58,6 +60,18 @@ let controller: AbortController | undefined
 
 const approved = computed(() =>
   connectors.value.filter((connector) => connector.status === 'approved'),
+)
+
+const requirements = computed(() =>
+  spoolmanRequirements({
+    approvedCount: approved.value.length,
+    canManage: canManage.value,
+    keyState: keyState.value,
+    configuredCount: settings.value.filter((setting) => setting.configured)
+      .length,
+    results: results.value,
+    checking: busy.value,
+  }),
 )
 
 function clearSecrets() {
@@ -224,24 +238,57 @@ async function submit() {
     </EmptyState>
     <p v-if="status" role="status" class="notice">{{ status }}</p>
     <div v-if="!loading && farmId && !loadError" class="layout">
-      <section class="panel" aria-labelledby="spoolman-config-heading">
-        <h2 id="spoolman-config-heading">Conectar o Spoolman</h2>
-        <p v-if="!canManage" role="status" class="notice">
-          Apenas proprietários e administradores configuram o Spoolman. Você
-          pode consultar a situação abaixo.
-        </p>
-        <SpoolmanForm
-          v-else
-          v-model:origin="origin"
-          v-model:service-id="serviceId"
-          v-model:token="token"
-          v-model:username="username"
-          v-model:password="password"
-          :busy="busy"
-          :connector-count="approved.length"
-          @submit="submit"
-        />
-      </section>
+      <div class="setup">
+        <!-- SPDX-License-Identifier: MIT -->
+        <!-- Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723 -->
+        <section
+          class="panel requirements"
+          aria-labelledby="requirements-heading"
+          :aria-busy="busy"
+        >
+          <h2 id="requirements-heading">Requisitos da configuração</h2>
+          <ul>
+            <li
+              v-for="requirement in requirements"
+              :key="requirement.name"
+              :data-status="requirement.status"
+            >
+              <div>
+                <strong>{{ requirement.name }}</strong>
+                <p>{{ requirement.detail }}</p>
+              </div>
+              <StatusBadge
+                :tone="requirement.status === 'missing' ? 'attention' : 'idle'"
+                :label="requirement.label"
+              />
+            </li>
+          </ul>
+          <Button :disabled="busy || loading" @click="load()"
+            >Atualizar requisitos</Button
+          >
+          <p>
+            Atualiza os registros da farm; não executa um novo teste de conexão.
+          </p>
+        </section>
+        <section class="panel" aria-labelledby="spoolman-config-heading">
+          <h2 id="spoolman-config-heading">Conectar o Spoolman</h2>
+          <p v-if="!canManage" role="status" class="notice">
+            Apenas proprietários e administradores configuram o Spoolman. Você
+            pode consultar a situação abaixo.
+          </p>
+          <SpoolmanForm
+            v-else
+            v-model:origin="origin"
+            v-model:service-id="serviceId"
+            v-model:token="token"
+            v-model:username="username"
+            v-model:password="password"
+            :busy="busy"
+            :connector-count="approved.length"
+            @submit="submit"
+          />
+        </section>
+      </div>
       <div class="results">
         <SpoolmanResults
           :settings="settings"
@@ -262,6 +309,36 @@ async function submit() {
   gap: var(--ops-space-4);
   align-items: start;
   min-width: 0;
+}
+.setup {
+  display: grid;
+  gap: var(--ops-space-4);
+  min-width: 0;
+}
+.requirements ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.requirements li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: start;
+  gap: var(--ops-space-2);
+  padding-block: var(--ops-space-3);
+  border-block-start: 1px solid var(--ops-border);
+}
+.requirements li div {
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+.requirements p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.requirements > button {
+  justify-self: start;
 }
 .results {
   display: grid;

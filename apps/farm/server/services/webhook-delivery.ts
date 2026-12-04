@@ -78,7 +78,7 @@ async function lookupWithTimeout(hostname: string, resolve: ResolveAddresses) {
 
 export async function resolveWebhookTarget(
   url: URL,
-  sandbox: boolean,
+  _sandbox: boolean,
   resolve: ResolveAddresses = lookup,
 ) {
   const hostname = url.hostname.replace(/^\[|\]$/g, '')
@@ -86,10 +86,7 @@ export async function resolveWebhookTarget(
     ? [{ address: hostname }]
     : await lookupWithTimeout(hostname, resolve)
   const [first] = addresses
-  if (
-    !first ||
-    (!sandbox && addresses.some(({ address }) => !publicAddress(address)))
-  )
+  if (!first || addresses.some(({ address }) => !publicAddress(address)))
     return null
   return { hostname, address: first.address }
 }

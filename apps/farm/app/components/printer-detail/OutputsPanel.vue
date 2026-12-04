@@ -1,7 +1,13 @@
+<!-- SPDX-License-Identifier: MIT
+Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723 -->
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import Button from '../ui/Button.vue'
 import { fieldText } from '../../utils/printer-detail-view.ts'
+import {
+  outputInteger,
+  showOutput,
+} from '../../utils/orca-output-actions/readout.ts'
 
 /** Same name shape the signed commands accept; the Connector checks the list. */
 const NAME = /^[A-Za-z0-9_]{1,64}$/
@@ -14,6 +20,10 @@ const props = defineProps<{
   leds?: readonly string[]
   pins?: readonly string[]
   /** False in degraded mode or while a command runs: forms stay visible but off. */
+  readings?: {
+    fan?: Record<string, { current?: number | null; target?: number | null }>
+    pin?: Record<string, { current?: number | null; target?: number | null }>
+  }
   canCommand: boolean
   /** Why the controls are off; the catalog reason when not advertised. */
   disabledReason?: string
@@ -42,15 +52,6 @@ const pinName = ref('')
 const pinPercent = ref('0')
 const note = ref('')
 
-function wholeNumber(text: string | number, min: number, max: number) {
-  const value = Number(text)
-  return fieldText(text) !== '' &&
-    Number.isInteger(value) &&
-    value >= min &&
-    value <= max
-    ? value
-    : undefined
-}
 function checkName(name: string, label: string) {
   if (NAME.test(name)) return true
   note.value = `Informe o nome ${label} usando apenas letras, números e _.`
@@ -59,7 +60,7 @@ function checkName(name: string, label: string) {
 
 function submitFan(event: Event) {
   if (disabled.value) return
-  const percent = wholeNumber(fanPercent.value, 0, 100)
+  const percent = outputInteger(fanPercent.value, 0, 100)
   if (!checkName(fanName.value, 'do ventilador')) return
   if (percent === undefined) {
     note.value = 'Informe uma velocidade inteira entre 0 e 100 %.'
@@ -74,7 +75,7 @@ function submitLed(event: Event) {
   const white =
     fieldText(ledWhite.value) === ''
       ? undefined
-      : wholeNumber(ledWhite.value, 0, 255)
+      : outputInteger(ledWhite.value, 0, 255)
   if (fieldText(ledWhite.value) !== '' && white === undefined) {
     note.value = 'Informe o branco como inteiro entre 0 e 255.'
     return
@@ -95,7 +96,7 @@ function submitLed(event: Event) {
 }
 function submitPin(event: Event) {
   if (disabled.value) return
-  const percent = wholeNumber(pinPercent.value, 0, 100)
+  const percent = outputInteger(pinPercent.value, 0, 100)
   if (!checkName(pinName.value, 'da saída')) return
   if (percent === undefined) {
     note.value = 'Informe um valor inteiro entre 0 e 100 %.'
@@ -126,6 +127,10 @@ function submitPin(event: Event) {
         @submit.prevent="submitFan($event)"
       >
         <h3 id="outputs-fan-title">Ventilador</h3>
+        <p>
+          Medido: {{ showOutput(readings?.fan?.[fanName]?.current) }} % ·
+          Solicitado: {{ showOutput(readings?.fan?.[fanName]?.target) }} %
+        </p>
         <label for="outputs-fan-name">Nome do ventilador</label>
         <input
           id="outputs-fan-name"
@@ -149,8 +154,24 @@ function submitPin(event: Event) {
           max="100"
           step="1"
           :disabled="disabled"
+          :aria-invalid="
+            fanPercent !== '' && outputInteger(fanPercent, 0, 100) === undefined
+              ? true
+              : undefined
+          "
         />
-        <Button type="submit" :disabled="disabled"
+        <span
+          v-if="
+            fanPercent !== '' && outputInteger(fanPercent, 0, 100) === undefined
+          "
+          role="status"
+          >Informe um inteiro entre 0 e 100.</span
+        >
+        <Button
+          type="submit"
+          :disabled="
+            disabled || outputInteger(fanPercent, 0, 100) === undefined
+          "
           >Aplicar ao ventilador</Button
         >
       </form>
@@ -191,8 +212,27 @@ function submitPin(event: Event) {
           max="255"
           step="1"
           :disabled="disabled"
+          :aria-invalid="
+            ledWhite !== '' && outputInteger(ledWhite, 0, 255) === undefined
+              ? true
+              : undefined
+          "
         />
-        <Button type="submit" :disabled="disabled">Aplicar ao LED</Button>
+        <span
+          v-if="
+            ledWhite !== '' && outputInteger(ledWhite, 0, 255) === undefined
+          "
+          role="status"
+          >Informe um inteiro entre 0 e 255.</span
+        >
+        <Button
+          type="submit"
+          :disabled="
+            disabled ||
+            (ledWhite !== '' && outputInteger(ledWhite, 0, 255) === undefined)
+          "
+          >Aplicar ao LED</Button
+        >
       </form>
 
       <form
@@ -201,6 +241,10 @@ function submitPin(event: Event) {
         @submit.prevent="submitPin($event)"
       >
         <h3 id="outputs-pin-title">Saída</h3>
+        <p>
+          Medido: {{ showOutput(readings?.pin?.[pinName]?.current) }} % ·
+          Solicitado: {{ showOutput(readings?.pin?.[pinName]?.target) }} %
+        </p>
         <label for="outputs-pin-name">Nome da saída</label>
         <input
           id="outputs-pin-name"
@@ -225,11 +269,29 @@ function submitPin(event: Event) {
           step="1"
           :disabled="disabled"
           aria-describedby="outputs-pin-hint"
+          :aria-invalid="
+            pinPercent !== '' && outputInteger(pinPercent, 0, 100) === undefined
+              ? true
+              : undefined
+          "
         />
+        <span
+          v-if="
+            pinPercent !== '' && outputInteger(pinPercent, 0, 100) === undefined
+          "
+          role="status"
+          >Informe um inteiro entre 0 e 100.</span
+        >
         <span id="outputs-pin-hint">
           Saídas digitais aceitam 0 % (desligada) ou 100 % (ligada).
         </span>
-        <Button type="submit" :disabled="disabled">Aplicar à saída</Button>
+        <Button
+          type="submit"
+          :disabled="
+            disabled || outputInteger(pinPercent, 0, 100) === undefined
+          "
+          >Aplicar à saída</Button
+        >
       </form>
 
       <p v-if="note" role="status">{{ note }}</p>

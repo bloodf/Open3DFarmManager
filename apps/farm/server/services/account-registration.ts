@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { parseBoundedJson } from '@open3dfarmmanager/farm-protocol'
 import { createError, type RequestEvent } from 'nuxt/server'
 import {
   authenticatedSession,
@@ -106,15 +107,19 @@ export async function registerWithInvite(
   runtime: AuthRuntime,
 ) {
   const token = event.req.headers.get('x-invite-token') ?? ''
-  return await createAccount(event, runtime, async (username, hash) => {
-    let digest: string
-    try {
-      digest = resetTokenDigest(token)
-    } catch {
-      return false
-    }
-    return registrationStore(runtime).register(digest, username, hash)
-  })
+  let digest: string | undefined
+  try {
+    digest = resetTokenDigest(token)
+  } catch {
+    // Refused by the precheck, after rate limits and body validation.
+  }
+  return await createAccount(
+    event,
+    runtime,
+    async (username, hash) =>
+      registrationStore(runtime).register(digest!, username, hash),
+    () => digest !== undefined,
+  )
 }
 
 /** Authenticated farm owner mints a single-use invite; the token is returned exactly once. */
@@ -167,10 +172,13 @@ async function readInviteBody(
     throw createError({ status: 413, message: 'Solicitação muito grande.' })
   let data: unknown
   try {
-    const text = await request.text()
-    if (text.length > 1024) throw new Error()
-    data = JSON.parse(text)
-  } catch {
+    data = parseBoundedJson(await readInviteText(request), {
+      maxBytes: 1024,
+      maxDepth: 2,
+      maxValues: 3,
+    })
+  } catch (error) {
+    if (error instanceof Error && 'status' in error) throw error
     throw createError({ status: 400, message: 'Solicitação inválida.' })
   }
   if (
@@ -183,7 +191,7 @@ async function readInviteBody(
     ('email' in data &&
       (typeof data.email !== 'string' ||
         data.email.length > 254 ||
-        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email)))
+        !/^[^\s@\p{Cc}]+@[^\s@\p{Cc}]+\.[^\s@\p{Cc}]+$/u.test(data.email)))
   )
     throw createError({ status: 400, message: 'Solicitação inválida.' })
   return {
@@ -192,5 +200,29 @@ async function readInviteBody(
       'email' in data && typeof data.email === 'string'
         ? data.email.toLowerCase()
         : null,
+  }
+}
+
+/** Stops at the byte limit, so a body without content-length is never buffered whole. */
+async function readInviteText(request: Request): Promise<string> {
+  const reader = request.body?.getReader()
+  if (!reader) return ''
+  const chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    while (true) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      size += chunk.value.byteLength
+      if (size > 1024)
+        throw createError({ status: 413, message: 'Solicitação muito grande.' })
+      chunks.push(chunk.value)
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(
+      Buffer.concat(chunks),
+    )
+  } finally {
+    void reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
 }

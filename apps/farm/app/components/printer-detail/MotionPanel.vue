@@ -48,8 +48,8 @@ const emit = defineEmits<{
 const step = ref(String(JOG_STEPS_MM[1]))
 const feed = ref(String(JOG_FEEDS_MM_MIN[2]))
 const babystep = ref(String(BABYSTEP_STEPS_MM[1]))
-const speed = ref(String(props.speedPct ?? 100))
-const flow = ref(String(props.flowPct ?? 100))
+const speed = ref(String(props.speedPct ?? ''))
+const flow = ref(String(props.flowPct ?? ''))
 const editedFactors = { speed: false, flow: false }
 watch(
   () => [props.speedPct, props.flowPct] as const,

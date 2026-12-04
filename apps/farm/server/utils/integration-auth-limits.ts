@@ -29,15 +29,21 @@ export class IntegrationLimits {
     }
     const elapsed = Math.max(0, now - bucket.updatedAt)
     bucket.tokens = Math.min(limit, bucket.tokens + (elapsed * limit) / 60_000)
-    bucket.updatedAt = now
+    // Never move the refill watermark back: that time would be credited twice.
+    bucket.updatedAt = Math.max(bucket.updatedAt, now)
     const allowed = bucket.tokens >= 1
     if (allowed) bucket.tokens -= 1
+    // Seconds before refill resumes when the clock is behind the watermark.
+    const lag = (bucket.updatedAt - now) / 1_000
+    // A token already stored is spendable without waiting for the watermark.
+    const wait =
+      bucket.tokens >= 1 ? 0 : lag + ((1 - bucket.tokens) * 60) / limit
     return {
       allowed,
       limit,
       remaining: Math.floor(bucket.tokens),
-      reset: Math.ceil(((limit - bucket.tokens) * 60) / limit),
-      retry: Math.max(1, Math.ceil(((1 - bucket.tokens) * 60) / limit)),
+      reset: Math.ceil(lag + ((limit - bucket.tokens) * 60) / limit),
+      retry: Math.max(1, Math.ceil(wait)),
     }
   }
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Sql } from 'postgres'
+import { controlRoleAllowed } from '../../../../../packages/farm-protocol/src/control-actions.ts'
 import { PrintFileMetadata } from '../../../../../packages/shared/src/print-file/metadata.ts'
 import {
   evaluateSession,
@@ -17,10 +18,24 @@ import {
   type StorageMode,
   type StorageUsage,
 } from './quota.ts'
+import {
+  normalizeItemMetadataPatch,
+  readItemMetadata,
+  updateItemMetadata,
+  validTag,
+  type ItemMetadataPatch,
+  type LibraryItemMetadata,
+} from './item-metadata.ts'
 import { DEFAULT_RETENTION_DAYS, lockLibraryBlob } from './retention.ts'
+import {
+  isLibraryVersionInUse,
+  softDeleteLibraryVersion,
+} from './version-delete.ts'
 
 export { DEFAULT_QUOTA_BYTES } from './quota.ts'
 export { DEFAULT_RETENTION_DAYS }
+export { MAX_TAG_LENGTH } from './item-metadata.ts'
+export type { LibraryItemMetadata }
 export type { StorageMode }
 export type LibraryFailure = {
   ok: false
@@ -33,6 +48,9 @@ export type LibraryFailure = {
     | 'mode-mismatch'
     | 'quota-exceeded'
     | 'storage-unavailable'
+    | 'stale-revision'
+    /** An unresolved print job uses the version (migration 0134). */
+    | 'in-use'
   /** Accessible pt-BR text for the user, when the refusal needs one (quota). */
   message?: string
 }
@@ -104,6 +122,7 @@ export interface LibraryItem {
   archived: boolean
   createdAt: number
 }
+export type UpdateItemMetadataInput = ItemMetadataPatch
 export interface AddVersionInput {
   /** Existing item to add a version to; otherwise a new item is created from `title`. */
   itemId?: string
@@ -136,6 +155,13 @@ const sha256Pattern = /^[0-9a-f]{64}$/
 const writers = ['owner', 'admin', 'operator']
 const managers = ['owner', 'admin']
 const MAX_PAGE = 100
+/** Suggestions returned when the caller does not ask for a count. */
+export const DEFAULT_TAG_SUGGESTION_LIMIT = 20
+/** Most suggestions one request may ask for. */
+export const MAX_TAG_SUGGESTION_LIMIT = 50
+
+/** Session lapsed or the clock regressed while the action ran; rejects the transaction. */
+class AuthorityLost extends Error {}
 
 const ITEM_COLUMNS = (tx: Sql) =>
   tx`id, title, tags, archived, created_at::float8 AS "createdAt"`
@@ -220,12 +246,16 @@ export class PostgresLibrary {
           now,
           input.policy,
         )
-        if (now < firstAt || !current.ok)
-          return { ok: false as const, reason: 'unauthorized' as const }
+        // Throwing (not returning) makes the driver roll back the action's writes.
+        if (now < firstAt || !current.ok) throw new AuthorityLost()
         await tx`UPDATE farm.account_sessions SET last_seen_at=${current.touchAt} WHERE id=${input.sessionRecordId}`
         return result
       })
-    } catch {
+    } catch (error) {
+      if (error instanceof AuthorityLost)
+        return { ok: false, reason: 'unauthorized' }
+      // The transaction already rolled back; only the guard's exact signal is a conflict.
+      if (isLibraryVersionInUse(error)) return { ok: false, reason: 'in-use' }
       return { ok: false, reason: 'storage-unavailable' }
     } finally {
       this.inflight--
@@ -269,6 +299,60 @@ export class PostgresLibrary {
     }))
   }
 
+  getItemMetadata(input: Authority & { itemId: string }) {
+    if (!uuid.test(input.itemId))
+      return Promise.resolve({ ok: false, reason: 'invalid-input' } as const)
+    return this.scoped<{ ok: true; item: LibraryItemMetadata }>(
+      input,
+      async (tx) => {
+        const item = await readItemMetadata(tx, {
+          farmId: input.farmId,
+          itemId: input.itemId,
+          visibility: 'all',
+        })
+        return item
+          ? { ok: true as const, item }
+          : { ok: false as const, reason: 'not-found' as const }
+      },
+    )
+  }
+
+  updateItemMetadata(
+    input: Authority & { itemId: string; metadata: UpdateItemMetadataInput },
+  ) {
+    const patch = normalizeItemMetadataPatch(input.metadata)
+    if (!uuid.test(input.itemId) || !patch)
+      return Promise.resolve({ ok: false, reason: 'invalid-input' } as const)
+    return this.scoped<{ ok: true; item: LibraryItemMetadata }>(
+      input,
+      async (tx, member, accountId, now) => {
+        if (!managers.includes(member.role))
+          return { ok: false as const, reason: 'denied' as const }
+        const result = await updateItemMetadata(tx, {
+          target: {
+            farmId: input.farmId,
+            itemId: input.itemId,
+            visibility: 'all',
+          },
+          patch,
+          audit: async (scoped, receipt) => {
+            await scoped`INSERT INTO farm.library_item_metadata_audit (farm_id, item_id, actor_account_id, prior_revision, new_revision, applied_fields, occurred_at)
+          VALUES (${receipt.farmId}::uuid, ${receipt.itemId}::uuid, ${accountId}, ${receipt.priorRevision}, ${receipt.newRevision}, ${[...receipt.fields]}, ${now})`
+          },
+        })
+        if (result.ok) return result
+        // The session shape keeps an exhausted revision as storage-unavailable.
+        return {
+          ok: false as const,
+          reason:
+            result.reason === 'revision-exhausted'
+              ? ('storage-unavailable' as const)
+              : result.reason,
+        }
+      },
+    )
+  }
+
   /** Owner/admin only. Affects future uploads; existing versions keep their recorded location. */
   setSettings(input: Authority & Partial<LibrarySettings>) {
     const { storageMode, quotaBytes, retentionDays, keepVersions } = input
@@ -300,6 +384,7 @@ export class PostgresLibrary {
     }>(input, async (tx, member, accountId, now) => {
       if (!managers.includes(member.role))
         return { ok: false as const, reason: 'denied' as const }
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${'library:' + input.farmId}, 0))`
       const next = { ...(await this.settingsOf(tx, input.farmId)) }
       if (storageMode !== undefined) next.storageMode = storageMode
       if (quotaBytes !== undefined) next.quotaBytes = quotaBytes
@@ -408,6 +493,8 @@ export class PostgresLibrary {
         if (!writers.includes(member.role))
           return { ok: false as const, reason: 'denied' as const }
         const farm = input.farmId
+        // Mode, item numbers and quota share the farm lock with settings writes.
+        await tx`SELECT pg_advisory_xact_lock(hashtextextended(${'library:' + farm}, 0))`
         const settings = await this.settingsOf(tx, farm)
         if (settings.storageMode !== v.location)
           return { ok: false as const, reason: 'mode-mismatch' as const }
@@ -417,8 +504,6 @@ export class PostgresLibrary {
           if (!enrolled[0])
             return { ok: false as const, reason: 'forbidden' as const }
         }
-        // Serialise concurrent uploads of one farm so item numbers and the quota stay exact.
-        await tx`SELECT pg_advisory_xact_lock(hashtextextended(${'library:' + farm}, 0))`
         await lockLibraryBlob(tx as unknown as Sql, v.sha256)
 
         let item: LibraryItem | undefined
@@ -452,11 +537,21 @@ export class PostgresLibrary {
             b.storageLocation === v.location &&
             b.agentId === (v.agentId ?? null),
         )
-        // Server uploads reuse an existing live Connector copy so no duplicate server copy is kept.
+        // Keep enrollment ownership stable until this transaction commits.
+        const activeAgents =
+          v.location === 'server' && !atTarget
+            ? await tx<{ agentId: string }[]>`
+              SELECT agent_id AS "agentId" FROM farm.connector_enrollments
+              WHERE farm_id=${farm}::uuid AND status='approved' FOR SHARE`
+            : []
+        // A revoked or foreign Connector cannot replace the fresh server bytes.
         const reusableConnector =
           v.location === 'server' && !atTarget
             ? existingBlobs.find(
-                (b) => b.storageLocation === 'connector' && b.purgedAt == null,
+                (b) =>
+                  b.storageLocation === 'connector' &&
+                  b.purgedAt == null &&
+                  activeAgents.some((agent) => agent.agentId === b.agentId),
               )
             : undefined
         const matched = atTarget ?? reusableConnector
@@ -504,8 +599,8 @@ export class PostgresLibrary {
         item ??= (
           await tx<
             LibraryItem[]
-          >`INSERT INTO farm.library_items (id, farm_id, title, tags, created_by, created_at)
-          VALUES (${randomUUID()}::uuid, ${farm}::uuid, ${title!}, ${tags}, ${accountId}, ${now})
+          >`INSERT INTO farm.library_items (id, farm_id, title, tags, notes, created_by, created_at)
+          VALUES (${randomUUID()}::uuid, ${farm}::uuid, ${title!}, ${tags}, ${v.notes ?? ''}, ${accountId}, ${now})
           RETURNING id, title, tags, archived, created_at::float8 AS "createdAt"`
         )[0]
         if (!item)
@@ -601,6 +696,42 @@ export class PostgresLibrary {
     })
   }
 
+  /**
+   * Tag suggestions from the items this farm's list can show. An item counts
+   * when it has a live version with its blob, the same joins the search uses,
+   * so a deleted-only item and another farm's items never offer a tag. Exact
+   * duplicates collapse and the stored casing stays, so `PLA` and `pla` are
+   * both offered. The prefix is literal text matched from the beginning.
+   */
+  getTagSuggestions(input: Authority & { prefix?: string; limit?: number }) {
+    const prefix = (input.prefix ?? '').trim()
+    const limit = input.limit ?? DEFAULT_TAG_SUGGESTION_LIMIT
+    if (
+      !validTag(prefix) ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > MAX_TAG_SUGGESTION_LIMIT
+    )
+      return Promise.resolve({ ok: false, reason: 'invalid-input' } as const)
+    return this.scoped<{ ok: true; tags: string[] }>(input, async (tx) => {
+      const rows = await tx<{ tag: string }[]>`
+        SELECT tag FROM (
+          SELECT DISTINCT g AS tag
+          FROM farm.library_items i
+          JOIN LATERAL (SELECT 1 FROM farm.library_versions v
+            JOIN farm.library_blobs b ON ${VERSION_BLOB_JOIN(tx)}
+            WHERE v.farm_id=i.farm_id AND v.item_id=i.id AND v.deleted_at IS NULL
+            ORDER BY v.version_number DESC LIMIT 1) lv ON true
+          CROSS JOIN LATERAL unnest(i.tags) g
+          WHERE i.farm_id=${input.farmId}::uuid
+            AND position(lower(${prefix}) in lower(g)) = 1
+        ) s
+        ORDER BY lower(s.tag) COLLATE "C", s.tag COLLATE "C"
+        LIMIT ${limit}`
+      return { ok: true as const, tags: rows.map((row) => row.tag) }
+    })
+  }
+
   listItems(input: Authority) {
     return this.scoped<{ ok: true; items: LibraryItem[] }>(
       input,
@@ -611,6 +742,70 @@ export class PostgresLibrary {
         >`SELECT ${ITEM_COLUMNS(tx)} FROM farm.library_items WHERE farm_id=${input.farmId}::uuid ORDER BY created_at DESC, id LIMIT 200`,
       }),
     )
+  }
+
+  /** Requested intent only. This receipt grants no command authority or delivery proof. */
+  requestReplay(
+    input: Authority & {
+      versionId: string
+      sha256: string
+      printerAssignmentId: string
+      plate: number
+    },
+  ) {
+    if (
+      !uuid.test(input.versionId) ||
+      !uuid.test(input.printerAssignmentId) ||
+      !sha256Pattern.test(input.sha256) ||
+      !Number.isInteger(input.plate) ||
+      input.plate < 1 ||
+      input.plate > 1000
+    )
+      return Promise.resolve({ ok: false, reason: 'invalid-input' } as const)
+    return this.scoped<{
+      ok: true
+      requestId: string
+      versionId: string
+      sha256: string
+      printerAssignmentId: string
+      plate: number
+      outcome: 'requested'
+    }>(input, async (tx, member, accountId, now) => {
+      if (!controlRoleAllowed(member.role, 'start_library_print'))
+        return { ok: false, reason: 'denied' }
+      // One stored snapshot binds the live source and approved assignment to this farm.
+      // No readiness, Connector delivery or physical outcome is asserted here.
+      const source = (
+        await tx<
+          {
+            versionId: string
+            itemId: string
+            sha256: string
+            printerAssignmentId: string
+          }[]
+        >`SELECT v.id AS "versionId", v.item_id AS "itemId", v.sha256, p.id AS "printerAssignmentId"
+        FROM farm.library_versions v
+        JOIN farm.library_blobs b ON ${VERSION_BLOB_JOIN(tx)}
+        JOIN farm.printer_assignments p ON p.farm_id=v.farm_id AND p.id=${input.printerAssignmentId}::uuid AND p.revoked_at IS NULL
+        JOIN farm.connector_enrollments e ON e.agent_id=p.agent_id AND e.farm_id=p.farm_id AND e.status='approved'
+        WHERE v.farm_id=${input.farmId}::uuid AND v.id=${input.versionId}::uuid
+          AND v.sha256=${input.sha256} AND v.deleted_at IS NULL AND b.purged_at IS NULL
+          AND v.plate_count >= ${input.plate}`
+      )[0]
+      if (!source) return { ok: false, reason: 'not-found' }
+      const requestId = randomUUID()
+      await tx`INSERT INTO farm.library_replay_requests (id, farm_id, version_id, item_id, sha256, printer_assignment_id, plate, actor_account_id, requested_at)
+        VALUES (${requestId}::uuid, ${input.farmId}::uuid, ${source.versionId}::uuid, ${source.itemId}::uuid, ${source.sha256}, ${source.printerAssignmentId}::uuid, ${input.plate}, ${accountId}, ${now})`
+      return {
+        ok: true,
+        requestId,
+        versionId: source.versionId,
+        sha256: source.sha256,
+        printerAssignmentId: source.printerAssignmentId,
+        plate: input.plate,
+        outcome: 'requested',
+      }
+    })
   }
 
   /** One live version with its full metadata, thumbnail included. */
@@ -715,15 +910,19 @@ export class PostgresLibrary {
       return Promise.resolve({ ok: false, reason: 'invalid-input' } as const)
     return this.scoped<{ ok: true; deletedAt: number }>(
       input,
-      async (tx, member, _accountId, now) => {
+      async (tx, member, accountId, now) => {
         if (!managers.includes(member.role))
           return { ok: false as const, reason: 'denied' as const }
-        const rows = await tx<
-          { deletedAt: number }[]
-        >`UPDATE farm.library_versions SET deleted_at=${now} WHERE id=${input.versionId}::uuid AND farm_id=${input.farmId}::uuid AND deleted_at IS NULL RETURNING deleted_at::float8 AS "deletedAt"`
-        if (!rows[0])
+        const version = await softDeleteLibraryVersion(tx, {
+          farmId: input.farmId,
+          versionId: input.versionId,
+          now,
+          audit: (scoped, deleted) =>
+            scoped`INSERT INTO farm.library_version_delete_audit (farm_id, version_id, item_id, actor_account_id, deleted_at) VALUES (${input.farmId}::uuid, ${deleted.id}::uuid, ${deleted.itemId}::uuid, ${accountId}, ${now})`,
+        })
+        if (!version)
           return { ok: false as const, reason: 'not-found' as const }
-        return { ok: true as const, deletedAt: rows[0].deletedAt }
+        return { ok: true as const, deletedAt: version.deletedAt }
       },
     )
   }

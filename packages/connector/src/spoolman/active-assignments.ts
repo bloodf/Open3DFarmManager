@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Dan J Moore
+// Copyright (C) 2026 Heitor Ramon Ribeiro and Spooler contributors
+// Ported from bloodf/spooler@084e3da36b57d3cbe24fe173d6a4cb448cba7030
+// Assignment relocation adapted from netprinters.py: place_spool.
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
@@ -51,6 +56,8 @@ export function createActiveSpoolAssignmentStore(path: string) {
     return result
   }
 
+  // A read may finish after a mutation has committed, so it only fills an
+  // empty cache: replacing it would let the next mutation drop that commit.
   async function load(): Promise<Map<string, ActiveSpoolAssignment>> {
     if (cache) return cache
     let raw: string
@@ -58,8 +65,7 @@ export function createActiveSpoolAssignmentStore(path: string) {
       raw = await readFile(path, 'utf8')
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        cache = new Map()
-        return cache
+        return (cache ??= new Map())
       }
       throw error
     }
@@ -70,8 +76,7 @@ export function createActiveSpoolAssignmentStore(path: string) {
     for (const row of parsed.data.assignments) {
       next.set(keyOf(row.printerKey, row.slot), row)
     }
-    cache = next
-    return next
+    return (cache ??= next)
   }
 
   async function persist(map: Map<string, ActiveSpoolAssignment>) {
@@ -98,6 +103,13 @@ export function createActiveSpoolAssignmentStore(path: string) {
       const row = Assignment.parse(input)
       return serializeMutation(async () => {
         const map = new Map(await load())
+        for (const [key, previous] of map) {
+          if (
+            previous.printerKey === row.printerKey &&
+            previous.spoolId === row.spoolId
+          )
+            map.delete(key)
+        }
         map.set(keyOf(row.printerKey, row.slot), row)
         await persist(map)
         return row

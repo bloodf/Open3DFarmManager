@@ -13,6 +13,7 @@ import {
   type StorageMode,
 } from '../../utils/library-view.ts'
 import { printableEntry } from '../../utils/files-view.ts'
+import { visibleEntries } from '../../utils/orca-file-browser/list.ts'
 
 const props = defineProps<{
   printerKey: string
@@ -36,6 +37,12 @@ const status = shallowRef<FilesState>({ kind: 'idle' })
 const folder = ref('')
 const destination = ref('')
 const selected = ref('')
+const query = ref('')
+const visible = computed(() => visibleEntries(entries.value, query.value))
+watch(visible, (items) => {
+  if (selected.value && !items.some((item) => item.name === selected.value))
+    selected.value = ''
+})
 const selectedFile = computed(() =>
   entries.value.find((entry) => entry.name === selected.value),
 )
@@ -92,6 +99,7 @@ function browse(path: string) {
   if (!props.enabled || busy.value) return
   directory.value = path
   selected.value = ''
+  query.value = ''
   entries.value = []
   void session.list(props.printerKey, path)
 }
@@ -180,8 +188,15 @@ onBeforeUnmount(session.cancel)
     >
       Voltar uma pasta
     </button>
-    <ul>
-      <li v-for="entry in entries" :key="entry.name">
+    <label>
+      Filtrar arquivos
+      <input v-model="query" type="search" :disabled="!enabled || busy" />
+    </label>
+    <p v-if="query && entries.length && !visible.length" role="status">
+      Nenhum arquivo corresponde ao filtro.
+    </p>
+    <ul class="file-list" :aria-busy="status.kind === 'loading'">
+      <li v-for="entry in visible" :key="entry.name">
         <button
           v-if="entry.directory"
           type="button"
@@ -297,3 +312,9 @@ onBeforeUnmount(session.cancel)
     </p>
   </section>
 </template>
+
+<style scoped>
+.file-list {
+  overflow-wrap: anywhere;
+}
+</style>

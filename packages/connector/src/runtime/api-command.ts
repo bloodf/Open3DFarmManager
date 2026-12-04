@@ -14,6 +14,7 @@ import {
   ApiRunAction,
   ApiPlateAction,
   ApiResinReplay,
+  ApiReplayGrantConfirmation,
   API_RUN_CONTROLS,
   isApiEnvironmentAction,
   scopeForApiCommand,
@@ -226,6 +227,7 @@ export function createApiCommandRunner(config: {
   apiJobs?: ApiJobLifecycle | undefined
   jobFiles?: {
     directory: string
+    trustedControlPlaneOrigin?: string
     targetFor(printerKey: string): FileUploadTarget | undefined
     ca?: string | Buffer
   }
@@ -295,6 +297,13 @@ export function createApiCommandRunner(config: {
       envelope.scope !== apiEnvelopeScope(envelope)
     )
       return ['grant-revoked', 'action outside the signed scope', scopeMessage]
+    if (
+      ApiResinReplay.safeParse(envelope.action).success &&
+      (envelope.grant_proof === undefined ||
+        envelope.scope !== 'jobs:write' ||
+        envelope.grant_epoch !== envelope.issued_at)
+    )
+      return ['grant-revoked', 'replay requires signed dual-scope proof']
     const grant = config.grants.lookup(envelope.grant_id)
     if (
       !grant ||
@@ -939,6 +948,12 @@ export function createApiCommandRunner(config: {
           job: envelope.job,
           target,
           directory: config.jobFiles.directory,
+          ...(config.jobFiles.trustedControlPlaneOrigin
+            ? {
+                trustedControlPlaneOrigin:
+                  config.jobFiles.trustedControlPlaneOrigin,
+              }
+            : {}),
           signal,
           authorize,
           start: (filename) =>
@@ -1075,6 +1090,23 @@ export async function receiveApiCommand(
   const { envelope } = decodeApiEnvelopeFrame(frame.wire)
   const hasSignedGrant =
     envelope.scope !== undefined || envelope.grant_epoch !== undefined
+  const confirmation = ApiReplayGrantConfirmation.safeParse(
+    frame.grant_confirmation,
+  )
+  const replayConfirmed =
+    envelope.grant_proof !== undefined &&
+    envelope.scope === 'jobs:write' &&
+    frame.scope === envelope.scope &&
+    envelope.grant_epoch === envelope.issued_at &&
+    confirmation.success &&
+    confirmation.data.app_id === envelope.app_id &&
+    confirmation.data.grant_id === envelope.grant_id &&
+    confirmation.data.farm_id === envelope.farm_id &&
+    confirmation.data.agent_id === envelope.agent_id &&
+    confirmation.data.assignment_id === envelope.assignment_id &&
+    confirmation.data.cmd_id === envelope.cmd_id &&
+    confirmation.data.nonce === envelope.nonce &&
+    confirmation.data.grant_epoch === envelope.grant_epoch
   const authority = createOfflineAuthority()
   const wall = config.clock.wallNow()
   const mono = config.clock.monotonicNow()
@@ -1096,8 +1128,11 @@ export async function receiveApiCommand(
               grant_id: id,
               app_id: envelope.app_id,
               farm_id: envelope.farm_id,
-              scopes:
-                !hasSignedGrant || envelope.scope === frame.scope
+              scopes: ApiResinReplay.safeParse(envelope.action).success
+                ? replayConfirmed && confirmation.success
+                  ? confirmation.data.scopes
+                  : []
+                : !hasSignedGrant || envelope.scope === frame.scope
                   ? [frame.scope]
                   : [],
               revoked:

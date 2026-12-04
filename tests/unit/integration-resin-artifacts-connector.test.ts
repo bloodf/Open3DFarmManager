@@ -12,10 +12,13 @@ import {
 import { createPrinterBindingRegistry } from '../../packages/connector/src/control/printer-binding.ts'
 import { createLibraryCache } from '../../packages/connector/src/runtime/library-cache.ts'
 import { createLibraryPrintStarter } from '../../packages/connector/src/runtime/library-print-start.ts'
-import { createApiCommandRunner } from '../../packages/connector/src/runtime/api-command.ts'
+import { receiveApiCommand } from '../../packages/connector/src/runtime/api-command.ts'
+import { createOfflineAuthority } from '../../packages/connector/src/auth/offline-authority.ts'
 import {
   API_ENVELOPE_ISSUER,
   decodeApiEnvelopeResultFrame,
+  decodeApiEnvelopeFrame,
+  type ApiReplayGrantConfirmation,
   encodeApiEnvelopeFrame,
   newApiEnvelopeNonce,
   signApiEnvelope,
@@ -31,6 +34,20 @@ it.each([
   'invalid-payload',
   'corrupt-download',
   'qualified',
+  'missing-start',
+  'start-revoked',
+  'cross-grant',
+  'foreign-app',
+  'foreign-agent',
+  'foreign-nonce',
+  'signed-epoch-mismatch',
+  'foreign-farm',
+  'foreign-assignment',
+  'foreign-command',
+  'old-proof',
+  'wrong-epoch',
+  'stale-confirmation',
+  'revoked-before-write',
 ] as const)(
   'checks resin dispatch over the signed Connector path (%s)',
   async (scenario) => {
@@ -69,11 +86,15 @@ it.each([
       const genericExecute = vi.fn()
       const bytes = Buffer.from(evidence)
       const sha256 = createHash('sha256').update(bytes).digest('hex')
-      const download = vi.fn(async () => ({
-        stream: Readable.from([
-          scenario === 'corrupt-download' ? Buffer.from('corrupt') : bytes,
-        ]),
-      }))
+      let fresh = true
+      const download = vi.fn(async () => {
+        if (scenario === 'revoked-before-write') fresh = false
+        return {
+          stream: Readable.from([
+            scenario === 'corrupt-download' ? Buffer.from('corrupt') : bytes,
+          ]),
+        }
+      })
       const libraryPrint = createLibraryPrintStarter({
         cache: await createLibraryCache({
           directory: join(directory, 'cache'),
@@ -102,22 +123,11 @@ it.each([
           return true
         },
       } as const
-      const runner = createApiCommandRunner({
+      const runnerConfig = {
         farmId,
         agentId,
         journal,
-        report,
         keys: { issuer: () => keys.publicKey },
-        grants: {
-          lookup: () => ({
-            grant_id: grantId,
-            app_id: appId,
-            farm_id: farmId,
-            scopes: ['jobs:start', 'jobs:write'],
-            revoked: false,
-          }),
-          freshness: { freshAt: () => true },
-        },
         printer: () => binding,
         observe: () => ({ ready: true, printState: 'idle' }),
         clock: { wallNow: () => wall, monotonicNow: () => 1000 },
@@ -125,7 +135,7 @@ it.each([
         resinCapabilities: () =>
           scenario === 'unsupported' ? [] : [capability],
         driver: { execute: genericExecute },
-      })
+      } satisfies Parameters<typeof receiveApiCommand>[0]
       const wire = encodeApiEnvelopeFrame({
         v: 1,
         t: 'api-envelope.command',
@@ -145,6 +155,13 @@ it.each([
             nonce: newApiEnvelopeNonce(),
             issued_at: wall,
             expires_at: wall + 30_000,
+            scope: 'jobs:write',
+            grant_epoch: scenario === 'signed-epoch-mismatch' ? wall - 1 : wall,
+            ...(scenario === 'old-proof'
+              ? {}
+              : {
+                  grant_proof: { v: 1, scopes: ['jobs:write', 'jobs:start'] },
+                }),
             kind: 'action',
             action: {
               action: 'start_library_print',
@@ -158,10 +175,68 @@ it.each([
           keys.privateKey,
         ),
       })
+      const { envelope } = decodeApiEnvelopeFrame(wire)
+      const authority = createOfflineAuthority()
+      authority.confirm({ wall, mono: 1000 }, 1)
+      const confirmation: ApiReplayGrantConfirmation = {
+        v: 1,
+        scopes: ['jobs:write', 'jobs:start'],
+        app_id: scenario === 'foreign-app' ? randomUUID() : appId,
+        grant_id: scenario === 'cross-grant' ? randomUUID() : grantId,
+        farm_id: scenario === 'foreign-farm' ? randomUUID() : farmId,
+        agent_id: scenario === 'foreign-agent' ? randomUUID() : agentId,
+        assignment_id:
+          scenario === 'foreign-assignment' ? randomUUID() : assignmentId,
+        cmd_id: scenario === 'foreign-command' ? randomUUID() : envelope.cmd_id,
+        nonce:
+          scenario === 'foreign-nonce' ? newApiEnvelopeNonce() : envelope.nonce,
+        grant_epoch: scenario === 'wrong-epoch' ? wall - 1 : wall,
+      }
+      const runner = {
+        run: (commandWire: string) =>
+          receiveApiCommand(
+            runnerConfig,
+            {
+              v: 1,
+              t: 'connector.api-command',
+              wire: commandWire,
+              scope: 'jobs:write',
+              confirmed_at:
+                scenario === 'stale-confirmation'
+                  ? wall - authority.maxAgeMs
+                  : wall,
+              ...(scenario === 'missing-start' || scenario === 'start-revoked'
+                ? {}
+                : { grant_confirmation: confirmation }),
+            },
+            {
+              signal: new AbortController().signal,
+              report,
+              freshness: {
+                freshAt: (sample) =>
+                  fresh && authority.freshness.freshAt(sample),
+              },
+            },
+          ),
+      }
       const result = await runner.run(wire)
       if (scenario === 'qualified') {
         expect(result.kind).toBe('completed')
         expect(physicalStart).toHaveBeenCalledTimes(1)
+      } else if (
+        scenario !== 'unsupported' &&
+        scenario !== 'mismatch' &&
+        scenario !== 'invalid-payload' &&
+        scenario !== 'corrupt-download'
+      ) {
+        expect(result).toMatchObject({ kind: 'refused', code: 'grant-revoked' })
+        expect(physicalStart).not.toHaveBeenCalled()
+        expect(
+          decodeApiEnvelopeResultFrame(report.mock.calls[0]![0]),
+        ).toMatchObject({
+          outcome: 'refused',
+          refusal_code: 'grant-revoked',
+        })
       } else {
         const detail = {
           unsupported: 'resin-artifact-dispatch-unavailable',
@@ -187,9 +262,31 @@ it.each([
       }
       expect(genericExecute).not.toHaveBeenCalled()
       expect(download).toHaveBeenCalledTimes(
-        scenario === 'unsupported' || scenario === 'mismatch' ? 0 : 1,
+        scenario === 'qualified' ||
+          scenario === 'invalid-payload' ||
+          scenario === 'corrupt-download' ||
+          scenario === 'revoked-before-write'
+          ? 1
+          : 0,
       )
-      expect((await runner.run(wire)).kind).toBe('dropped')
+      // Pre-journal authority refusals remain refusals; admitted receipts deduplicate.
+      fresh = true
+      const duplicate = await runner.run(wire)
+      if (
+        scenario === 'qualified' ||
+        scenario === 'unsupported' ||
+        scenario === 'mismatch' ||
+        scenario === 'invalid-payload' ||
+        scenario === 'corrupt-download' ||
+        scenario === 'revoked-before-write'
+      ) {
+        expect(duplicate.kind).toBe('dropped')
+      } else {
+        expect(duplicate.kind).toBe('refused')
+      }
+      expect(physicalStart).toHaveBeenCalledTimes(
+        scenario === 'qualified' ? 1 : 0,
+      )
     } finally {
       closeCommandJournal(journal)
       await rm(directory, { recursive: true, force: true })

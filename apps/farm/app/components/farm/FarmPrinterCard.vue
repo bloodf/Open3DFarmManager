@@ -3,7 +3,7 @@ import ProgressRing from '../ui/charts/ProgressRing.vue'
 import { formatDateTime, formatTemperature } from '../../utils/ui-format.ts'
 import { computed } from 'vue'
 import type { ActiveSpool } from '../../../../../packages/farm-protocol/src/status.ts'
-import FarmMaterials from '../FarmMaterials.vue'
+import type { SpoolSummary } from '../../../../../packages/farm-protocol/src/inventory.ts'
 import FarmEnvironment from '../FarmEnvironment.vue'
 import CameraDisplay from '../CameraDisplay.vue'
 import ActiveSpoolAssign from './ActiveSpoolAssign.vue'
@@ -35,6 +35,7 @@ const props = defineProps<{
   liveNow: () => { wall: number; mono: number }
   alerts?: readonly FarmAlert[]
   activeSpools?: readonly ActiveSpool[]
+  availableSpools?: readonly SpoolSummary[]
 }>()
 const liveNow = props.liveNow
 const cardAlerts = computed(
@@ -187,17 +188,12 @@ function dateLabel(time: number) {
             </dd>
           </div>
         </dl>
-        <FarmMaterials
-          v-if="
-            !row.observation.historical &&
-            !observationAge(row.observation, liveNow()).stale
-          "
-          :materials="row.observation.state.materials"
-          :bindings="bindings"
-          :active-spools="activeSpools"
-        />
         <p
-          v-else-if="row.observation.state.materials?.length"
+          v-if="
+            (row.observation.historical ||
+              observationAge(row.observation, liveNow()).stale) &&
+            row.observation.state.materials?.length
+          "
           class="farm-card-stale"
         >
           Materiais indisponíveis: os dados estão desatualizados.
@@ -230,6 +226,7 @@ function dateLabel(time: number) {
               : row.observation.state.materials
           "
           :bindings="bindings"
+          :available-spools="availableSpools"
           :active-spools="
             row.observation.historical ||
             observationAge(row.observation, liveNow()).stale

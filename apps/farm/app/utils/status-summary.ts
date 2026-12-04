@@ -57,11 +57,15 @@ export type StatusSummaryParse =
 /**
  * Parses the `status-summary` answer. A malformed answer is a failure, not a
  * partial wall: a repeated assignment would render two cards for one printer.
+ * State counts or cards beyond the farm total would inflate the fleet.
  */
 export function parseStatusSummary(value: unknown): StatusSummaryParse {
   const parsed = SummaryResponse.safeParse(value)
   if (!parsed.success) return { ok: false, reason: 'unavailable' }
   const { printers, counts, generatedAt, total, truncated } = parsed.data
+  const counted = Object.values(counts).reduce((sum, count) => sum + count, 0)
+  if (counted > total || printers.length > total)
+    return { ok: false, reason: 'unavailable' }
   const seen = new Set<string>()
   for (const printer of printers) {
     if (seen.has(printer.assignmentId))

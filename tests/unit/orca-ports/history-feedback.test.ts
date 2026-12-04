@@ -48,14 +48,14 @@ describe('history feedback', () => {
       '../printer-detail/HistoryPanel.vue',
       props,
     )
-    expect(empty).toContain('Nenhum trabalho finalizado registrado.')
+    expect(empty).toContain('Nenhum trabalho registrado.')
     expect(empty).toContain('role="status"')
     const pending = await renderFarmComponent(
       '../printer-detail/HistoryPanel.vue',
       { ...props, pending: true },
     )
     expect(pending).toContain('Consultando histórico')
-    expect(pending).not.toContain('Nenhum trabalho finalizado registrado.')
+    expect(pending).not.toContain('Nenhum trabalho registrado.')
   })
 
   it('retains the actual OpenFarm duration and outcome when they are known', () => {

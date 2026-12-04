@@ -1,4 +1,13 @@
+<!--
+SPDX-License-Identifier: AGPL-3.0-or-later
+Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+-->
 <script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import {
+  choiceLabel,
+  hasChoice,
+} from '../../utils/orca-printer-identity/choices'
 import {
   KOBRA_X_DEVICE_CAPABILITIES,
   isKobraXAssignment,
@@ -28,6 +37,31 @@ const { selectRevocation, run, loadAssignments } = usePrinterSetupActions()
 const setup = usePrinterSetup()
 const connectionLabel = (id: string) => liveConnectionLabel(setup, id)
 const stateText = (id: string) => livePrinterStateText(setup, id)
+const selectedAssignment = ref('')
+const choices = computed(() =>
+  printers.value.map((printer) => ({
+    id: printer.assignmentId,
+    name: printer.displayName?.trim() || printer.printerKey,
+    detail: `${printer.printerKey} · ${printer.agentId}`,
+  })),
+)
+const visiblePrinters = computed(() => {
+  const selected = selectedAssignment.value
+  return selected &&
+    printers.value.some((printer) => printer.assignmentId === selected)
+    ? printers.value.filter((printer) => printer.assignmentId === selected)
+    : printers.value
+})
+watch(farmId, () => {
+  selectedAssignment.value = ''
+})
+watch(choices, (items) => {
+  if (
+    selectedAssignment.value &&
+    !items.some((item) => item.id === selectedAssignment.value)
+  )
+    selectedAssignment.value = ''
+})
 </script>
 
 <template>
@@ -86,9 +120,23 @@ const stateText = (id: string) => livePrinterStateText(setup, id)
       </table>
     </div>
     <h3 v-if="printers.length">Gerenciar atribuições</h3>
+    <div v-if="hasChoice(choices)">
+      <label for="assignment-selection"
+        >Selecionar atribuição para gerenciar</label
+      >
+      <select id="assignment-selection" v-model="selectedAssignment">
+        <option value="">Todas as atribuições desta página</option>
+        <option v-for="choice in choices" :key="choice.id" :value="choice.id">
+          {{ choiceLabel(choices, choice) }}
+        </option>
+      </select>
+    </div>
     <ul>
-      <li v-for="printer in printers" :key="printer.assignmentId">
+      <li v-for="printer in visiblePrinters" :key="printer.assignmentId">
         <PrinterIdentity
+          :configured-label="printer.displayName || printer.printerKey"
+          :connection-label="connectionLabel(printer.assignmentId)"
+          :state-label="stateText(printer.assignmentId)"
           :identity="liveObservations[printer.assignmentId]?.state.identity"
           :firmware="liveObservations[printer.assignmentId]?.state.firmware"
         />

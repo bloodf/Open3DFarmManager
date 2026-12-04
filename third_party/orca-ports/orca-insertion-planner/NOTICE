@@ -1,0 +1,4 @@
+Portions adapted from bloodf/embedder at cd06ce1b4120f8e991b632108892edbef760eaee.
+Source: https://github.com/bloodf/embedder/tree/cd06ce1b4120f8e991b632108892edbef760eaee
+Source files: src/embedder/geometry.py, src/embedder/pocket.py
+License: GPL-3.0-only (see LICENSE). The upstream README identifies this license.

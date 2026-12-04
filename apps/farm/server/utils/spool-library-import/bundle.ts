@@ -137,17 +137,19 @@ class Collector {
   }
 }
 
-function id(c: Collector, path: string, v: unknown): string | null {
+/** Canonical spelling of an upstream id, or null when it is not one. */
+function idText(v: unknown): string | null {
   const text =
     typeof v === 'number' && Number.isSafeInteger(v)
       ? String(v)
       : typeof v === 'string'
         ? v.trim()
         : ''
-  if (!/^[1-9][0-9]{0,14}$/.test(text)) {
-    c.add(path, 'a positive integer id is required')
-    return null
-  }
+  return /^[1-9][0-9]{0,14}$/.test(text) ? text : null
+}
+function id(c: Collector, path: string, v: unknown): string | null {
+  const text = idText(v)
+  if (text === null) c.add(path, 'a positive integer id is required')
   return text
 }
 function refId(
@@ -157,6 +159,27 @@ function refId(
 ): string | null | undefined {
   if (v === undefined || v === null || v === '') return null
   return id(c, path, v) ?? undefined
+}
+/**
+ * A reference spelled as a nested record, a flat `<name>_id`, or both in
+ * agreement. Null means absent; undefined means refused.
+ */
+function reference(
+  c: Collector,
+  path: string,
+  raw: Obj,
+  name: 'vendor' | 'filament',
+): string | null | undefined {
+  const nested = raw[name]
+  const flatPath = `${path}.${name}_id`
+  const flat = refId(c, flatPath, raw[`${name}_id`])
+  if (nested === undefined || nested === null || nested === '') return flat
+  if (!isObj(nested))
+    return (c.add(`${path}.${name}`, 'object expected'), undefined)
+  const ref = refId(c, `${path}.${name}.id`, nested['id'])
+  if (ref && flat && ref !== flat)
+    return (c.add(flatPath, 'conflicts with the nested id'), undefined)
+  return flat === undefined ? undefined : ref
 }
 function str(c: Collector, v: unknown, max: number): string | null {
   if (v === undefined || v === null) return null
@@ -177,7 +200,9 @@ function num(
   v: unknown,
   rule: { min: number; positive?: boolean },
 ): number | null | undefined {
-  if (v === undefined || v === null || v === '') return null
+  if (v === undefined || v === null) return null
+  // Blank text (including whitespace only) is absent, never Number('  ') === 0.
+  if (typeof v === 'string' && v.trim() === '') return null
   const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN
   if (!Number.isFinite(n) || n < rule.min || (rule.positive && n <= 0)) {
     c.add(path, 'invalid number')
@@ -269,9 +294,7 @@ function filament(
 ): ImportFilament | null {
   if (!isObj(raw)) return (c.add(path, 'object expected'), null)
   const upstreamId = id(c, `${path}.id`, raw['id'])
-  const vendorRef = isObj(raw['vendor'])
-    ? refId(c, `${path}.vendor.id`, raw['vendor']['id'])
-    : refId(c, `${path}.vendor_id`, raw['vendor_id'])
+  const vendorRef = reference(c, path, raw, 'vendor')
   const density = num(c, `${path}.density`, raw['density'], {
     min: 0,
     positive: true,
@@ -336,9 +359,12 @@ function filament(
 function spool(c: Collector, raw: unknown, path: string): ImportSpool | null {
   if (!isObj(raw)) return (c.add(path, 'object expected'), null)
   const upstreamId = id(c, `${path}.id`, raw['id'])
-  const filamentRef = isObj(raw['filament'])
-    ? id(c, `${path}.filament.id`, raw['filament']['id'])
-    : id(c, `${path}.filament_id`, raw['filament_id'])
+  const filamentRef = reference(c, path, raw, 'filament')
+  if (filamentRef === null)
+    c.add(
+      isObj(raw['filament']) ? `${path}.filament.id` : `${path}.filament_id`,
+      'a positive integer id is required',
+    )
   const initialWeight = num(
     c,
     `${path}.initial_weight`,
@@ -524,52 +550,89 @@ export function normalizeBundle(input: unknown): BundleResult {
   const rawSpools = list(c, input['spools'], 'spools', LIMITS.spools)
 
   // Explicit records win; nested objects fill in what the top level lacks.
-  const vendorSources = new Map<string, { raw: unknown; path: string }>()
-  const filamentSources = new Map<string, { raw: unknown; path: string }>()
+  // Nested copies of one id with no explicit record must agree once normalized.
+  type Source = {
+    raw: unknown
+    path: string
+    explicit: boolean
+    canonical?: string
+  }
+  type Normalize = (c: Collector, raw: unknown, path: string) => unknown
+  const vendorSources = new Map<string, Source>()
+  const filamentSources = new Map<string, Source>()
+  /** Normalized form for comparison only; a scratch Collector keeps counts and problems untouched. */
+  const canonical = (normalize: Normalize, raw: unknown, path: string) =>
+    stableStringify(normalize(new Collector(), raw, path))
   const remember = (
-    map: Map<string, { raw: unknown; path: string }>,
+    map: Map<string, Source>,
+    normalize: Normalize,
     raw: unknown,
     path: string,
     explicit: boolean,
   ) => {
-    if (!isObj(raw)) return
-    // A record without an id still has to be validated (and refused), never silently dropped.
-    const key = raw['id'] === undefined ? `noid:${path}` : String(raw['id'])
-    if (explicit || !map.has(key)) map.set(key, { raw, path })
+    if (!explicit && !isObj(raw)) return
+    // Anything without a usable id still has to be validated (and refused), never silently dropped.
+    // Keys are canonical ids, so two spellings of one id are one record.
+    const key = (isObj(raw) ? idText(raw['id']) : null) ?? `noid:${path}`
+    const known = map.get(key)
+    if (explicit || !known) return void map.set(key, { raw, path, explicit })
+    if (known.explicit) return
+    known.canonical ??= canonical(normalize, known.raw, known.path)
+    if (canonical(normalize, raw, path) !== known.canonical)
+      c.add(path, `conflicts with ${known.path}`)
   }
   rawVendors.forEach((r, i) =>
-    remember(vendorSources, r, `vendors[${i}]`, true),
+    remember(vendorSources, vendor, r, `vendors[${i}]`, true),
   )
   rawFilaments.forEach((r, i) =>
-    remember(filamentSources, r, `filaments[${i}]`, true),
+    remember(filamentSources, filament, r, `filaments[${i}]`, true),
   )
   rawFilaments.forEach((r, i) => {
     if (isObj(r))
-      remember(vendorSources, r['vendor'], `filaments[${i}].vendor`, false)
+      remember(
+        vendorSources,
+        vendor,
+        r['vendor'],
+        `filaments[${i}].vendor`,
+        false,
+      )
   })
   rawSpools.forEach((r, i) => {
     if (!isObj(r) || !isObj(r['filament'])) return
-    remember(filamentSources, r['filament'], `spools[${i}].filament`, false)
+    remember(
+      filamentSources,
+      filament,
+      r['filament'],
+      `spools[${i}].filament`,
+      false,
+    )
     remember(
       vendorSources,
+      vendor,
       r['filament']['vendor'],
       `spools[${i}].filament.vendor`,
       false,
     )
   })
 
+  // Derived records count against the same limits as listed ones; refuse, never truncate.
+  const withinLimit = (name: 'vendors' | 'filaments', size: number) => {
+    if (size <= LIMITS[name]) return true
+    c.add(name, `at most ${LIMITS[name]} records are accepted`)
+    return false
+  }
   const vendors: ImportVendor[] = []
-  const seenVendors = new Set<string>()
-  for (const { raw, path } of vendorSources.values()) {
-    const v = vendor(c, raw, path)
-    if (v && !seenVendors.has(v.upstreamId))
-      (seenVendors.add(v.upstreamId), vendors.push(v))
-  }
+  if (withinLimit('vendors', vendorSources.size))
+    for (const { raw, path } of vendorSources.values()) {
+      const v = vendor(c, raw, path)
+      if (v) vendors.push(v)
+    }
   const filaments: ImportFilament[] = []
-  for (const { raw, path } of filamentSources.values()) {
-    const f = filament(c, raw, path)
-    if (f) filaments.push(f)
-  }
+  if (withinLimit('filaments', filamentSources.size))
+    for (const { raw, path } of filamentSources.values()) {
+      const f = filament(c, raw, path)
+      if (f) filaments.push(f)
+    }
   const spoolIds = new Set<string>()
   const spools: ImportSpool[] = []
   rawSpools.forEach((raw, i) => {
@@ -586,7 +649,8 @@ export function normalizeBundle(input: unknown): BundleResult {
   ] as const) {
     const seen = new Set<string>()
     items.forEach((r, i) => {
-      const key = isObj(r) ? String(r['id']) : ''
+      const key = isObj(r) ? idText(r['id']) : null
+      if (key === null) return
       if (seen.has(key)) c.add(`${name}[${i}].id`, 'duplicate id')
       seen.add(key)
     })

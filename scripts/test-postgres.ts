@@ -318,14 +318,8 @@ export const PG_SUITE_CONTRACTS: Record<string, PgSuiteContract> = {
   },
 }
 
-/**
- * Node test files the runner also runs after the suites. They drive the real
- * handlers over in-process fakes, so they take no fixture of their own; naming
- * them here keeps them in `npm run test:postgres` and in its summary.
- */
-export const PG_NODE_TEST_FILES: readonly string[] = [
-  'tests/unit/api-v1-contract.test.ts',
-]
+/** DB acceptance never selects ordinary unit wrappers; run changed unit files separately. */
+export const PG_NODE_TEST_FILES: readonly string[] = []
 
 /** Round trip on a fresh fixture, before every suite. */
 export const MIGRATION_ROUND_TRIP = 'migration-round-trip'
@@ -505,6 +499,8 @@ async function main(): Promise<number> {
     .map((name) => name.trim())
     .filter(Boolean)
   if (only) {
+    if (!only.length)
+      throw new Error('POSTGRES_TEST_SUITES must name at least one suite')
     const unknown = only.filter(
       (name) => !suites.includes(name) && !PG_NODE_TEST_FILES.includes(name),
     )

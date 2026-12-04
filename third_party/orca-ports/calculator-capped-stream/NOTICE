@@ -1,0 +1,11 @@
+Ported from bloodf/orca_print_calculator@6c72bfbb161a3f6a34e0a970b5d88d45de6f44cc
+Source: src/orca_print_calculator/core.py, _read_capped
+License: MIT (see LICENSE).
+
+The caller supplies timestamped read snapshots rather than a response object.
+Empty bytes indicate EOF. Missing EOF returns incomplete; explicit read errors
+are returned as data. For bounded processing the port rejects caps above the
+source's 20 MiB Spoolman limit, more than 20 MiB + 1 events, invalid numbers,
+and chunks larger than the requested 64 KiB. As in the source, the deadline is
+checked before each read. Callers must enforce a per-operation timeout. This
+function does not perform network I/O.

@@ -673,8 +673,10 @@ export function openMoonrakerClient(input: {
       finish('offline')
     }
   }
-  void connect()
+  // Listen first: connect() can fail synchronously, and finish() must then be
+  // able to remove the listener. An aborted caller starts no login or socket.
   input.signal.addEventListener('abort', abort, { once: true })
   if (input.signal.aborted) abort()
+  else void connect()
   return { snapshot, closed, close: abort, requestCompleteRefresh }
 }

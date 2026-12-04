@@ -1,6 +1,6 @@
 # Dependency security triage (issue #576)
 
-Status: static triage complete. No manifest, lockfile, implementation, test, or CI change is made in this report. Remediation is split into bounded slices below.
+Status: static triage complete; Slice A (terser) is applied, see [Remediation record](#remediation-record-terser-slice-a). Slices B to E are open. The sections before that record describe the base commit, not the current lockfile.
 
 ## Identity and method
 
@@ -119,7 +119,7 @@ S4 is a lock-level result only. It has not been built or executed.
 
 ## Bounded implementation slices
 
-Each slice must pass `npm run lint`, `npm run typecheck` and `npm run build`. Lint, typecheck and build are separate gates and are not unit tests. No new Playwright, e2e, Postgres, Go, RTSP or other integration suite is run before project completion. No unit test file is changed by any slice, so no test file is selected. If a slice changes a test file, only that exact file is run.
+Each slice must pass `npm run lint`, `npm run typecheck` and `npm run build`. Lint, typecheck and build are separate gates and are not unit tests. No new Playwright, e2e, Postgres, Go, RTSP or other integration suite is run before project completion. Slice A adds one Node unit test file. If a slice adds or changes a test file, only that exact file is run.
 
 - **Slice A (terser, lock-only).** Change: `package-lock.json` only. Run `npm update terser --package-lock-only --ignore-scripts`. Acceptance: the production audit has no `terser` entry; `npm ci --ignore-scripts` succeeds; the three gates pass; the farm `.output` file names and per-file hashes match the baseline, except `nitro.json` (it carries a build timestamp). See the note below.
 - **Slice B (nested minimatch).** Change: `package.json` override `"readdir-glob": { "minimatch": "11.0.10" }` plus the lockfile. Acceptance: no minimatch entry in the audit; the farm build passes; `.output` unchanged; a one-off script outside the repository shows `readdir-glob` match results identical to 10.2.6 on a fixed fixture set. The engine narrowing for that subtree must be recorded in the PR.
@@ -128,6 +128,39 @@ Each slice must pass `npm run lint`, `npm run typecheck` and `npm run build`. Li
 - **Slice E (unreviewed surface).** Review `.github/workflows`, `infra/*` Dockerfiles and test-base images for `npm install` with scripts and for archive extraction. This is the remaining evidence gap in section "Not proven".
 
 The `.output` baseline for this review is the local build of `apps/farm` at this commit: 1,806 files totalling 25 MB. Its per-file SHA-256 listing is kept in the session scratch directory, not in the repository. Later slices should compare against a fresh build of their own inputs, not against this listing, because `nitro.json` changes on every build.
+
+## Remediation record: terser (Slice A)
+
+### Change
+
+- `package-lock.json` only, from `npm update terser --package-lock-only --ignore-scripts` (npm 11.19.1): `node_modules/terser` 5.51.2 → 5.51.4 (`version`, `resolved`, `integrity`). No other entry changed and `package.json` is unchanged. New lockfile SHA-256: `8214cf2fce4b4f121ec5ed91ccb2d7c97a7dbc15cc20c63d6da26246ddc78932`.
+- 5.51.4 is within `@rollup/plugin-terser`'s `^5.49.2` and `vite`'s `^5.16.0` peer range. Both resolve to the single root copy.
+- Licence BSD-2-Clause, `engines.node >=10` and the dependency list are unchanged. The `LICENSE` file is byte-identical in 5.51.2 and 5.51.4. Neither notices file lists terser, so no notice changed.
+- The [maintainer changelog](https://github.com/terser/terser/blob/master/CHANGELOG.md) shipped in the package lists the sourcemap fix and two compressor/output fixes in 5.51.3, and in 5.51.4 only "Remove accidentally included source maps".
+
+### Behaviour change
+
+When an input source map is used, the output map now carries original source text only with `includeSources: true`. A caller that relied on the old behaviour must set it. The project source passes no input source map to terser (proven fact 7).
+
+### Reproduction and regression
+
+The disclosure reproduces through the public `minify` and `minify_sync` API with synthetic input. With 5.51.2, an input map holding `sourcesContent` had that text copied into the output map, including the inline data URL, with `includeSources` omitted or `false`. With 5.51.4 it is absent, and `includeSources: true` still embeds it. The mappings strings were identical between the two versions.
+
+`tests/node/terser-sourcemap-boundaries.test.ts` covers both package entry points (ESM and the CommonJS bundle), object and string input maps, the minified code's behaviour and an output-to-input position lookup. Run by explicit path: 14 of 14 pass on 5.51.4. A copy run outside the repository against 5.51.2 failed the 10 opt-out cases and passed the 4 opt-in cases.
+
+### Checks on the new lockfile
+
+- `npm ci` (install scripts disabled by the repository `.npmrc`), `npm run lint`, `npm run typecheck` and `npm run build` passed. These gates are not unit tests.
+- Static `npm audit --omit=dev --package-lock-only`: 11 affected nodes before, 10 after (9 moderate, 1 high). Only `terser` left the list.
+- Build comparison, farm `.output`: 1,806 files with both lockfiles. Build IDs and some style-chunk names differ between two builds of the same lockfile. After normalising IDs and chunk hashes, 5.51.2 against 5.51.4 differed in the same 12 paths as 5.51.4 against itself. This replaces the byte-for-byte acceptance wording in Slice A, which an unchanged lockfile cannot meet either.
+- `packages/connector/dist` file hashes were identical between the two lockfiles.
+
+### Remaining advisories and scope of the proof
+
+- Still reported by the audit: `tar` (high), the nested `readdir-glob` `minimatch`, and the nodes affected through them (`readdir-glob`, `archiver`, `nitropack`, `nuxt` and the `@nuxt/*` builders). Slices B and C are open.
+- The reproduction shows the upstream API behaviour. It does not show that this project's build or any deployment disclosed source.
+- The artifacts inspected are the local farm `.output` and `packages/connector/dist`. No farm or Connector container image was built or inspected here, and the farm image observations above say nothing about the Connector image.
+- No runtime, integration, security, Playwright or e2e suite was run. They remain deferred until project completion.
 
 ## Limits
 

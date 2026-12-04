@@ -57,9 +57,12 @@ function assertPrinterKey(printerKey: string) {
     throw new Error('Invalid printer key')
 }
 
+function isTime(at: number) {
+  return Number.isFinite(at) && at >= 0
+}
+
 function assertTime(at: number) {
-  if (!Number.isFinite(at) || at < 0)
-    throw new Error('Invalid link-health time')
+  if (!isTime(at)) throw new Error('Invalid link-health time')
 }
 
 function assertRtt(rttMs: number) {
@@ -83,18 +86,24 @@ function percentile(sorted: readonly number[], p: number): number {
   return sorted[Math.min(sorted.length - 1, Math.max(0, rank))]!
 }
 
+/** Filters in place; entries are not assumed to be in time order. */
+function retain<T extends { at: number }>(
+  entries: T[],
+  keep: (at: number) => boolean,
+) {
+  let kept = 0
+  for (const entry of entries) if (keep(entry.at)) entries[kept++] = entry
+  entries.length = kept
+}
+
 function pruneSamples(samples: Sample[], now: number) {
   const floor = now - LINK_RTT_WINDOW_MS
-  let i = 0
-  while (i < samples.length && samples[i]!.at < floor) i++
-  if (i > 0) samples.splice(0, i)
+  retain(samples, (at) => at >= floor)
 }
 
 function pruneReconnects(reconnects: Reconnect[], now: number) {
   const floor = now - LINK_RECONNECT_WINDOW_MS
-  let i = 0
-  while (i < reconnects.length && reconnects[i]!.at < floor) i++
-  if (i > 0) reconnects.splice(0, i)
+  retain(reconnects, (at) => at >= floor)
 }
 
 function projectPrinter(
@@ -104,12 +113,16 @@ function projectPrinter(
 ): PrinterLinkHealth {
   pruneSamples(entry.samples, now)
   pruneReconnects(entry.reconnects, now)
-  const rtts = entry.samples.map((s) => s.rttMs).sort((a, b) => a - b)
+  // Evidence later than `now` is withheld, not discarded.
+  const rtts = entry.samples
+    .filter((s) => s.at <= now)
+    .map((s) => s.rttMs)
+    .sort((a, b) => a - b)
   return {
     printerKey,
     link: entry.link,
-    reconnectsLastHour: entry.reconnects.length,
-    ...(entry.lastSuccessAt !== undefined
+    reconnectsLastHour: entry.reconnects.filter((r) => r.at <= now).length,
+    ...(entry.lastSuccessAt !== undefined && entry.lastSuccessAt <= now
       ? { lastSuccessAt: entry.lastSuccessAt }
       : {}),
     ...(rtts.length > 0
@@ -214,15 +227,14 @@ export function createLinkHealthRegistry(options?: {
         }
       }
       const row = entry(printerKey)
-      const previous = row.link
-      row.link = link
       // Only a return from reconnecting counts; first connect from offline does not.
-      if (link === 'connected' && previous === 'reconnecting') {
+      if (link === 'connected' && row.link === 'reconnecting') {
         const at = nowFn()
         assertTime(at)
         row.reconnects.push({ at })
         pruneReconnects(row.reconnects, at)
       }
+      row.link = link
     },
     recordSuccess(printerKey, rttMs, at) {
       ready()
@@ -355,8 +367,7 @@ function normalizeProbeError(error: Error): string {
 // Farm-protocol link-health frames (RTC snapshot and heartbeat pages) used by the
 // Connector agent and the farm network map.
 function expire<T extends { at: number }>(entries: T[], cutoff: number): void {
-  const first = entries.findIndex(({ at }) => at > cutoff)
-  entries.splice(0, first === -1 ? entries.length : first)
+  retain(entries, (at) => at > cutoff)
 }
 
 export function createPrinterLinkHealth(
@@ -378,6 +389,8 @@ export function createPrinterLinkHealth(
 
   return {
     success(startedAt: number, at = mono()) {
+      // An unusable or future receipt time is no evidence of a current link.
+      if (!isTime(startedAt) || !isTime(at) || at > mono()) return
       expire(samples, at - 60_000)
       samples.push({ at, ms: Math.max(0, at - startedAt) })
       health.state = 'connected'
@@ -399,12 +412,15 @@ export function createPrinterLinkHealth(
       const at = mono()
       expire(samples, at - 60_000)
       expire(reconnects, at - 3_600_000)
-      const sorted = samples.map(({ ms }) => ms).sort((a, b) => a - b)
+      const sorted = samples
+        .filter((sample) => sample.at <= at)
+        .map(({ ms }) => ms)
+        .sort((a, b) => a - b)
       return {
         ...health,
         p50Ms: sorted[Math.ceil(sorted.length * 0.5) - 1] ?? null,
         p95Ms: sorted[Math.ceil(sorted.length * 0.95) - 1] ?? null,
-        reconnects: reconnects.length,
+        reconnects: reconnects.filter((entry) => entry.at <= at).length,
       }
     },
   }

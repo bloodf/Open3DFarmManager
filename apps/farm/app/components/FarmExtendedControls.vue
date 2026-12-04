@@ -1,4 +1,6 @@
 <script setup lang="ts">
+// SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
 import { computed, reactive, watch } from 'vue'
 import type { FarmKeyState, FarmRow } from '../utils/farm-view.ts'
 import { controlActionAvailability, type Clock } from '../utils/farm-control.ts'
@@ -91,7 +93,7 @@ function submitTool(heater: (typeof toolHeaters.value)[number], event: Event) {
   if (args && available(action) && !props.commandInFlight)
     emit('action', action, args, event)
 }
-function available(action: FarmExtendedAction) {
+function availability(action: FarmExtendedAction) {
   return controlActionAvailability(
     action,
     props.row,
@@ -100,7 +102,14 @@ function available(action: FarmExtendedAction) {
     // The tick keeps this reactive; a fresh sample keeps a frame received
     // after the last tick from having a negative age.
     (void props.now, { wall: Date.now(), mono: performance.now() }),
-  ).available
+  )
+}
+function refusalReason(action: FarmExtendedAction) {
+  const result = availability(action)
+  return result.available ? '' : result.reason
+}
+function available(action: FarmExtendedAction) {
+  return availability(action).available
 }
 function submit(action: FarmExtendedAction, event: Event) {
   const args = buildExtendedArgs(
@@ -118,8 +127,16 @@ function submit(action: FarmExtendedAction, event: Event) {
     :aria-label="'Controles adicionais de ' + row.assignment.printerKey"
   >
     <h4>Controles adicionais</h4>
+    <p v-if="commandInFlight" role="status" aria-live="polite">
+      Enviando o comando…
+    </p>
     <p v-if="lastResult" role="status" aria-live="polite">{{ lastResult }}</p>
-    <div v-for="action in actions" :key="action" class="control">
+    <div
+      v-for="action in actions"
+      :key="action"
+      class="control"
+      :aria-busy="commandInFlight"
+    >
       <label v-if="action === 'set_temperature'"
         >Aquecedor
         <select
@@ -285,8 +302,7 @@ function submit(action: FarmExtendedAction, event: Event) {
         {{ extendedLabel(action) }}
       </button>
       <p v-if="!available(action)">
-        Controle indisponível; é necessária uma conexão direta atual e
-        autorizada.
+        {{ refusalReason(action) }}
       </p>
     </div>
     <template v-if="unsupported.length">

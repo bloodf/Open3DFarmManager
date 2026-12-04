@@ -201,7 +201,8 @@ test('without a farm id no farm is invented and a cleared scope stays explicit',
     })
     // Clearing a selection sends farm: null, which must survive as explicit.
     const cleared = farmLocation('/farm', farmId, { farm: null })
-    assert.deepEqual(cleared.query, { farm: null })
+    // Resolve before deepEqual, whose type assertion narrows the query.
     assert.equal(resolveFarmScope([A], cleared.query.farm), undefined)
+    assert.deepEqual(cleared.query, { farm: null })
   }
 })

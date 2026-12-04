@@ -79,6 +79,37 @@ describe('Kobra setup memory', () => {
     expect(rememberedKobraSetupFor(result.memory, 'missing')).toEqual({})
   })
 
+  it('refuses printer keys whose insertion order JavaScript cannot preserve', () => {
+    expect(
+      cleanKobraSetupMemory({ '2': { timelapse: true }, printer: {} }),
+    ).toEqual({ ok: false, reason: 'unordered-printer-key' })
+    expect(
+      rememberKobraSetup({ printer: {} }, '0', { timelapse: true }),
+    ).toEqual({ ok: false, reason: 'unordered-printer-key' })
+    expect(rememberKobraSetup({ '12': {} }, 'printer', {})).toEqual({
+      ok: false,
+      reason: 'unordered-printer-key',
+    })
+    expect(cleanKobraSetupMemory({ '01': { timelapse: true } })).toEqual({
+      ok: true,
+      memory: { '01': { timelapse: true } },
+    })
+  })
+
+  it('refuses oversized input before making a result', () => {
+    const oversized = Object.fromEntries(
+      Array.from({ length: 4097 }, (_, i) => [`p${i}`, {}]),
+    )
+    expect(cleanKobraSetupMemory(oversized)).toEqual({
+      ok: false,
+      reason: 'input-too-large',
+    })
+    expect(rememberKobraSetup({}, 'printer', oversized)).toEqual({
+      ok: false,
+      reason: 'input-too-large',
+    })
+  })
+
   it('limits remembered printers to the most recent 16', () => {
     const memory = Object.fromEntries(
       Array.from({ length: 16 }, (_, index) => [

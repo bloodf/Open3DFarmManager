@@ -12,7 +12,10 @@ export type KobraSetupOptions = Partial<Record<KobraSetupOption, boolean>>
 export type KobraSetupMemory = Record<string, KobraSetupOptions>
 export type KobraMemoryResult =
   | { ok: true; memory: KobraSetupMemory }
-  | { ok: false; reason: 'invalid-memory' | 'input-too-large' }
+  | {
+      ok: false
+      reason: 'invalid-memory' | 'input-too-large' | 'unordered-printer-key'
+    }
 export type KobraTrayResult =
   | { ok: true; ids: number[]; filaments: { colour: string; type: string }[] }
   | { ok: false; reason: 'invalid-input' | 'input-too-large' }
@@ -22,6 +25,29 @@ const MAX_MEMORY = 16
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function boundedEntries<T>(
+  value: Readonly<Record<string, T>>,
+): [string, T][] | null {
+  const entries: [string, T][] = []
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue
+    if (entries.length === MAX_INPUT) return null
+    entries.push([key, value[key] as T])
+  }
+  return entries
+}
+
+// Array-index keys are reordered by JavaScript objects, losing Python dict order.
+function unorderedPrinterKey(key: string): boolean {
+  const number = Number(key)
+  return (
+    Number.isInteger(number) &&
+    number >= 0 &&
+    number < 4294967295 &&
+    String(number) === key
+  )
 }
 
 function isOption(key: string): key is KobraSetupOption {
@@ -38,22 +64,25 @@ function pythonBool(value: unknown): boolean {
   )
     return false
   if (Array.isArray(value)) return value.length > 0
-  if (record(value)) return Object.keys(value).length > 0
+  if (record(value)) {
+    for (const key in value) if (Object.hasOwn(value, key)) return true
+    return false
+  }
   return true
 }
 
 /** Drops malformed stored values, retaining the last 16 input entries as upstream does. */
 export function cleanKobraSetupMemory(value: unknown): KobraMemoryResult {
   if (!record(value)) return { ok: false, reason: 'invalid-memory' }
-  const entries = Object.entries(value)
-  if (entries.length > MAX_INPUT)
-    return { ok: false, reason: 'input-too-large' }
+  const entries = boundedEntries(value)
+  if (entries === null) return { ok: false, reason: 'input-too-large' }
+  if (entries.some(([key]) => unorderedPrinterKey(key)))
+    return { ok: false, reason: 'unordered-printer-key' }
   const memory: KobraSetupMemory = Object.create(null)
   for (const [printer, options] of entries.slice(-MAX_MEMORY)) {
     if (!printer || !record(options)) continue
-    const optionEntries = Object.entries(options)
-    if (optionEntries.length > MAX_INPUT)
-      return { ok: false, reason: 'input-too-large' }
+    const optionEntries = boundedEntries(options)
+    if (optionEntries === null) return { ok: false, reason: 'input-too-large' }
     const clean: KobraSetupOptions = {}
     for (const [key, option] of optionEntries) {
       if (isOption(key) && typeof option === 'boolean') clean[key] = option
@@ -77,16 +106,18 @@ export function rememberKobraSetup(
   printer: string,
   options: Record<string, unknown>,
 ): KobraMemoryResult {
-  const entries = Object.entries(memory)
-  if (
-    entries.length > MAX_INPUT ||
-    Object.keys(options).length > MAX_INPUT ||
-    printer.length > MAX_INPUT
-  )
+  const entries = boundedEntries(memory)
+  const optionEntries = boundedEntries(options)
+  if (entries === null || optionEntries === null || printer.length > MAX_INPUT)
     return { ok: false, reason: 'input-too-large' }
+  if (
+    unorderedPrinterKey(printer) ||
+    entries.some(([key]) => unorderedPrinterKey(key))
+  )
+    return { ok: false, reason: 'unordered-printer-key' }
   const kept = entries.filter(([key]) => key !== printer)
   const choice: KobraSetupOptions = {}
-  for (const [key, value] of Object.entries(options))
+  for (const [key, value] of optionEntries)
     if (isOption(key)) choice[key] = pythonBool(value)
   kept.push([printer, choice])
   const result: KobraSetupMemory = Object.create(null)
@@ -100,9 +131,9 @@ export function kobraTrayList(input: {
   filaments: readonly { index: number; colour: string; type: string }[]
   size: number
 }): KobraTrayResult {
-  const entries = Object.entries(input.trays)
+  const entries = boundedEntries(input.trays)
   if (
-    entries.length > MAX_INPUT ||
+    entries === null ||
     input.filaments.length > MAX_INPUT ||
     input.size > MAX_INPUT
   )

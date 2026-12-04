@@ -1,5 +1,5 @@
 import type { IntegrationPrincipal } from './integration-auth.ts'
-import { integrationProblem } from './integration-auth-http.ts'
+import { integrationProblem, readText } from './integration-auth-http.ts'
 import { integrationLibraryDeletionRuntime } from './integration-jobs-runtime.ts'
 
 /**
@@ -16,6 +16,13 @@ export async function deleteIntegrationLibraryVersion(
 ) {
   if (new URL(request.url).search)
     return integrationProblem('invalid-request', headers)
+  // A server may expose an empty stream for a bodiless DELETE, so read it:
+  // any byte, or a body that cannot be read, is refused.
+  try {
+    await readText(request, 0)
+  } catch {
+    return integrationProblem('invalid-request', headers)
+  }
   try {
     const { service } = await integrationLibraryDeletionRuntime()
     const result = await service.delete(

@@ -1,0 +1,3 @@
+Ported from bloodf/orca_print_calculator@6c72bfbb161a3f6a34e0a970b5d88d45de6f44cc, src/orca_print_calculator/core.py, deny_listed.
+
+The upstream function classifies a single path after Python str conversion. This port accepts bounded supplied records with string paths and returns ordered classification flags, without reading or writing files or returning path values. Invalid inputs are refused rather than converted with Python str. The limits are adapter boundaries, not upstream rules. It does not implement export storage or filename sanitization.

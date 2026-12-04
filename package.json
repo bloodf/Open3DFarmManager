@@ -41,6 +41,11 @@
     "test:upgrade-rehearsal": "node --test --test-force-exit --test-timeout=1800000 tests/docker/upgrade-rehearsal.test.ts",
     "test:rtc-memory": "node scripts/test-rtc-memory.ts"
   },
+  "overrides": {
+    "readdir-glob": {
+      "minimatch": "11.0.10"
+    }
+  },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.65.1",

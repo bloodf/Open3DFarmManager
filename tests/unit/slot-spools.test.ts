@@ -6,7 +6,9 @@ import type {
 import { loadSlotBindings } from '../../apps/farm/app/utils/slot-bindings-load.ts'
 import {
   activeSlotSpools,
+  farmSlotLabel,
   farmSlotViews,
+  slotBindingKey,
   verifiedSlotBindings,
 } from '../../apps/farm/app/utils/slot-spools.ts'
 import type { SlotAssignment } from '../../apps/farm/app/utils/spool-features-types.ts'
@@ -292,5 +294,38 @@ it('requests only readable spool ids, once each, and tolerates a 404', async () 
   expect(Object.fromEntries(index.get('printer-a')!)).toEqual({
     'ams:0': weights,
     'ams:2': weights,
+  })
+})
+
+it('labels MMU gates from zero and gives them no Spoolman binding', () => {
+  expect(farmSlotLabel('mmu:0')).toBe('MMU, canal 0')
+  expect(farmSlotLabel('mmu:16')).toBe('MMU, canal 16')
+  // Outside the bounded shape the raw slot is shown, never a guessed gate.
+  expect(farmSlotLabel('mmu:1000')).toBe('mmu:1000')
+  expect(farmSlotLabel('mmu:-1')).toBe('mmu:-1')
+  // Existing labels are unchanged.
+  expect(farmSlotLabel('ams:0:0')).toBe('AMS 1, bandeja 1')
+  expect(farmSlotLabel('0:1')).toBe('ACE 2')
+  expect(farmSlotLabel('external')).toBe('Bobina externa')
+  // Unsupported: no binding key a verified assignment could match.
+  expect(slotBindingKey('mmu:0')).toBe('printer:-1')
+  expect(slotBindingKey('mmu:3')).toBe('printer:-1')
+  const bindings = verifiedSlotBindings(
+    [open(5), open(6)],
+    [record(5), record(6)],
+  ).get('printer-a')
+  const views = farmSlotViews(
+    [{ slot: 'mmu:3', materialType: 'PLA', colorHex: '112233FF' }],
+    { 'mmu:3': bindings?.get(slotBindingKey('mmu:3')) },
+  )!
+  expect(views).toHaveLength(1)
+  expect(views[0]).toMatchObject({
+    key: 'mmu:3',
+    label: 'MMU, canal 3',
+    material: 'PLA',
+    color: '#112233',
+    spoolmanRemainingWeight: null,
+    spoolmanInitialWeight: null,
+    active: false,
   })
 })

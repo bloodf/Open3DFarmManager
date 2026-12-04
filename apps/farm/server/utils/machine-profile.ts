@@ -160,19 +160,23 @@ export function machineProfileView(
   detected: MachineProfileValues,
   stored: (MachineProfileOverride & MachineProfileAudit) | null,
 ): MachineProfileView {
-  const owner: MachineProfileOverride = stored
-    ? {
-        ...EMPTY_OVERRIDE,
-        ...stored,
-        compatibleModels: [...stored.compatibleModels],
-      }
-    : { ...EMPTY_OVERRIDE, compatibleModels: [] }
+  // Audit fields stay out of `override`: callers redact the editor only at the
+  // top level of the view.
+  const { updatedBy, updatedAt, ...fields } = stored ?? {
+    ...EMPTY_OVERRIDE,
+    updatedBy: null,
+    updatedAt: null,
+  }
+  const owner: MachineProfileOverride = {
+    ...fields,
+    compatibleModels: [...fields.compatibleModels],
+  }
   return {
     assignmentId,
     detected,
     override: owner,
     effective: mergeEffectiveProfile(detected, owner),
-    updatedBy: stored?.updatedBy ?? null,
-    updatedAt: stored?.updatedAt ?? null,
+    updatedBy,
+    updatedAt,
   }
 }

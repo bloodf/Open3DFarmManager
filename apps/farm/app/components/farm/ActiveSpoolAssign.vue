@@ -11,6 +11,10 @@ import {
 } from '../../utils/slot-spools.ts'
 import FarmSpool from '../spool-art/FarmSpool.vue'
 import { safeWriteStored, sameSlots } from '../../utils/spool-form-state.ts'
+import {
+  cloneActiveSpoolAssignments,
+  planActiveSpoolSave,
+} from '../../utils/active-spool-input.ts'
 
 const props = defineProps<{
   activeSpools?: readonly ActiveSpool[]
@@ -96,16 +100,17 @@ const disabled = computed(
 )
 
 function save(slot: string) {
-  if (disabled.value) return
-  const raw = draft.value[slot]?.trim() ?? ''
-  const next = { ...assignments.value }
-  if (!raw) delete next[slot]
-  else if (/^\d{1,15}$/.test(raw)) next[slot] = Number(raw)
-  else return
-  assignments.value = next
-  writeStored(next)
+  const plan = planActiveSpoolSave({
+    assignments: assignments.value,
+    slot,
+    raw: draft.value[slot],
+    disabled: disabled.value,
+  })
+  if (plan.kind === 'blocked' || plan.kind === 'refused') return
+  assignments.value = plan.assignments
+  writeStored(plan.assignments)
   syncDraft()
-  emit('change', { ...next })
+  emit('change', cloneActiveSpoolAssignments(plan.assignments))
 }
 </script>
 

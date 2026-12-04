@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
-import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
-import { createServer as createHttpsServer } from 'node:https'
 import { request as httpsRequest } from 'node:https'
 import { expect, test, type Page } from '@playwright/test'
 import postgres from 'postgres'
@@ -56,12 +53,12 @@ test('reference client starts, pauses and cancels a simulated print', async ({
   process.env.OPENFARM_JOURNEY_INTEGRATION_API = '1'
   let startedJourney:
     Awaited<ReturnType<typeof startJourneyHarness>> | undefined
-  let files: Awaited<ReturnType<typeof startPrintFileServer>> | undefined
   try {
     const journey = await startJourneyHarness({
       browser,
       simulator: 'moonraker-fixture',
       signedControl: true,
+      printFile: true,
       moonraker: { initial: { state: 'standby', progress: 0 } },
     })
     startedJourney = journey
@@ -72,8 +69,7 @@ test('reference client starts, pauses and cancels a simulated print', async ({
       .toBe(true)
     const stateUrl = process.env.OPENFARM_JOURNEY_STATE_URL
     const certificatePath = process.env.OPENFARM_JOURNEY_CERT
-    const certificateKeyPath = process.env.OPENFARM_JOURNEY_CERT_KEY
-    if (!stateUrl || !certificatePath || !certificateKeyPath)
+    if (!stateUrl || !certificatePath)
       throw new Error('Integration journey did not publish its sandbox')
     await publishControls({
       url: stateUrl,
@@ -117,10 +113,8 @@ test('reference client starts, pauses and cancels a simulated print', async ({
     )
 
     const certificate = await readFile(certificatePath)
-    files = await startPrintFileServer(
-      certificate,
-      await readFile(certificateKeyPath),
-    )
+    const files = journey.printFile
+    assert(files, 'Integration journey did not publish its print file')
     const client = new IntegrationClient(
       journey.origin,
       app.credential.clientId,
@@ -244,7 +238,6 @@ test('reference client starts, pauses and cancels a simulated print', async ({
       )
     throw error
   } finally {
-    await files?.close()
     await startedJourney?.close()
     delete process.env.OPENFARM_JOURNEY
     delete process.env.OPENFARM_JOURNEY_INTEGRATION_API
@@ -264,12 +257,12 @@ test('a jobs:start grant without approval directly starts on a cleared simulator
   process.env.OPENFARM_JOURNEY_INTEGRATION_API = '1'
   let startedJourney:
     Awaited<ReturnType<typeof startJourneyHarness>> | undefined
-  let files: Awaited<ReturnType<typeof startPrintFileServer>> | undefined
   try {
     const journey = await startJourneyHarness({
       browser,
       simulator: 'moonraker-fixture',
       signedControl: true,
+      printFile: true,
       moonraker: { initial: { state: 'standby', progress: 0 } },
     })
     startedJourney = journey
@@ -281,8 +274,7 @@ test('a jobs:start grant without approval directly starts on a cleared simulator
 
     const stateUrl = process.env.OPENFARM_JOURNEY_STATE_URL
     const certificatePath = process.env.OPENFARM_JOURNEY_CERT
-    const certificateKeyPath = process.env.OPENFARM_JOURNEY_CERT_KEY
-    if (!stateUrl || !certificatePath || !certificateKeyPath)
+    if (!stateUrl || !certificatePath)
       throw new Error('Integration journey did not publish its sandbox')
     await publishControls({
       url: stateUrl,
@@ -319,10 +311,8 @@ test('a jobs:start grant without approval directly starts on a cleared simulator
     )
 
     const certificate = await readFile(certificatePath)
-    files = await startPrintFileServer(
-      certificate,
-      await readFile(certificateKeyPath),
-    )
+    const files = journey.printFile
+    assert(files, 'Integration journey did not publish its print file')
     const heldClient = new IntegrationClient(
       journey.origin,
       heldApp.credential.clientId,
@@ -425,7 +415,6 @@ test('a jobs:start grant without approval directly starts on a cleared simulator
       )
     throw error
   } finally {
-    await files?.close()
     await startedJourney?.close()
     delete process.env.OPENFARM_JOURNEY
     delete process.env.OPENFARM_JOURNEY_INTEGRATION_API
@@ -534,38 +523,5 @@ async function publishControls(input: {
       WHERE farm.printer_latest_state.observed_at < EXCLUDED.observed_at`
   } finally {
     await sql.end({ timeout: 3 })
-  }
-}
-
-async function startPrintFileServer(certificate: Buffer, key: Buffer) {
-  const gcode = Buffer.from('G28\n')
-  const server = createHttpsServer(
-    { cert: certificate, key },
-    (request, response) => {
-      if (request.method !== 'GET' || request.url !== '/journey.gcode') {
-        response.writeHead(404).end()
-        return
-      }
-      response.writeHead(200, {
-        'content-length': String(gcode.byteLength),
-        'content-type': 'application/octet-stream',
-      })
-      response.end(gcode)
-    },
-  )
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const address = server.address()
-  assert(address && typeof address !== 'string')
-  return {
-    url: `https://127.0.0.1:${address.port}/journey.gcode`,
-    sha256: createHash('sha256').update(gcode).digest('hex'),
-    sizeBytes: gcode.byteLength,
-    async close() {
-      server.closeAllConnections()
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      )
-    },
   }
 }

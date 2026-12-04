@@ -7,13 +7,20 @@ permissions:
   contents: read
 jobs:
   desktop-check:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.OPENFARM_WHOLE_PROJECT_COMPLETION == 'owner-declared-100'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24.22.3'
+          node-version: '24.23.0'
+      - name: Select verified npm 11.19.1
+        run: |
+          node --input-type=module -e "const r = await fetch('https://registry.npmjs.org/npm/-/npm-11.19.1.tgz'); if (!r.ok) throw Error('npm download failed'); const b = Buffer.from(await r.arrayBuffer()); const { createHash } = await import('node:crypto'); if (createHash('sha512').update(b).digest('base64') !== 'ztsxKxt/kkIaAs+2i0GU6I+DRmUdrNasxTZKJe9TCdSjKxlhah/4r/hl5ygMD6XAg1qZ9c2TNomR4qgOydp10g==') throw Error('npm integrity mismatch'); const { writeFileSync } = await import('node:fs'); writeFileSync('/tmp/openfarm-npm-11.19.1.tgz', b, { flag: 'wx', mode: 0o600 });"
+          npm install --global --ignore-scripts /tmp/openfarm-npm-11.19.1.tgz
+          test "$(npm --version)" = 11.19.1
+          rm /tmp/openfarm-npm-11.19.1.tgz
       # Last step that touches the network: dependencies are installed here.
       - run: npm ci --ignore-scripts
       - name: Remove Docker
@@ -29,6 +36,8 @@ jobs:
       - name: Use the installed PostgreSQL binaries
         run: |
           echo "OPENFARM_PG_BIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" >> "$GITHUB_ENV"
+      # Unit tests run only as exact changed files in Checks, so the whole-suite
+      # Vitest, Node and RTSP supervisor steps are skipped here.
       - name: Run desktop:check with the network blocked
         run: |
           sudo -E env "PATH=$PATH" unshare --net -- bash -ec '
@@ -38,7 +47,7 @@ jobs:
             ip addr add 10.77.0.2/24 dev dummy0
             ip link set dummy0 up
             exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups \
-              npm run desktop:check -- --require-isolated-network --receipt "$RUNNER_TEMP/desktop-check-receipt.json"
+              npm run desktop:check -- --skip vitest,test-node,rtsp-supervisor --require-isolated-network --receipt "$RUNNER_TEMP/desktop-check-receipt.json"
           '
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

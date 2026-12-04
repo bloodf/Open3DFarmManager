@@ -113,7 +113,10 @@ import {
   type Outcome,
   type Scenario,
 } from '../helpers/api-v1-contract/scenarios.ts'
-import { validateValue } from '../helpers/api-v1-contract/schema.ts'
+import {
+  validateContent,
+  validateValue,
+} from '../helpers/api-v1-contract/schema.ts'
 import {
   operations,
   resolveRef,
@@ -849,15 +852,15 @@ function violationsOf(op: OperationSpec, scenario: Scenario, outcome: Outcome) {
     const actual = mediaType(result.headers.get('content-type'))
     if (!actual || !types.includes(actual))
       out.push(`content-type ${actual} not in ${types.join(', ')}`)
-    else if (result.json === undefined) out.push('body is not JSON')
     else {
       const schema = response.content[actual] as Schema
-      out.push(...validateValue(schema, result.json))
+      out.push(...validateContent(schema, result))
       if (
-        (op.key.endsWith('/actions') && !op.key.includes('/environment/')) ||
+        result.json !== undefined &&
+        ((op.key.endsWith('/actions') && !op.key.includes('/environment/')) ||
         op.key === 'GET /actions/{actionId}'
           ? Number(response.status) < 300
-          : false
+          : false)
       )
         out.push(...actionArgsViolations(result.json))
     }
@@ -1184,6 +1187,49 @@ it('executes a sandbox print journey through the reference client over loopback'
     )!
     expect(violationsOf(op, scenario, exchange)).toEqual([])
   }
+}, 15_000)
+
+it('does not start or retry a loopback job with an unverified upload receipt', async ({
+  onTestFinished,
+}) => {
+  const world = freshWorld()
+  world.authStore.printers = world.authStore.printers.map((printer) =>
+    printer.id === ids.printerA1 ? { ...printer, sandbox: true } : printer,
+  )
+  const scopes = ['jobs:start'] as const
+  const app = world.addApp(
+    [{ printerId: ids.printerA1, scopes: [...scopes] }],
+    { sandbox: true },
+  )
+  const cleanups: (() => void | Promise<void>)[] = []
+  onTestFinished(async () => {
+    for (const cleanup of cleanups.reverse()) await cleanup()
+  })
+  const journey = await openJourney(
+    world,
+    (cleanup) => cleanups.push(cleanup),
+    'unverified',
+  )
+  const delivery = vi
+    .spyOn(world.envelopes, 'deliver')
+    .mockImplementation(journey.deliver)
+  const client = new IntegrationClient(
+    journey.apiOrigin,
+    app.clientId,
+    app.secret,
+  )
+
+  await client.authenticate([...scopes])
+  await client.submitJob(ids.printerA1, journey.job, 'unverified-start')
+  expect(journey.uploaded).toHaveLength(1)
+  expect(journey.executed).toEqual([])
+  expect(journey.printer.printState).toBe('idle')
+
+  await client.submitJob(ids.printerA1, journey.job, 'unverified-start')
+  expect(delivery).toHaveBeenCalledTimes(1)
+  expect(journey.uploaded).toHaveLength(1)
+  expect(journey.executed).toEqual([])
+  expect(journey.printer.printState).toBe('idle')
 }, 15_000)
 
 describe('documented response headers', () => {

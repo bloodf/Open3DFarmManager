@@ -1,4 +1,5 @@
 import { record } from './discovery.ts'
+import { isKobraXJobAction } from './job-actions.ts'
 import { reportRefusal, type KobraXReport } from './requests.ts'
 
 const preparing = new Set([
@@ -125,8 +126,62 @@ function parseBoxes(value: unknown): KobraXAceBoxFact[] | undefined {
   })
 }
 
-/** Live facts that gate control decisions. Reports are the only input; nothing is guessed. */
-export function createKobraXFacts() {
+/** Where the Connector sends uploads: its configured address and HTTP port. */
+export interface KobraXUploadDestination {
+  address: string
+  httpPort: number
+}
+
+const UPLOAD_PATH = '/gcode_upload'
+
+/**
+ * The `s` token of an announced upload address, or undefined when the address
+ * cannot be used. The address must name the configured host, HTTP port and
+ * upload path with `http`, carry no credentials or fragment, and have a query
+ * of exactly one `s`. Only the token is kept; the announced address itself is
+ * never followed. Wire fact: bloodf/OrcaSlicer@d0a76d08d3493352c6c575ee242e2d71356e400e
+ * src/slic3r/Utils/KobraXSession.cpp, `Session::upload`.
+ */
+function parseUploadToken(
+  announced: unknown,
+  destination: KobraXUploadDestination | undefined,
+): string | undefined {
+  if (!destination) return undefined
+  // The URL parser drops tabs and newlines, reads `\` as `/` and drops an
+  // empty fragment, so they are refused first.
+  if (
+    typeof announced !== 'string' ||
+    announced.length > 2048 ||
+    /[\x00-\x20\x7f\\#]/.test(announced)
+  )
+    return undefined
+  const url = URL.parse(announced)
+  const configured = URL.parse(`http://${destination.address}`)
+  if (
+    !url ||
+    !configured ||
+    url.protocol !== 'http:' ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    url.hostname !== configured.hostname ||
+    Number(url.port || 80) !== destination.httpPort ||
+    url.pathname !== UPLOAD_PATH
+  )
+    return undefined
+  return /^\?s=[A-Za-z0-9_-]{1,256}$/.test(url.search)
+    ? url.search.slice(3)
+    : undefined
+}
+
+/**
+ * Live facts that gate control decisions. Reports are the only input;
+ * nothing is guessed. Without an upload destination no upload token is held.
+ */
+export function createKobraXFacts(
+  options: { upload?: KobraXUploadDestination } = {},
+) {
+  const destination = options.upload && { ...options.upload }
   let facts: KobraXFacts = {
     infoState: undefined,
     jobActive: false,
@@ -137,12 +192,58 @@ export function createKobraXFacts() {
     boxes: [],
     skippedObjects: [],
   }
+  // Kept out of `facts`, which is handed to observers: this is a credential.
+  let uploadToken: string | undefined
   const listeners = new Set<
     (next: KobraXFacts, previous: KobraXFacts) => void
   >()
 
-  function report(input: KobraXReport) {
-    if (reportRefusal(input) !== null) return
+  /**
+   * The upload address. A report without the field says nothing about it.
+   * Only the reply to this session's open info query, answered with an
+   * explicit success code (0 or 200), may set the token. The same reply
+   * without one (missing, malformed or a refusal) fails closed and withdraws
+   * it. Any other report can only take it away: an unusable or different
+   * address withdraws it, the same address keeps it, and a refused one
+   * carries no authority either way.
+   */
+  function announceUpload(
+    input: KobraXReport,
+    queryReply: boolean,
+    refused: boolean,
+  ) {
+    if (input.type !== 'info' || !Object.hasOwn(input.data, 'urls')) return
+    const { urls } = input.data
+    const fields =
+      urls && typeof urls === 'object' && !Array.isArray(urls)
+        ? (urls as Record<string, unknown>)
+        : undefined
+    // Other `urls` entries without this field leave the token alone.
+    if (fields && !Object.hasOwn(fields, 'fileUploadurl')) return
+    if (queryReply) {
+      uploadToken =
+        !refused && (input.code === 0 || input.code === 200)
+          ? parseUploadToken(fields?.fileUploadurl, destination)
+          : undefined
+      return
+    }
+    if (refused) return
+    if (parseUploadToken(fields?.fileUploadurl, destination) !== uploadToken)
+      uploadToken = undefined
+  }
+
+  /**
+   * `infoQuery` is true only for the reply that carries the ID of this
+   * session's open `info` query. Nothing else can set an upload token.
+   */
+  function report(input: KobraXReport, context: { infoQuery?: boolean } = {}) {
+    const refused = reportRefusal(input) !== null
+    announceUpload(
+      input,
+      context.infoQuery === true && input.action === 'report',
+      refused,
+    )
+    if (refused) return
     if (input.type === 'print' && input.action === 'getSliceParam') return
     const { data } = input
     const previous = facts
@@ -177,7 +278,7 @@ export function createKobraXFacts() {
       const boxes = parseBoxes(data.multi_color_box)
       if (boxes) next.boxes = boxes
     }
-    if (input.type === 'print') {
+    if (input.type === 'print' && isKobraXJobAction(input.action)) {
       const phase = input.state
       if (typeof data.filename === 'string')
         next.filename = data.filename.slice(0, 255)
@@ -207,11 +308,14 @@ export function createKobraXFacts() {
   return {
     report,
     get: () => facts,
+    /** Token of this session's announced upload address. Never log it. */
+    uploadToken: () => uploadToken,
     subscribe(listener: (next: KobraXFacts, previous: KobraXFacts) => void) {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
     reset() {
+      uploadToken = undefined
       facts = { ...facts, infoState: undefined, jobActive: false }
     },
   }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { createFarmRequestGuard } from '../utils/farm-request-guard.ts'
 import { resolveFarmScope } from '../utils/farm-scope.ts'
 import { fetchFarmMemberships } from '../composables/useFarmMemberships.ts'
 import { formatWeight } from '../utils/ui-format.ts'
@@ -82,6 +83,10 @@ const loading = ref(true)
 const loadingMore = ref(false)
 const error = ref('')
 const modeError = ref('')
+const modePending = ref(false)
+const modeRecovery = ref<'confirmed' | 'unknown' | null>(null)
+const modeRequests = createFarmRequestGuard(() => farmId.value)
+const settingsRequests = createFarmRequestGuard(() => farmId.value)
 const noFarm = ref(false)
 const hasMemberships = ref(false)
 const status = ref('')
@@ -89,6 +94,7 @@ const detailOpen = ref(false)
 const detailItem = ref<LibraryItem | null>(null)
 const showUpload = ref(false)
 let controller: AbortController | undefined
+let unmounted = false
 // A failed load moves focus to the alert so it is announced and reachable.
 const errorSummary = ref<HTMLElement | null>(null)
 watch(
@@ -119,10 +125,12 @@ const thumbnail = (item: LibraryItem) =>
 async function search(more = false) {
   if (!farmId.value || nozzleProblem.value) return
   controller?.abort()
-  const signal = (controller = new AbortController()).signal
+  const request = (controller = new AbortController())
+  const signal = request.signal
+  const active = () => !unmounted && controller === request && !signal.aborted
   error.value = ''
-  if (more) loadingMore.value = true
-  else loading.value = true
+  loadingMore.value = more
+  loading.value = !more
   try {
     const query = filterQuery(
       {
@@ -140,32 +148,38 @@ async function search(more = false) {
       timeout: 15_000,
       signal,
     })
+    if (!active()) return
     items.value = more ? [...items.value, ...page.items] : page.items
     nextCursor.value = page.nextCursor
   } catch {
-    if (signal.aborted) return
+    if (!active()) return
     // Fixed copy only: server messages never reach the user.
     error.value = 'Não foi possível carregar a biblioteca. Tente novamente.'
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (active()) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
-async function loadSettings() {
+async function loadSettings(scope = farmId.value) {
+  const isCurrent = settingsRequests.start(scope)
   const body = await $fetch<{
     settings: Settings
     locations: LibraryLocation[]
     usage?: { usedBytes?: number }
     canManage: boolean
-  }>(`/api/farms/${farmId.value}/library/settings`, {
+  }>(`/api/farms/${scope}/library/settings`, {
     retry: 0,
     timeout: 15_000,
   })
+  if (unmounted || !isCurrent()) return false
   settings.value = body.settings
   locations.value = body.locations
   usedBytes.value = body.usage?.usedBytes
   canManage.value = body.canManage
+  return true
 }
 
 async function start() {
@@ -213,21 +227,86 @@ async function start() {
   }
 }
 
+async function reconcileMode() {
+  if (modePending.value || !modeRecovery.value || unmounted) return
+  const scope = farmId.value
+  const isCurrent = modeRequests.start(scope)
+  const active = () => !unmounted && isCurrent()
+  modePending.value = true
+  try {
+    if (await loadSettings(scope)) {
+      if (!active()) return
+      modeRecovery.value = null
+      modeError.value = ''
+      status.value =
+        'Modo de armazenamento atualizado. Confira o modo atual antes de alterar.'
+    }
+  } catch {
+    if (active())
+      modeError.value =
+        'Não foi possível consultar o modo atual. Consulte novamente para liberar alterações.'
+  } finally {
+    if (active()) modePending.value = false
+  }
+}
+
 async function changeMode(storageMode: StorageMode) {
+  if (
+    modePending.value ||
+    modeRecovery.value ||
+    !canManage.value ||
+    !settings.value ||
+    !farmId.value ||
+    unmounted
+  )
+    return
+  const scope = farmId.value
+  const isCurrent = modeRequests.start(scope)
+  const active = () => !unmounted && isCurrent()
+  modePending.value = true
   status.value = ''
   modeError.value = ''
   try {
-    await $fetch(`/api/farms/${farmId.value}/library/settings`, {
+    await $fetch(`/api/farms/${scope}/library/settings`, {
       method: 'PUT',
       body: { storageMode },
       retry: 0,
       timeout: 15_000,
     })
-    await loadSettings()
-    status.value =
-      'Modo de armazenamento alterado. Vale para os próximos envios.'
+  } catch (cause: unknown) {
+    if (!active()) return
+    const response =
+      cause && typeof cause === 'object' && 'response' in cause
+        ? cause.response
+        : undefined
+    const code =
+      response && typeof response === 'object' && 'status' in response
+        ? response.status
+        : undefined
+    if (code === 401 || code === 403 || code === 409) {
+      modeError.value = 'Não foi possível alterar o modo de armazenamento.'
+    } else {
+      modeRecovery.value = 'unknown'
+      modeError.value =
+        'Não foi possível confirmar a alteração. Consulte o modo atual antes de tentar novamente.'
+    }
+    modePending.value = false
+    return
+  }
+  if (!active()) return
+  if (settings.value) settings.value = { ...settings.value, storageMode }
+  modeRecovery.value = 'confirmed'
+  status.value = 'Modo de armazenamento alterado. Vale para os próximos envios.'
+  try {
+    if (await loadSettings(scope)) {
+      if (active()) modeRecovery.value = null
+    }
   } catch {
-    modeError.value = 'Não foi possível alterar o modo de armazenamento.'
+    if (active())
+      modeError.value =
+        'O modo foi alterado, mas não foi possível atualizar os dados. Consulte o modo atual para liberar alterações.'
+  } finally {
+    if (active()) modePending.value = false
   }
 }
 
@@ -245,7 +324,10 @@ function openItem(item: LibraryItem) {
 }
 
 onMounted(start)
-onBeforeUnmount(() => controller?.abort())
+onBeforeUnmount(() => {
+  unmounted = true
+  controller?.abort()
+})
 </script>
 
 <template>
@@ -490,6 +572,9 @@ onBeforeUnmount(() => controller?.abort())
         :locations="locations"
         :used-bytes="usedBytes"
         :can-manage="canManage"
+        :pending="modePending"
+        :recovery="modeRecovery"
+        @reconcile="reconcileMode"
         @change-mode="changeMode"
       />
 

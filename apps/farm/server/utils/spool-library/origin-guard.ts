@@ -32,7 +32,9 @@ export function isTrustedOrigin(
 ): boolean {
   if (origin === null || origin === undefined || origin.trim() === '')
     return true
-  const normalized = origin.trim().replace(/\/+$/, '').toLowerCase()
+  // `authority` stops at the first `/`, so trailing slashes need no stripping;
+  // a `/\/+$/` replace here was quadratic on this unauthenticated input.
+  const normalized = origin.trim().toLowerCase()
   if (normalized === 'null') return false
   const own = new Set([normalizeHost(host ?? '')])
   if (forwardedHost) own.add(normalizeHost(forwardedHost.split(',')[0] ?? ''))

@@ -189,17 +189,21 @@ export function projectHealth(
     heartbeat !== null &&
     heartbeat.lastSeenAt <= now &&
     now - heartbeat.lastSeenAt <= OBSERVATION_FRESH_MS
-  const printer = parsed.success
-    ? parsed.data.printers.find((p) => p.printerKey === printerKey)
-    : undefined
+  const matches = parsed.success
+    ? parsed.data.printers.filter((p) => p.printerKey === printerKey)
+    : []
+  // An honest Connector reports each printer once, so a repeated key is
+  // malformed evidence for this printer and cannot select an assignment.
+  const duplicated = matches.length > 1
+  const printer = duplicated ? undefined : matches[0]
   const reasons: string[] = []
   if (!fresh) reasons.push('connector-stale')
-  if (!parsed.success) reasons.push('health-unavailable')
+  if (!parsed.success || duplicated) reasons.push('health-unavailable')
   if (fresh && parsed.success && parsed.data.connector.rtcScope === 'disabled')
     reasons.push('rtc-disabled')
   if (parsed.success && parsed.data.connector.storage === 'degraded')
     reasons.push('storage-degraded')
-  if (fresh && !printer) reasons.push('assignment-unreported')
+  if (fresh && !printer && !duplicated) reasons.push('assignment-unreported')
   const assignmentObservedAt = printer?.lastSuccessAt
   const assignmentFresh =
     typeof assignmentObservedAt === 'number' &&

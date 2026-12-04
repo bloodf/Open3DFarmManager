@@ -1,5 +1,6 @@
 import { isAnycubicFaultCode } from '../anycubic/alerts.ts'
 import type { KobraXFacts, KobraXFactsTracker } from './facts.ts'
+import { isKobraXJobAction } from './job-actions.ts'
 import type { KobraXReport } from './requests.ts'
 
 export interface KobraXSlotUsage {
@@ -96,7 +97,7 @@ export function createKobraXUsage(input: {
 
   return {
     report(report: KobraXReport) {
-      if (report.type !== 'print') return
+      if (report.type !== 'print' || !isKobraXJobAction(report.action)) return
       if (report.state === 'finished') finish('completed', now())
       else if (report.state === 'stoped')
         finish(isAnycubicFaultCode(report.code) ? 'failed' : 'cancelled', now())

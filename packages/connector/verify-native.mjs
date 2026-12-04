@@ -5,23 +5,23 @@ import { dirname, join, resolve } from 'node:path'
 
 const hashes = {
   'android-arm64':
-    '9dbb5e6136f3416be0b13445a5cb8d7f7f6cba96d6a3fffd4b9441edb689b4db',
+    '208d985a2e8af557e50dc7041a7cb93d10d545c863e6b9ea8b0731c9fcd0ab0b',
   'darwin-arm64':
-    '325829afa497aaf11e2d2ebb18c0232cc57c4b802adfd1b405327ffdca4ee8d6',
+    'b90522e3211f9d8152a906a0a86638d26c5b7ea6d29d03760ac3532dc081d42c',
   'darwin-x64':
-    'cf0a30d2ce3663f62d37e52fbd57e4c55d22ad16bf57542b53ea34a33a8cd85f',
+    'd755503846c945fd17a4408199b456a2e568ac78acf51e86ac3b3d352e528e6a',
   'linux-arm64-gnu':
-    'c90753d8f41bcd5019d887ca5370d741b92159c59b3b76401ed73f3ab25e502e',
+    'efe91fae1c49d91983da38767ffdfa6d86036db450c6ddbb1063d4f3f82b7f49',
   'linux-arm64-musl':
-    '41cf8787881135d25296c30bf219d102891230ac7b49b23c32b8d4fd328aa8e3',
+    'd7a645d6a409421384f2e570f6cf78dc4b44a84b67ea12ee9253841f3f3c0246',
   'linux-x64-gnu':
-    'ebadcb570e5b2a51156cb485015b67dd76d6152002c90e39a7a41ed564068f4b',
+    '2b7c325bd57d1f3315c8633ccd4ffb675d67adc9587ce767620c94c2020487c4',
   'linux-x64-musl':
-    '20730aceca33f4d934c69ffe6c1d21c216ab6a249b820b9307f1a7ae38e33ed4',
+    'd6dcc20b0b33af736827f6059a53cb24d3a56aa9afdf6a67fafaa700d9faec1a',
   'win32-arm64-msvc':
-    'e0294cdccd6fae3a4d683638e6187302262a1f5a7479784881ec3f5d70170fdb',
+    'cbcb3a1f20cbbe3f4ca7240976d21a3e03486c4e16c5c50aad861e46492a2c4a',
   'win32-x64-msvc':
-    '38d531bf9210559205b3ddea2f72fc9eaee7bad72f24c83987b4257665994cbe',
+    '0e42570b87cd1d657f619640b179c96268683b6b0f213b1ccffb91f5e7bf1f63',
 }
 export function verifyNative(name, bytes) {
   const actual = createHash('sha256').update(bytes).digest('hex')
@@ -36,7 +36,7 @@ export function verifyInstalledNative() {
   const wrapper = JSON.parse(
     readFileSync(join(wrapperRoot, 'package.json'), 'utf8'),
   )
-  if (wrapper.version !== '0.33.6') {
+  if (wrapper.version !== '0.33.7') {
     throw new Error(`Unverified node-datachannel version: ${wrapper.version}`)
   }
 

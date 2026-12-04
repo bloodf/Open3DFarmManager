@@ -184,7 +184,7 @@ if (journeyEnabled()) {
       const main = await openDetail(journey.ownerPage)
       await main.getByRole('tab', { name: 'Histórico' }).click()
       const jobs = main.getByRole('table', {
-        name: 'Trabalhos finalizados desta impressora',
+        name: 'Trabalhos da impressora',
       })
       const finished = (file: string) =>
         jobs.getByRole('row').filter({ hasText: file })

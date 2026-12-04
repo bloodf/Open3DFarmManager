@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ported from bloodf/orca_organizer@c22d4d34cf408bccfe095c7208592604d95680ac
 import { describe, expect, it } from 'vitest'
-import { plateOrigin, perPlate } from '../../../packages/shared/src/orca-organizer/organizer-plate-origin'
+import {
+  plateOrigin,
+  perPlate,
+} from '../../../packages/shared/src/orca-organizer/organizer-plate-origin'
 
 describe('organizer plate grid', () => {
   it('uses the square-root column count and 20% bed gap', () => {

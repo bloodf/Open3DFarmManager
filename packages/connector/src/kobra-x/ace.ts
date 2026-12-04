@@ -1,4 +1,5 @@
 import { record } from './discovery.ts'
+import { parseKobraXAceBoxes } from './facts.ts'
 import {
   runGated,
   type KobraXCall,
@@ -35,7 +36,11 @@ const text = (value: unknown): value is string =>
 
 function boxReport(report: KobraXReport, id: number) {
   const boxes = report.data.multi_color_box
-  if (!Array.isArray(boxes)) return undefined
+  if (
+    !Array.isArray(boxes) ||
+    parseKobraXAceBoxes(boxes)?.length !== boxes.length
+  )
+    return undefined
   const matches = boxes
     .map(record)
     .filter(

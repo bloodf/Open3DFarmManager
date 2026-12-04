@@ -83,7 +83,9 @@ function nonnegative(value: unknown) {
     : undefined
 }
 
-function parseBoxes(value: unknown): KobraXAceBoxFact[] | undefined {
+export function parseKobraXAceBoxes(
+  value: unknown,
+): KobraXAceBoxFact[] | undefined {
   if (!Array.isArray(value)) return undefined
   if (
     value.length > 4 ||
@@ -102,6 +104,28 @@ function parseBoxes(value: unknown): KobraXAceBoxFact[] | undefined {
         : undefined,
   )
   if (ids.some((id) => id === undefined) || new Set(ids).size !== ids.length)
+    return []
+  if (
+    entries.some((box) => {
+      if (box.slots === undefined) return false
+      if (!Array.isArray(box.slots) || box.slots.length > 4) return true
+      const indices = box.slots.map((slot) => {
+        if (!slot || typeof slot !== 'object' || Array.isArray(slot))
+          return undefined
+        const index = record(slot).index
+        return typeof index === 'number' &&
+          Number.isInteger(index) &&
+          index >= 0 &&
+          index < 4
+          ? index
+          : undefined
+      })
+      return (
+        indices.some((index) => index === undefined) ||
+        new Set(indices).size !== indices.length
+      )
+    })
+  )
     return []
   return entries.flatMap((box, position) => {
     const id = ids[position]
@@ -125,15 +149,13 @@ function parseBoxes(value: unknown): KobraXAceBoxFact[] | undefined {
           ? (box.loaded_slot as number)
           : -1,
         dryingActive: typeof drying.status === 'number' && drying.status !== 0,
-        slots: slots.slice(0, 4).map((rawSlot, slotPosition) => {
+        slots: slots.map((rawSlot) => {
           const slot = record(rawSlot)
           const remaining = nonnegative(slot.consumables_percent)
           const weight = nonnegative(slot.weight)
           const rgb = slot.color
           return {
-            index: Number.isInteger(slot.index)
-              ? (slot.index as number)
-              : slotPosition,
+            index: slot.index as number,
             ...(typeof slot.type === 'string'
               ? { materialType: slot.type.slice(0, 64) }
               : {}),
@@ -307,7 +329,7 @@ export function createKobraXFacts(
           ) as Record<string, boolean>,
         )
       if (Object.hasOwn(data, 'multi_color_box'))
-        next.boxes = parseBoxes(data.multi_color_box) ?? []
+        next.boxes = parseKobraXAceBoxes(data.multi_color_box) ?? []
     }
     if (input.type === 'print' && isKobraXJobAction(input.action)) {
       const phase = input.state
@@ -326,7 +348,7 @@ export function createKobraXFacts(
     }
     if (input.type === 'multiColorBox') {
       if (Object.hasOwn(data, 'multi_color_box'))
-        next.boxes = parseBoxes(data.multi_color_box) ?? []
+        next.boxes = parseKobraXAceBoxes(data.multi_color_box) ?? []
     }
     if (input.type === 'skip' && Array.isArray(data.skipped_objects))
       next.skippedObjects = data.skipped_objects.filter((id): id is number =>

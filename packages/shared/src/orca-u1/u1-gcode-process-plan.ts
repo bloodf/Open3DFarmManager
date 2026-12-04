@@ -245,11 +245,17 @@ export function prepareU1Gcode(
   }
   if (policy.wholeBedMesh)
     lines = lines.flatMap((l) => {
-      const m = /^\s*BED_MESH_CALIBRATE\b(.*)$/i.exec(l)
+      if (l && !'Bb \t'.includes(l[0]!)) return [l]
+      const m =
+        /^[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*BED_MESH_CALIBRATE(?![\p{L}\p{N}_])([^\n]*)$/iu.exec(
+          l,
+        )
       if (!m || !m[1]!.toLowerCase().includes('mesh_min')) return [l]
-      const z = /\bZ_OFFSET=(-?[\d.]+)/i.exec(m[1]!)
+      const z = /(?<![\p{L}\p{N}_])Z_OFFSET=(-?[\p{Decimal_Number}.]+)/iu.exec(
+        m[1]!,
+      )
       return [
-        `${marker} whole-bed mesh (was: ${l.trim()})`,
+        `${marker} whole-bed mesh (was: ${l.replace(/^[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g, '')})`,
         `BED_MESH_CALIBRATE PROBE_COUNT=11,11${z ? ` Z_OFFSET=${z[1]}` : ''}`,
       ]
     })

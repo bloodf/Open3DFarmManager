@@ -1,4 +1,7 @@
-import { boundPrinterString } from '@open3dfarmmanager/farm-protocol'
+import {
+  boundPrinterString,
+  firmwareUpdateAvailable,
+} from '@open3dfarmmanager/farm-protocol'
 
 export type MoonrakerFirmware = {
   current?: string
@@ -37,8 +40,12 @@ export async function readMoonrakerFirmware(client: {
     if (typeof item.is_valid === 'boolean' && !item.is_valid) continue
     if (typeof item.update_available === 'boolean') {
       updateAvailable = (updateAvailable ?? false) || item.update_available
-    } else if (current && latest) {
-      updateAvailable = (updateAvailable ?? false) || current !== latest
+    } else {
+      // Versions that cannot be ordered safely keep the status unknown
+      // instead of claiming that an update is available.
+      const derived = firmwareUpdateAvailable(current, latest)
+      if (derived !== undefined)
+        updateAvailable = (updateAvailable ?? false) || derived
     }
   }
   if (!components.length && updateAvailable === undefined) return undefined

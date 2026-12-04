@@ -14,6 +14,7 @@ import {
   readBambuPrinterBinding,
   readAnycubicPrinterBinding,
   readCrealityPrinterBinding,
+  readKobraLinkPrinterBinding,
   readSdcpPrinterBinding,
   readPhrozenPrinterBinding,
 } from '../control/printer-binding.ts'
@@ -109,12 +110,13 @@ export function createFileTargets(input: {
       }
     }
     if (collection.version === 2) {
-      const binding = collection.kobralink.printers.find(
-        (printer) => printer.printerKey === controlledKey,
-      )
-      if (!binding) return undefined
+      // Only a binding opted in to control has a file target. The local
+      // binding decides the bridge and the credential it reads.
+      const handle = input.config.bindingFor(input.assignmentId)
+      const local = handle && readKobraLinkPrinterBinding(handle)
+      if (!local || local.printerKey !== controlledKey) return undefined
       const target = createKobraLinkFilesTarget({
-        binding,
+        binding: local,
         allowedOrigins: collection.kobralink.allowedOrigins,
         ...(input.kobraLinkFetch ? { fetch: input.kobraLinkFetch } : {}),
       })

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { outputFeedback } from '../../utils/detail-live-feedback.ts'
 import BambuAlarmStatus from '../../components/printer-detail/BambuAlarmStatus.vue'
 import {
   computed,
@@ -620,21 +621,7 @@ const outputs = computed(() => {
       : undefined
   return {
     advertised,
-    fans: detail?.fans?.map(({ name }) => name),
-    leds: detail?.lights?.map(({ name }) => name),
-    pins: detail?.outputs?.map(({ name }) => name),
-    readings: {
-      fan: Object.fromEntries(
-        (detail?.fans ?? [])
-          .filter(({ speed }) => speed !== 0)
-          .map(({ name, speed }) => [name, { current: speed * 100 }]),
-      ),
-      pin: Object.fromEntries(
-        (detail?.outputs ?? [])
-          .filter(({ value }) => value !== 0)
-          .map(({ name, value }) => [name, { current: value * 100 }]),
-      ),
-    },
+    ...outputFeedback(detail),
     canCommand: !blocked && !commandInFlight.value,
     reason: blocked
       ? blocked.reason

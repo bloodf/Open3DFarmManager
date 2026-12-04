@@ -6,6 +6,11 @@ import { describe, expect, it } from 'vitest'
 import { createSSRApp, type Component } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { renderToString } from 'vue/server-renderer'
+import { normalizeDetail } from '../../../packages/connector/src/moonraker/detail-normalize.ts'
+import { PrinterDetailStreamUpdate } from '../../../packages/farm-protocol/src/printer-detail-stream.ts'
+import { outputFeedback } from '../../../apps/farm/app/utils/detail-live-feedback.ts'
+import { extendedControlStatusText } from '../../../apps/farm/app/utils/farm-control.ts'
+import type { FarmPauseControlState } from '../../../apps/farm/app/utils/webrtc/farm-pause-control.ts'
 
 const require = createRequire(import.meta.url)
 
@@ -64,6 +69,69 @@ async function render(props: Record<string, unknown>) {
 }
 
 describe('detail live feedback', () => {
+  it('preserves observed zero and leaves absent readings unknown through the actual page helper', () => {
+    const normalized = normalizeDetail(
+      new Map([
+        ['fan', { speed: 0 }],
+        ['fan_generic aux', { speed: 0.42 }],
+        ['fan_generic missing', {}],
+        ['output_pin lamp', { value: 0 }],
+        ['output_pin missing', {}],
+      ]),
+    )
+    const frame = PrinterDetailStreamUpdate.parse({
+      v: 1,
+      t: 'detail.update',
+      printerKey: 'synthetic',
+      seq: 1,
+      capabilities: normalized.capabilities,
+      detail: normalized.detail,
+    })
+    expect(outputFeedback(frame.detail)).toEqual({
+      fans: ['fan', 'aux'],
+      leds: undefined,
+      pins: ['lamp'],
+      readings: {
+        fan: { fan: { current: 0 }, aux: { current: 42 } },
+        pin: { lamp: { current: 0 } },
+      },
+    })
+    expect(outputFeedback(undefined)).toEqual({
+      fans: undefined,
+      leds: undefined,
+      pins: undefined,
+      readings: { fan: {}, pin: {} },
+    })
+  })
+
+  it.each([
+    [{ kind: 'sending' }, 'Enviando o comando…'],
+    [
+      { kind: 'settled', outcome: 'applied' },
+      'Comando confirmado pelo Connector.',
+    ],
+    [{ kind: 'settled', outcome: 'rejected' }, 'Comando recusado.'],
+    [{ kind: 'settled', outcome: 'not-sent' }, 'Comando não enviado.'],
+    [
+      { kind: 'settled', outcome: 'outcome-unknown' },
+      'Resultado desconhecido. Verifique a impressora antes de tentar novamente.',
+    ],
+  ] satisfies [FarmPauseControlState, string][])(
+    'shows each command state in the dashboard',
+    async (state, expected) => {
+      const html = await render({
+        capabilities: ['console'],
+        gcodeConsole: {
+          advertised: true,
+          canCommand: false,
+          printerKey: 'synthetic',
+          feedback: extendedControlStatusText(state, 0),
+        },
+      })
+      expect(html).toContain(expected)
+    },
+  )
+
   it('passes synthetic names and unknown readings to the output panel', async () => {
     const html = await render({
       capabilities: ['outputs'],

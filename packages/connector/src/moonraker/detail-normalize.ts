@@ -67,13 +67,15 @@ export function normalizeDetail(status: ReadonlyMap<string, Fields>) {
         target: number(value.target),
         power: fraction(value.power),
       })
-    else if (fan.test(name))
+    else if (fan.test(name)) {
+      if (typeof value.speed !== 'number' || !Number.isFinite(value.speed))
+        continue
       add('fans', 'fans', {
         name: label(name),
         speed: fraction(value.speed),
         ...(typeof value.rpm === 'number' ? { rpm: count(value.rpm) } : {}),
       })
-    else if (light.test(name)) {
+    } else if (light.test(name)) {
       const [red, green, blue, white] = list(list(value.color_data)[0])
       if ([red, green, blue].every((item) => typeof item === 'number'))
         add('lights', 'lights', {
@@ -83,12 +85,14 @@ export function normalizeDetail(status: ReadonlyMap<string, Fields>) {
           blue: fraction(blue),
           ...(typeof white === 'number' ? { white: fraction(white) } : {}),
         })
-    } else if (output.test(name))
+    } else if (output.test(name)) {
+      if (typeof value.value !== 'number' || !Number.isFinite(value.value))
+        continue
       add('outputs', 'outputs', {
         name: label(name),
         value: number(value.value),
       })
-    else normalizeFixed(name, value, detail, capabilities)
+    } else normalizeFixed(name, value, detail, capabilities)
   }
   return { detail, capabilities: [...capabilities] }
 }

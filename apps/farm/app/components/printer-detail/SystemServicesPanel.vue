@@ -4,6 +4,7 @@ import {
   formatPercentage,
   formatTemperature,
 } from '../../utils/ui-format.ts'
+import { serviceFact } from '../../utils/orca-service-states/facts.ts'
 import type { ServiceOperation } from '../../../../../packages/farm-protocol/src/control-actions.ts'
 
 defineProps<{
@@ -34,7 +35,13 @@ const states: Record<string, string> = {
   <dl>
     <dt>Estado do Klipper</dt>
     <dd>
-      {{ firmware ? (states[firmware.state] ?? 'Desconhecido') : 'Sem dados' }}
+      {{
+        firmware
+          ? Object.hasOwn(states, firmware.state)
+            ? states[firmware.state]
+            : 'Desconhecido'
+          : 'Sem dados'
+      }}
     </dd>
     <template v-if="firmware?.message">
       <dt>Mensagem do Klipper</dt>
@@ -75,8 +82,8 @@ const states: Record<string, string> = {
     <tbody>
       <tr v-for="component in updates" :key="component.name">
         <th scope="row">{{ component.name }}</th>
-        <td>{{ component.installed || 'Sem dados' }}</td>
-        <td>{{ component.available || 'Sem dados' }}</td>
+        <td>{{ serviceFact(component.installed) }}</td>
+        <td>{{ serviceFact(component.available) }}</td>
       </tr>
     </tbody>
   </table>

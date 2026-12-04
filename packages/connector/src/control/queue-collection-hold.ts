@@ -15,6 +15,21 @@ import {
 export const COLLECTION_HELD_ACTIONS: ReadonlySet<ExtendedControlAction> =
   new Set(['start_print', 'start_library_print'])
 
+/**
+ * Starting Moonraker's native queue prints its next job, so it is held like any
+ * other start. It stays out of `COLLECTION_HELD_ACTIONS` because the other
+ * `queue_op` operations start nothing and remain available during a hold.
+ */
+function startsPrint(
+  action: ExtendedControlAction,
+  args: Record<string, unknown>,
+): boolean {
+  return (
+    COLLECTION_HELD_ACTIONS.has(action) ||
+    (action === 'queue_op' && args.op === 'start')
+  )
+}
+
 export type PlateStartRefusal = 'awaiting-collection' | 'plate-state-uncertain'
 
 export interface PlateStartGuard {
@@ -152,8 +167,7 @@ export function withCollectionHold<D extends PauseDriver>(
         }
         return { acknowledged: true }
       }
-      if (!COLLECTION_HELD_ACTIONS.has(action))
-        return execute(action, args, request)
+      if (!startsPrint(action, args)) return execute(action, args, request)
       const refusal = plateStartRefusal(request.binding)
       if (key === undefined || refusal) {
         throw refused(

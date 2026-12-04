@@ -220,8 +220,12 @@ export function parseIsoUtcMs(
   return Number.isSafeInteger(ms) && ms >= 0 ? ms : null
 }
 
-/** 9999-12-31T23:59:59.999Z, the last instant upstream can represent. */
-const MAX_DATETIME_MS = 253_402_300_799_999
+/**
+ * Largest instant a JS `Date` holds (+275760-09-13T00:00:00Z). Later values
+ * pass the safe-integer check but make `toISOString` throw when the stored
+ * timestamp is serialized, so they are rejected here.
+ */
+const MAX_DATE_MS = 8_640_000_000_000_000
 
 /** Unix seconds or milliseconds; `input` is echoed as the client sent it. */
 function fromTimestamp(
@@ -232,7 +236,7 @@ function fromTimestamp(
   const ms = Math.trunc(
     Math.abs(timestamp) >= 2e10 ? timestamp : timestamp * 1000,
   )
-  if (!Number.isFinite(timestamp) || ms > MAX_DATETIME_MS)
+  if (!Number.isFinite(timestamp))
     return bad({
       type: 'datetime_parsing',
       loc,
@@ -240,7 +244,7 @@ function fromTimestamp(
       input,
       ctx: { error: 'dates after 9999 are not supported as unix timestamps' },
     })
-  if (ms < 0 || !Number.isSafeInteger(ms))
+  if (ms < 0 || ms > MAX_DATE_MS)
     return bad({
       type: 'datetime_parsing',
       loc,

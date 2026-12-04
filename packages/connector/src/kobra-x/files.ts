@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
 import { record } from './discovery.ts'
 import {
   noGuard,
@@ -88,7 +90,7 @@ export function createKobraXFiles(context: KobraXControlContext) {
     return runGated(context, { action: 'file-list' }, call, {
       type: 'file',
       action: 'listLocal',
-      data: { root: '/' },
+      data: { page_num: 1, page_size: 200, path: '/' },
       result: parseFiles,
     })
   }
@@ -101,14 +103,14 @@ export function createKobraXFiles(context: KobraXControlContext) {
     return runGated(context, { action: 'file-details', filename }, call, {
       type: 'file',
       action: 'fileDetails',
-      data: { root: '/', filename },
+      data: { root: 'local', filename },
       // Other clients poll the same topic: only the reply for this file counts.
       accept: (report) => report.data.filename === filename,
       result(report) {
         const info = record(report.data.file_details)
         const size = bounded(info.size)
-        const layers = bounded(info.layers)
-        const time = bounded(info.print_time)
+        const layers = bounded(info.layer_count) ?? bounded(info.layers)
+        const time = bounded(info.estimated_time_s) ?? bounded(info.print_time)
         return {
           filename,
           ...(size !== undefined ? { sizeBytes: size } : {}),

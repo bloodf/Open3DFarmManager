@@ -116,3 +116,29 @@ test('assignment relocation persists and preserves other printers and unrelated 
     await rm(directory, { recursive: true })
   }
 })
+
+test('last slot assignment wins before archived or missing identity is resolved', () => {
+  const inventory = [spool(1, 'AABBCCDD'), spool(2, '11223344', true)]
+  for (const spoolId of [2, 99]) {
+    expect(
+      resolveActiveSpools({
+        moonrakerSpoolId: null,
+        assignments: [
+          { printerKey: 'a', slot: 'T0', spoolId: 1 },
+          { printerKey: 'a', slot: 'T0', spoolId },
+        ],
+        inventory,
+      }),
+    ).toEqual([])
+  }
+  expect(
+    resolveActiveSpools({
+      moonrakerSpoolId: null,
+      assignments: [
+        { printerKey: 'a', slot: 'T0', spoolId: 99 },
+        { printerKey: 'a', slot: 'T0', spoolId: 1 },
+      ],
+      inventory,
+    }).map((row) => ({ slot: row.slot, spoolId: row.spoolId })),
+  ).toEqual([{ slot: 'T0', spoolId: 1 }])
+})

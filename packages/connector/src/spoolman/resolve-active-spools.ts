@@ -45,6 +45,7 @@ function fromSpool(slot: string, spool: Spool): ActiveSpoolRow {
 /**
  * Prefer Moonraker's active spool when present; otherwise use manual
  * per-tool assignments resolved against the Spoolman inventory mirror.
+ * A repeated slot keeps its last assignment, as the assignment store does.
  */
 export function resolveActiveSpools(input: {
   moonrakerSpoolId: number | null
@@ -59,13 +60,15 @@ export function resolveActiveSpools(input: {
     return ActiveSpools.parse(spool ? [fromSpool('external', spool)] : [])
   }
   const rows: ActiveSpoolRow[] = []
-  for (const assignment of input.assignments) {
-    const spool = matchSpoolIdentity(
-      { spoolId: assignment.spoolId },
-      input.inventory,
-    )
+  // Collapse before the lookup: a replaced spool must not stand in for a
+  // missing successor.
+  const bySlot = new Map(
+    input.assignments.map((row) => [row.slot, row.spoolId]),
+  )
+  for (const [slot, spoolId] of bySlot) {
+    const spool = matchSpoolIdentity({ spoolId }, input.inventory)
     if (!spool) continue
-    rows.push(fromSpool(assignment.slot, spool))
+    rows.push(fromSpool(slot, spool))
   }
   return ActiveSpools.parse(rows)
 }

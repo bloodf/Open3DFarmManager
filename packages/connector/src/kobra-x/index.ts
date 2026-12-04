@@ -82,7 +82,9 @@ export async function connectKobraX(options: {
     throw new Error('Kobra X printer identity changed')
   options.signal?.throwIfAborted()
   const state = createKobraXStatus(options.printerKey, address)
-  const facts = createKobraXFacts()
+  const httpPort = options.httpPort ?? 18910
+  // Upload tokens are accepted only for the configured address and port.
+  const facts = createKobraXFacts({ upload: { address, httpPort } })
   const usage = createKobraXUsage({
     facts,
     onUsage: (value) => options.onJobUsage?.(value),
@@ -152,7 +154,7 @@ export async function connectKobraX(options: {
         : current
     },
     address,
-    httpPort: options.httpPort ?? 18910,
+    httpPort,
     token: info.token,
     ...(options.resultTimeoutMs !== undefined
       ? { resultTimeoutMs: options.resultTimeoutMs }
@@ -286,7 +288,11 @@ export async function connectKobraX(options: {
           (Object.hasOwn(queries, type) || type === 'fan' || type === 'light')
         )
           state.report(type, message)
-        facts.report(report)
+        // Only the reply to this session's open info query can announce the
+        // upload token: an unknown, evicted or earlier session's ID cannot.
+        facts.report(report, {
+          infoQuery: queryMatch === 'current' && type === 'info',
+        })
         usage.report(report)
         // The observer is the caller's code. A failure in it must never keep
         // this report from settling the request that is waiting for it: that

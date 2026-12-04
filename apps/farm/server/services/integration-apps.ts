@@ -12,7 +12,10 @@ export function validScopes(value: unknown): value is IntegrationScope[] {
     Array.isArray(value) &&
     value.length >= 1 &&
     new Set(value).size === value.length &&
-    value.every((scope) => INTEGRATION_SCOPES.includes(scope as never))
+    // `every` skips holes; copying turns them into `undefined`, which is refused.
+    Array.from(value).every((scope) =>
+      INTEGRATION_SCOPES.includes(scope as never),
+    )
   )
 }
 

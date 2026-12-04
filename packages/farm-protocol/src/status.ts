@@ -33,6 +33,9 @@ function colorFromMaterial(colorHex: string | undefined): string | undefined {
  * Projects live materials observations into the Integration / status schema.
  * Each material slot is one tool entry; `active` on the material is not required
  * because operators may assign a spool to every AMS tray.
+ *
+ * `PrinterState` accepts an empty slot, which identifies no tool: that entry is
+ * omitted. `undefined` means no identified slot.
  */
 export function activeSpoolsFromMaterials(
   materials: NonNullable<PrinterState['materials']> | undefined,
@@ -40,6 +43,7 @@ export function activeSpoolsFromMaterials(
   if (!materials?.length) return undefined
   const spools: ActiveSpool[] = []
   for (const entry of materials) {
+    if (entry.slot === '') continue
     const colorHex = colorFromMaterial(entry.colorHex)
     const spool = ActiveSpool.parse({
       slot: entry.slot,
@@ -51,5 +55,5 @@ export function activeSpoolsFromMaterials(
     })
     spools.push(spool)
   }
-  return ActiveSpools.parse(spools)
+  return spools.length ? ActiveSpools.parse(spools) : undefined
 }

@@ -66,10 +66,12 @@ export async function replayWithFreshAvailability(input: {
     async (onState) => {
       failure = 'session-handshake-failed'
       const control = await connect(onState)
-      if (!coversLibraryStart(control)) {
+      // The handshake takes time, and each retry admits again: availability
+      // must still hold now. A changed selection is left to the send path.
+      if (!coversLibraryStart(control) || (current() && !isLive())) {
         failure = 'availability-stale'
         await release(control)
-        throw Error('Capability does not cover the library start')
+        throw Error('Library start is not available on this session')
       }
       failure = undefined
       return control

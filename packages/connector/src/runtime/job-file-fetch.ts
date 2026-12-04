@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { mkdir, unlink } from 'node:fs/promises'
 import { get } from 'node:https'
-import { lookup } from 'node:dns/promises'
+import dns from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { join } from 'node:path'
 import { Transform } from 'node:stream'
@@ -31,31 +31,31 @@ export class JobFileError extends Error {
 function isUnsafeAddress(address: string): boolean {
   const version = isIP(address)
   if (version === 4) {
-    const [a, b] = address.split('.').map(Number)
+    const [a = 0, b = 0, c = 0] = address.split('.').map(Number)
     return (
       a === 0 ||
       a === 10 ||
       a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
       (a === 169 && b === 254) ||
-      (a === 172 && b! >= 16 && b! <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 100 && b! >= 64 && b! <= 127) ||
-      a! >= 224
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 0 || b === 168 || (b === 88 && c === 99))) ||
+      (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+      (a === 203 && b === 0 && c === 113) ||
+      a >= 224
     )
   }
   if (version === 6) {
-    const normalized = address.toLowerCase()
+    // WHATWG URL serialization canonicalizes compressed and embedded IPv4 forms.
+    const canonical = new URL(`https://[${address}]/`).hostname.slice(1, -1)
+    const first = Number.parseInt(canonical.split(':')[0] ?? '', 16)
+    // Only native global unicast; exclude mapped, NAT64, local and multicast
+    // ranges, plus special-purpose and documentation global prefixes.
     return (
-      normalized === '::' ||
-      normalized === '::1' ||
-      normalized.startsWith('fc') ||
-      normalized.startsWith('fd') ||
-      /^fe[89ab]/.test(normalized) ||
-      normalized.startsWith('ff') ||
-      normalized.startsWith('::ffff:127.') ||
-      normalized.startsWith('::ffff:10.') ||
-      normalized.startsWith('::ffff:192.168.') ||
-      normalized.startsWith('::ffff:169.254.')
+      !(first >= 0x2000 && first <= 0x3fff) ||
+      /^2001:(?:[01]?[0-9a-f]{1,2}|db8):/.test(canonical) ||
+      canonical.startsWith('2002:') ||
+      canonical.startsWith('3fff:')
     )
   }
   return true
@@ -70,6 +70,8 @@ export async function fetchJobFile(input: {
   authorize(): boolean
   start(name: string): Promise<void>
   ca?: string | Buffer
+  /** Locally provisioned control-plane origin, never derived from the job. */
+  trustedControlPlaneOrigin?: string
   timeoutMs?: number
 }): Promise<void> {
   const { job, target } = input
@@ -92,22 +94,33 @@ export async function fetchJobFile(input: {
     for (;;) {
       if (url.protocol !== 'https:' || url.username || url.password)
         throw new JobFileError('download-failed')
-      let pinnedLookup: { address: string; family: number } | undefined
-      if (redirects > 0) {
-        try {
-          const addresses = await lookup(url.hostname, {
-            all: true,
-            verbatim: true,
-          })
-          if (
-            !addresses.length ||
-            addresses.some(({ address }) => isUnsafeAddress(address))
+      const hostname = url.hostname.replace(/^\[|\]$/g, '')
+      let pinnedLookup: { address: string; family: number }
+      try {
+        const addresses = isIP(hostname)
+          ? [{ address: hostname, family: isIP(hostname) }]
+          : await dns.lookup(hostname, { all: true, verbatim: true })
+        const trustedOrigin = input.trustedControlPlaneOrigin
+          ? new URL(input.trustedControlPlaneOrigin)
+          : undefined
+        const locallyTrusted =
+          trustedOrigin?.protocol === 'https:' &&
+          !trustedOrigin.username &&
+          !trustedOrigin.password &&
+          trustedOrigin.origin === url.origin
+        const first = addresses[0]
+        if (
+          !first ||
+          addresses.some(
+            ({ address, family }) =>
+              isIP(address) !== family ||
+              (!locallyTrusted && isUnsafeAddress(address)),
           )
-            throw new Error('unsafe address')
-          pinnedLookup = addresses[0]
-        } catch {
-          throw new JobFileError('download-refused')
-        }
+        )
+          throw new Error('unsafe address')
+        pinnedLookup = first
+      } catch {
+        throw new JobFileError('download-refused')
       }
       const response = await new Promise<import('node:http').IncomingMessage>(
         (resolve, reject) => {
@@ -115,25 +128,17 @@ export async function fetchJobFile(input: {
             url,
             {
               signal,
+              family: pinnedLookup.family,
               ...(input.ca ? { ca: input.ca } : {}),
-              ...(pinnedLookup
-                ? {
-                    lookup: (
-                      _hostname: string,
-                      _options: unknown,
-                      callback: (
-                        error: NodeJS.ErrnoException | null,
-                        address: string,
-                        family: number,
-                      ) => void,
-                    ) =>
-                      callback(
-                        null,
-                        pinnedLookup!.address,
-                        pinnedLookup!.family,
-                      ),
-                  }
-                : {}),
+              lookup: (
+                _hostname: string,
+                _options: unknown,
+                callback: (
+                  error: NodeJS.ErrnoException | null,
+                  address: string,
+                  family: number,
+                ) => void,
+              ) => callback(null, pinnedLookup.address, pinnedLookup.family),
             },
             resolve,
           )

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Ported from bloodf/spooler@084e3da36b57d3cbe24fe173d6a4cb448cba7030
+// Ported from bloodf/spooler@084e3da36b57d3cbe24fe173d6a4cb448cba7030, plugin/spooler/filmatch.py
+// (load_matches, recall, remember). Persistence and clock reads stay with the caller.
 
 export type MatchEntry = {
   default?: string
@@ -13,6 +14,7 @@ export type MemoryResult<T> =
 
 const MAX_ITEMS = 4096
 const MAX_TEXT = 1024
+const MAX_LOOKUPS = 65536
 const text = (value: unknown): value is string =>
   typeof value === 'string' && value.length <= MAX_TEXT
 const object = (value: unknown): value is Record<string, unknown> =>
@@ -42,10 +44,7 @@ export function loadMatches(snapshot: unknown): MemoryResult<MatchStore> {
       return { ok: false, reason: 'malformed' }
     if (raw.default !== undefined && !text(raw.default))
       return { ok: false, reason: 'malformed' }
-    if (
-      raw.updated !== undefined &&
-      (!Number.isSafeInteger(raw.updated) || typeof raw.updated !== 'number')
-    )
+    if (raw.updated !== undefined && !Number.isSafeInteger(raw.updated))
       return { ok: false, reason: 'malformed' }
     const entry: MatchEntry = {}
     if (typeof raw.default === 'string') entry.default = raw.default
@@ -80,12 +79,12 @@ export function recall(
 ): MemoryResult<string[]> {
   if (
     stores.length > MAX_ITEMS ||
-    stores.length * keys.length > 65536 ||
     keys.length > MAX_ITEMS ||
-    !text(printer) ||
-    keys.some((key) => !text(key))
+    stores.length * keys.length > MAX_LOOKUPS
   )
     return { ok: false, reason: 'limit' }
+  if (!text(printer) || keys.some((key) => !text(key)))
+    return { ok: false, reason: 'malformed' }
   const checked: MatchStore[] = []
   for (const store of stores) {
     const parsed = loadMatches(store)
@@ -132,27 +131,29 @@ export function remember(
     const old = Object.hasOwn(result.value.entries, key)
       ? result.value.entries[key]
       : undefined
-    const entry: MatchEntry = {
-      ...old,
-      printers: Object.fromEntries(
-        Object.entries(old?.printers ?? {}).filter(([, value]) => value),
-      ),
-    }
-    if (printer) {
-      if (name)
-        Object.defineProperty(entry.printers, printer, {
-          value: name,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        })
-      else delete entry.printers?.[printer]
-    } else if (name) entry.default = name
-    else delete entry.default
-    if (Object.keys(entry.printers ?? {}).length > MAX_ITEMS)
+    // Source: a printer choice replaces that printer's name and drops empty
+    // printer names; a default choice leaves the printer map untouched.
+    const before = Object.entries(old?.printers ?? {})
+    const printers = printer
+      ? Object.fromEntries(
+          (before.some(([k]) => k === printer)
+            ? before.map(([k, v]): [string, string] => [
+                k,
+                k === printer ? name : v,
+              ])
+            : [...before, [printer, name] as [string, string]]
+          ).filter(([, value]) => value),
+        )
+      : Object.fromEntries(before)
+    if (Object.keys(printers).length > MAX_ITEMS)
       return { ok: false, reason: 'limit' }
-    entry.updated = now
-    if (Object.keys(entry.printers ?? {}).length || entry.default)
+    const fallback = printer ? old?.default : name
+    const entry: MatchEntry = {
+      ...(fallback ? { default: fallback } : {}),
+      printers,
+      updated: now,
+    }
+    if (Object.keys(printers).length || entry.default)
       Object.defineProperty(result.value.entries, key, {
         value: entry,
         enumerable: true,
@@ -173,8 +174,9 @@ export function recallAvailable(
   printer: string,
   available: readonly string[],
 ): MemoryResult<string | null> {
-  if (available.length > MAX_ITEMS || available.some((name) => !text(name)))
-    return { ok: false, reason: 'limit' }
+  if (available.length > MAX_ITEMS) return { ok: false, reason: 'limit' }
+  if (available.some((name) => !text(name)))
+    return { ok: false, reason: 'malformed' }
   const recalled = recall(stores, keys, printer)
   if (!recalled.ok) return recalled
   const usable = new Set(available)

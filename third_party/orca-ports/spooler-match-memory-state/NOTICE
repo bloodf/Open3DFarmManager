@@ -1,16 +1,20 @@
-Spooler
+Ported from bloodf/spooler@084e3da36b57d3cbe24fe173d6a4cb448cba7030, plugin/spooler/filmatch.py
+(load_matches, recall, remember).
+Spooler - Spoolman inventory for OrcaSlicer, a fork of Spoolio
 Copyright (C) 2026 Dan J Moore
 Copyright (C) 2026 Heitor Ramon Ribeiro and Spooler contributors
 Source: plugin/spooler/filmatch.py
 Repository: https://github.com/bloodf/spooler
 Commit: 084e3da36b57d3cbe24fe173d6a4cb448cba7030
+SPDX-License-Identifier: GPL-3.0-only
 License: GPL-3.0-only. See LICENSE in this directory.
 
 This port covers supplied version 1 match snapshots, recall ordering, and
 remembered-choice updates. Persistence, key generation, automatic timestamps, and the facts identifying usable presets remain caller
-responsibilities. The adapter filters recalled names against those supplied facts. It refuses stale,
-malformed, oversized, and extension-bearing entries rather than resetting or
-silently preserving them. It does not perform file or printer operations.
+responsibilities. The adapter filters recalled names against those supplied facts. Unlike the source,
+which resets a missing-version or unreadable file to an empty store, it refuses
+stale, malformed, oversized, and extension-bearing snapshots so the caller can
+decide; null stands for an absent file and yields an empty store. It does not perform file or printer operations.
 
 The upstream store has no tool field: callers pass observation keys for the
 particular tool, ordered as generated upstream (spool, tag, SKU, material), and

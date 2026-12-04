@@ -33,11 +33,16 @@ test('a vendor without a model claims no catalog qualification', () => {
     'Bambu Lab',
     'Qidi',
   ]) {
-    for (const model of [undefined, null, '', '   ']) {
+    for (const identity of [
+      { vendor },
+      { vendor, model: null },
+      { vendor, model: '' },
+      { vendor, model: '   ' },
+    ]) {
       assert.deepEqual(
-        printerIdentityView({ vendor, model }),
+        printerIdentityView(identity),
         unidentified,
-        `${vendor} with model ${JSON.stringify(model)}`,
+        JSON.stringify(identity),
       )
     }
   }
@@ -51,12 +56,14 @@ test('firmware reported without a model does not qualify a printer', () => {
 })
 
 test('missing firmware stays explicit beside a model-level catalog entry', () => {
-  for (const firmware of [undefined, null, '', '  ']) {
-    const view = printerIdentityView({
-      vendor: 'Bambu Lab',
-      model: 'P2S',
-      firmware,
-    })
+  const printer = { vendor: 'Bambu Lab', model: 'P2S' }
+  for (const identity of [
+    printer,
+    { ...printer, firmware: null },
+    { ...printer, firmware: '' },
+    { ...printer, firmware: '  ' },
+  ]) {
+    const view = printerIdentityView(identity)
     assert.equal(view.model, 'P2S')
     assert.equal(view.firmware, missing)
     assert.equal(view.compatibility?.href, '/compatibilidade#bambu-p2s')

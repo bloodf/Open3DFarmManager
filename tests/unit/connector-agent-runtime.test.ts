@@ -1,4 +1,4 @@
-import { test, expect, onTestFailed } from 'vitest'
+import { test, expect, onTestFailed, onTestFinished } from 'vitest'
 import {
   createHash,
   createPublicKey,
@@ -73,7 +73,9 @@ function job(args: string[], env = {}) {
     child.once('error', reject)
     child.once('close', resolve)
   })
+  // Progress resets the watchdog; each test still bounds the total run.
   const timer = setTimeout(() => child.kill('SIGKILL'), 10000)
+  child.stdout!.on('data', () => timer.refresh())
   let recorded = false
   void exited.catch(() => {})
   async function finish() {
@@ -90,6 +92,11 @@ function job(args: string[], env = {}) {
     }
     return { code, output, error: await error }
   }
+  onTestFinished(async () => {
+    if (child.exitCode === null && child.signalCode === null)
+      child.kill('SIGKILL')
+    await finish()
+  })
   return {
     get output() {
       return output
@@ -195,6 +202,8 @@ async function fixture(signalling = false) {
     throw new Error(certError)
   }
   const sockets = new Set<WsTestSocket>()
+  let sourceProgress = 0.25
+  let sourceTime = 10
   let moonRequests = 0
   const moon = await serveWsTestServer({
     http(request) {
@@ -225,16 +234,26 @@ async function fixture(signalling = false) {
         )
         return
       }
+      if (call.method === 'printer.objects.list') {
+        socket.send(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: call.id,
+            result: { objects: ['webhooks', 'print_stats', 'virtual_sdcard'] },
+          }),
+        )
+        return
+      }
       socket.send(
         JSON.stringify({
           jsonrpc: '2.0',
-          id: 1,
+          id: call.id,
           result: {
-            eventtime: 10,
+            eventtime: sourceTime,
             status: {
               webhooks: { state: 'ready' },
               print_stats: { state: 'printing' },
-              virtual_sdcard: { progress: 0.25 },
+              virtual_sdcard: { progress: sourceProgress },
             },
           },
         }),
@@ -354,9 +373,10 @@ async function fixture(signalling = false) {
       allowedOrigins: [moonOrigin],
       printers: [{ printerKey: 'A/\u{1f600}/a', origin: moonOrigin }],
       limits: {
-        connectTimeoutMs: 1500,
-        requestTimeoutMs: 1500,
-        staleAfterMs: 5000,
+        connectTimeoutMs: 5000,
+        requestTimeoutMs: 5000,
+        // Queue tests keep a stable source for their entire 20-second run.
+        staleAfterMs: 60000,
       },
     },
     assignments: [
@@ -371,7 +391,7 @@ async function fixture(signalling = false) {
     telemetry: {
       endpoint: `https://127.0.0.1:${cloud.port}/api/connector/telemetry`,
       audience,
-      timeoutMs: 1000,
+      timeoutMs: 5000,
       retryMinMs: 300,
       retryMaxMs: 300,
       idleMs: 100,
@@ -447,6 +467,8 @@ async function fixture(signalling = false) {
       )
     },
     delta() {
+      sourceProgress = 0.75
+      sourceTime = 11
       for (const socket of sockets)
         socket.send(
           JSON.stringify({

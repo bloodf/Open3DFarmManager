@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
 import type { KobraXFacts } from './facts.ts'
 
 export type KobraXPrinterState =
@@ -28,6 +30,10 @@ export type KobraXGateAction =
 
 const READ_ONLY = new Set<KobraXGateAction>(['file-list', 'file-details'])
 const PREPARING_ONLY = new Set([
+  'preheating',
+  'init',
+  'updated',
+  'extfilbox_filament_feeding',
   'checking',
   'hotbed_heating',
   'nozzle_heating',

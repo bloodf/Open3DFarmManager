@@ -183,6 +183,7 @@ test.each([
         jobFiles: {
           directory: join(directory, 'staging'),
           ca: cert,
+          trustedControlPlaneOrigin: `https://localhost:${address.port}`,
           targetFor: () => ({ backend: 'moonraker', origin: mock.origin }),
         },
       }

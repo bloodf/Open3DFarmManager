@@ -4,6 +4,8 @@ import {
   PrinterState,
 } from '@open3dfarmmanager/farm-protocol'
 import type { ObservationContext, ValidatedMoonrakerSnapshot } from './parse.ts'
+import { u1AuxFanSpeed } from './orca-u1-fans.ts'
+import { isDeclaredSnapmakerU1 } from './u1-tools.ts'
 
 function parseFanSpeedPercent(raw: unknown): number | undefined {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
@@ -135,7 +137,13 @@ export function normalizeMoonrakerSnapshot(
   }
 
   let auxFan: number | undefined
-  if ('fan_generic aux' in rawStatus) {
+  // A declared U1's aux fan is its cavity_fan, the object set_fan writes.
+  const u1AuxSpeed = isDeclaredSnapmakerU1(context.printerKey)
+    ? u1AuxFanSpeed(rawStatus)
+    : undefined
+  if (u1AuxSpeed !== undefined) {
+    auxFan = parseFanSpeedPercent({ speed: u1AuxSpeed })
+  } else if ('fan_generic aux' in rawStatus) {
     auxFan = parseFanSpeedPercent(rawStatus['fan_generic aux'])
   } else if ('fan_generic aux_fan' in rawStatus) {
     auxFan = parseFanSpeedPercent(rawStatus['fan_generic aux_fan'])

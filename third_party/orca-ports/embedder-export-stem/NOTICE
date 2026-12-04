@@ -1,0 +1,4 @@
+Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
+Source: https://github.com/bloodf/embedder/tree/cd06ce1b4120f8e991b632108892edbef760eaee
+Source files: src/embedder/session.py (_stem, _units, _fit_stem; filename format from _write), src/embedder/threemf.py (TMP_SUFFIX_LEN)
+License: GPL-3.0-only (see LICENSE).

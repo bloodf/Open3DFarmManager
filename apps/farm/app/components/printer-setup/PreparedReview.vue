@@ -1,4 +1,8 @@
 <script setup lang="ts">
+// SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+// Copyright (c) 2026 bloodf
+import { preparedFactValue } from '../../utils/orca-prepared-review/fact-value.ts'
 import {
   KOBRA_X_DEVICE_CAPABILITIES,
   KOBRA_X_NATIVE_CAPABILITIES,
@@ -40,18 +44,20 @@ const { commitKobraX, cancelKobraX } = usePrinterSetupActions()
       <dt>Endereço LAN</dt>
       <dd>{{ anycubicTargetView.host }}:{{ anycubicTargetView.port }}</dd>
       <dt>Modelo configurado</dt>
-      <dd>{{ anycubicTargetView.modelId }}</dd>
+      <dd>{{ preparedFactValue(anycubicTargetView.modelId) }}</dd>
       <dt>Dispositivo configurado</dt>
-      <dd>{{ anycubicTargetView.deviceId }}</dd>
+      <dd>{{ preparedFactValue(anycubicTargetView.deviceId) }}</dd>
       <dt>Credenciais LAN</dt>
       <dd>{{ anycubicTargetView.credentials }}</dd>
     </dl>
     <dl>
       <dt>Operação</dt>
-      <dd class="exact-key">{{ kobraPrepared.operationId }}</dd>
+      <dd class="exact-key">
+        {{ preparedFactValue(kobraPrepared.operationId) }}
+      </dd>
       <dt>Identidade estável observada (device_id)</dt>
       <dd class="exact-key">
-        {{ kobraPrepared.receipt.observed.device_id }}
+        {{ preparedFactValue(kobraPrepared.receipt.observed.device_id) }}
       </dd>
       <dt>
         {{
@@ -65,7 +71,7 @@ const { commitKobraX, cancelKobraX } = usePrinterSetupActions()
         }}
       </dt>
       <dd class="exact-key">
-        {{ kobraPrepared.receipt.target.bridge_instance_id }}
+        {{ preparedFactValue(kobraPrepared.receipt.target.bridge_instance_id) }}
       </dd>
       <dt>Modelo observado</dt>
       <dd>
@@ -90,7 +96,7 @@ const { commitKobraX, cancelKobraX } = usePrinterSetupActions()
         </template>
       </dd>
       <dt>Revisão esperada no Connector</dt>
-      <dd>{{ kobraPrepared.expectedRevision }}</dd>
+      <dd>{{ preparedFactValue(kobraPrepared.expectedRevision) }}</dd>
     </dl>
     <h4>Capacidades admitidas para esta impressora</h4>
     <p v-if="isAnycubicOnboarding">
@@ -145,16 +151,22 @@ const { commitKobraX, cancelKobraX } = usePrinterSetupActions()
       privado do Connector (0600); a chave privada nunca é salva no servidor nem
       exibida novamente.
     </p>
+    <p id="kobra-confirm-requirement" v-if="!kobraCommitConfirmed">
+      Para ativar, confirme que revisou a identidade e a qualificação acima.
+    </p>
     <label class="confirmation">
       <input
         id="kobra-confirm-checkbox"
         v-model="kobraCommitConfirmed"
         type="checkbox"
         :disabled="kobraBusy"
+        :aria-describedby="
+          !kobraCommitConfirmed ? 'kobra-confirm-requirement' : undefined
+        "
       />
       Conferi a identidade observada ({{
         kobraPrepared.receipt.observed.device_id
-      }}), a qualificação provisória de modelo/firmware e que esta
+      }}), a qualificação provisória de modelo/firmware e que
       {{
         isAnycubicOnboarding
           ? 'os controles dependem do driver registrado no Connector.'

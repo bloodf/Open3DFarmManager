@@ -157,6 +157,7 @@ describe('U1 projection', () => {
     expect(Object.keys(mapped.tools[0]!).sort()).toEqual([
       'active',
       'celsius',
+      'feed',
       'filamentDetected',
       'index',
       'object',
@@ -212,14 +213,20 @@ describe('U1 projection', () => {
 
   test('the U1 subscription requests the exact reference objects', () => {
     expect(SNAPMAKER_U1_STATUS_OBJECTS).toMatchObject({
-      extruder3: ['temperature', 'target'],
+      extruder3: [
+        'temperature',
+        'target',
+        'state',
+        'nozzle_volume_type',
+        'pressure_advance',
+      ],
       toolhead: ['extruder'],
       print_task_config: expect.arrayContaining([
         'filament_type',
         'filament_color_rgba',
         'filament_exist',
       ]),
-      filament_detect: ['info'],
+      filament_detect: ['info', 'state'],
       'filament_feed left': [
         'extruder0',
         'extruder1',
@@ -321,7 +328,7 @@ describe('U1 subscription emits the ported observations', () => {
       )
       expect(transport.subscribed).toMatchObject({
         print_task_config: expect.any(Array),
-        filament_detect: ['info'],
+        filament_detect: ['info', 'state'],
       })
       const first = events.find((e) => e.kind === 'snapshot')
       expect(first.printer.materials).toEqual([

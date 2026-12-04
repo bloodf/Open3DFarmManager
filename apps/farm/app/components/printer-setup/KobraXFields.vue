@@ -1,4 +1,6 @@
 <script setup lang="ts">
+// SPDX-License-Identifier: GPL-3.0-only
+// Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
 import {
   ANYCUBIC_SLICER_NEXT_PATH_HINTS,
   processSelectedKobraCertFiles,
@@ -140,7 +142,11 @@ async function onPassphraseInput() {
     spellcheck="false"
     aria-describedby="kobra-x-intro kobra-ip-help"
   />
-  <p id="kobra-ip-help">Informe um IPv4 privado na LAN (ex.: 192.168.1.50).</p>
+  <p id="kobra-ip-help">
+    Informe o IPv4 privado da própria impressora na LAN (ex.: 192.168.1.50), sem
+    URL, porta ou caminho. Se a conexão falhar, confira o endereço e se o Modo
+    LAN está ativo na impressora.
+  </p>
 
   <label for="kobra-cert-source">
     Certificado de cliente MQTT do Anycubic Slicer Next

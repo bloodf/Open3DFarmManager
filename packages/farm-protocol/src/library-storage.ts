@@ -209,7 +209,7 @@ export function migrationDestination(
 /**
  * Splits the farm's versions into files to move (deduplicated by hash: one
  * transfer even when several versions share the bytes) and versions that are
- * already settled: at the destination, held on the other side, or purged.
+ * already settled: purged, at the destination, or held on the other side.
  */
 export function planMigration(
   direction: LibraryMigrationDirectionValue,
@@ -219,18 +219,19 @@ export function planMigration(
   const settled: LibraryMigrationOutcomeValue[] = []
   for (const version of versions) {
     const base = { version_id: version.version_id, sha256: version.sha256 }
-    if (version.location === DESTINATION[direction])
-      settled.push({
-        ...base,
-        location: version.location,
-        outcome: 'already-there',
-      })
-    else if (version.purged)
+    // Purged comes first: a removed file is not "there" on either side.
+    if (version.purged)
       settled.push({
         ...base,
         location: version.location,
         outcome: 'stays',
         reason: 'purged',
+      })
+    else if (version.location === DESTINATION[direction])
+      settled.push({
+        ...base,
+        location: version.location,
+        outcome: 'already-there',
       })
     else if (version.location !== SOURCE[direction])
       settled.push({

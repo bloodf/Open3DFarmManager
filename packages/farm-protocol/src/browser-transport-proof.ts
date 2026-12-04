@@ -85,7 +85,7 @@ export async function verifyBrowserTransportProof(
       false,
       ['verify'],
     )
-    return crypto.subtle.verify(
+    return await crypto.subtle.verify(
       { name: 'ECDSA', hash: 'SHA-256' },
       key,
       new Uint8Array(decodeBase64url(signature, 64)),

@@ -43,6 +43,7 @@ const icons = {
   paused: 'Ⅱ',
   error: '!',
   offline: '×',
+  unknown: '?',
 }
 
 const total = computed(() => kioskPageCount(props.states.length, props.perPage))

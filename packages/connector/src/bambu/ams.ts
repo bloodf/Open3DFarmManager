@@ -16,9 +16,13 @@
  * - DeviceCore/DevExtruderSystem.cpp: `tray_now`, and `snow` = unit id in
  *   bits 8-15, slot in bits 0-7.
  *
+ * Reading a tray's RFID tag and report numbers is not original code: it lives
+ * in ./orca-rfid-observation.ts (GPL-3.0-only, ported from bloodf/spooler).
+ *
  * None of this has been observed on hardware by this project.
  */
 import type { PrinterState } from '../../../farm-protocol/src/state.ts'
+import { bambuReportNumber, bambuTrayTag } from './orca-rfid-observation.ts'
 
 export type BambuMaterial = NonNullable<PrinterState['materials']>[number]
 
@@ -134,6 +138,17 @@ function activeSlots(
   return address ? new Set([amsSlot(address.amsId, address.slotId)]) : undefined
 }
 
+/**
+ * One plain hex ID within the protocol's tag bound. Empty and all-zero values
+ * mean no RFID spool.
+ */
+const trayTagId = (value: unknown) =>
+  typeof value === 'string' &&
+  /^[0-9a-f]{8,64}$/i.test(value) &&
+  !/^0+$/.test(value)
+    ? value.toUpperCase()
+    : undefined
+
 function material(raw: unknown, slot: string): BambuMaterial {
   const tray = object(raw)
   const item: BambuMaterial = { slot }
@@ -148,13 +163,13 @@ function material(raw: unknown, slot: string): BambuMaterial {
     /^[0-9a-f]{8}$/i.test(tray.tray_color)
   )
     item.colorHex = tray.tray_color.toUpperCase()
-  if (
-    typeof tray.remain === 'number' &&
-    Number.isFinite(tray.remain) &&
-    tray.remain >= 0 &&
-    tray.remain <= 100
-  )
-    item.remainingPercent = tray.remain
+  // -1 is the printer's "unknown"; 0 is a real reading.
+  const remain = bambuReportNumber(tray.remain, -1, 100)
+  if (remain !== undefined && remain >= 0) item.remainingPercent = remain
+  const tag = bambuTrayTag(tray, trayTagId)
+  if (tag) item.rfid = { tag }
+  const diameter = bambuReportNumber(tray.tray_diameter, 0, 10)
+  if (diameter !== undefined) item.filamentDiameterMm = diameter
   return item
 }
 
@@ -297,14 +312,20 @@ export function applyBambuAmsReport(
         : item,
     )
   }
-  for (const item of update.materials)
+  for (const item of update.materials) {
     // `vt_tray` is an object, so its fields merge; list entries replace.
-    merged.set(
-      item.slot,
-      parseAmsSlot(item.slot) || update.virtualList
-        ? item
-        : { ...merged.get(item.slot), ...item },
-    )
+    if (parseAmsSlot(item.slot) || update.virtualList) {
+      merged.set(item.slot, item)
+      continue
+    }
+    const kept: Partial<BambuMaterial> = { ...merged.get(item.slot) }
+    // A reported tag or diameter replaces the old one even when it is unusable,
+    // so a swapped spool never keeps the previous spool's identity.
+    const tray = object(print.vt_tray)
+    if ('tray_uuid' in tray || 'tag_uid' in tray) delete kept.rfid
+    if ('tray_diameter' in tray) delete kept.filamentDiameterMm
+    merged.set(item.slot, { ...kept, ...item })
+  }
   const items = [...merged.values()]
     .sort(bySlot)
     .map((item) =>

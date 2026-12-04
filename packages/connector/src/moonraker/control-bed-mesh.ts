@@ -93,7 +93,8 @@ export function parseBedMeshState(result: unknown): BedMeshState {
     printState: print_stats.state,
     homedAxes: toolhead.homed_axes,
     profiles: Object.freeze(Object.keys(bed_mesh.profiles)),
-    hasMesh: bed_mesh.mesh_matrix.length > 0,
+    // Klipper reports `[[]]`, not `[]`, while no mesh is active.
+    hasMesh: bed_mesh.mesh_matrix.some((row) => row.length > 0),
   })
 }
 

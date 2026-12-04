@@ -28,7 +28,7 @@ export async function validateSpoolUsageRole(sql: Sql): Promise<void> {
         WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema' AND c.relkind IN ('r','p','v','m','f')
         AND (pg_has_role(current_user,c.relowner,'MEMBER')
           OR has_table_privilege(current_user,c.oid,'TRUNCATE')
-          OR has_table_privilege(current_user,c.oid,'REFERENCES')
+          OR has_any_column_privilege(current_user,c.oid,'REFERENCES')
           OR has_table_privilege(current_user,c.oid,'TRIGGER')))
       AND has_table_privilege(current_user,'farm.spool_usage_records','INSERT')
       AND has_column_privilege(current_user,'farm.spool_usage_records','grams','UPDATE')

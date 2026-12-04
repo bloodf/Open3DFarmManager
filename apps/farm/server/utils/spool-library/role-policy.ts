@@ -26,6 +26,18 @@ const FEATURE_ROLE = 'farm_spool_features'
 /** Migration 0113 identity map and move journal: INSERT only, never UPDATE. */
 const MOVE_TABLES = ['spool_identities', 'spool_moves']
 
+/** Tables where migrations 0085 and 0089 grant DELETE; the rest are append or update only. */
+const TABLES_WITH_DELETE = [
+  'spool_vendors',
+  'spool_filaments',
+  'spools',
+  'spool_library_settings',
+  'spool_library_fields',
+  'spool_locations',
+  'spool_drying_logs',
+  'spool_humidity_readings',
+]
+
 /** Tables where the role may hold UPDATE: the spool tables (column-level) and the session touch columns. */
 const TABLES_WITH_UPDATE = [
   ...TABLES,
@@ -55,10 +67,12 @@ export async function validateSpoolLibraryRole(sql: Sql): Promise<void> {
         WHERE left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema' AND c.relkind IN ('r','p','v','m','f')
         AND (pg_has_role(current_user,c.relowner,'MEMBER')
           OR has_table_privilege(current_user,c.oid,'TRUNCATE')
-          OR has_table_privilege(current_user,c.oid,'REFERENCES')
+          OR has_any_column_privilege(current_user,c.oid,'REFERENCES')
           OR has_table_privilege(current_user,c.oid,'TRIGGER')
-          OR ((has_table_privilege(current_user,c.oid,'INSERT') OR has_table_privilege(current_user,c.oid,'DELETE'))
+          OR (has_any_column_privilege(current_user,c.oid,'INSERT')
               AND NOT (n.nspname='farm' AND c.relname = ANY(${[...TABLES, ...FEATURE_TABLES, ...MOVE_TABLES]}::text[])))
+          OR (has_table_privilege(current_user,c.oid,'DELETE')
+              AND NOT (n.nspname='farm' AND c.relname = ANY(${TABLES_WITH_DELETE}::text[])))
           OR (has_any_column_privilege(current_user,c.oid,'UPDATE')
               AND NOT (n.nspname='farm' AND c.relname = ANY(${TABLES_WITH_UPDATE}::text[])))
           OR has_table_privilege(current_user,c.oid,'UPDATE')))

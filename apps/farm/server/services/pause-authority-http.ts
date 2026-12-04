@@ -73,6 +73,9 @@ function serviceFailure(result: PauseAuthorityServiceFailure): never {
       return failure(429)
     case 'storage-unavailable':
       return failure(503)
+    // An unrecognised decision must never resolve as an empty success.
+    default:
+      return failure(503)
   }
 }
 

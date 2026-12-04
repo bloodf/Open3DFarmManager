@@ -183,19 +183,29 @@ export function formatSpoolWeight(grams: number | null | undefined): string {
     return '—'
   const abs = formatWeight(Math.abs(grams))
   if (!abs) return '—'
-  return grams < 0 ? `-${abs}` : abs
+  // An amount that rounds to zero must not read "-0 g".
+  return grams < 0 && abs !== formatWeight(0) ? `-${abs}` : abs
+}
+
+/** formatNumber without the "-0" of negative zero or of a rounded-away amount. */
+function formatSigned(
+  value: number,
+  options: Intl.NumberFormatOptions,
+): string {
+  const label = formatNumber(value, options)
+  return label === formatNumber(-0, options) ? formatNumber(0, options) : label
 }
 
 export function formatSpoolLength(mm: number | null | undefined): string {
   if (mm === null || mm === undefined || !Number.isFinite(mm)) return '—'
   const meters = mm / 1000
-  return `${formatNumber(meters, { maximumFractionDigits: 1 })} m`
+  return `${formatSigned(meters, { maximumFractionDigits: 1 })} m`
 }
 
 export function formatPrice(price: number | null | undefined): string {
   if (price === null || price === undefined || !Number.isFinite(price))
     return '—'
-  return formatNumber(price, {
+  return formatSigned(price, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })
@@ -230,7 +240,8 @@ export function estimateAfterUse(
           spool.filament.density,
         )
   const base = spoolBaseWeight(spool)
-  const nextUsed = spool.used_weight + deltaGrams
+  // The server never lets a refund take used_weight below zero.
+  const nextUsed = Math.max(spool.used_weight + deltaGrams, 0)
   const nextRemaining = base === null ? null : Math.max(base - nextUsed, 0)
   return { deltaGrams, nextRemaining }
 }

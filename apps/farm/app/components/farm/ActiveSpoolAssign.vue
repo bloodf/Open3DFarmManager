@@ -17,6 +17,10 @@ import {
   selectionChange,
 } from '../../utils/orca-farm-materials/selection.ts'
 import { safeWriteStored, sameSlots } from '../../utils/spool-form-state.ts'
+import {
+  cloneActiveSpoolAssignments,
+  planActiveSpoolSave,
+} from '../../utils/active-spool-input.ts'
 
 const props = defineProps<{
   activeSpools?: readonly ActiveSpool[]
@@ -130,28 +134,29 @@ function pick(slot: string, event: Event) {
 }
 
 function save(slot: string) {
-  if (disabled.value) return
-  const raw = draft.value[slot]?.trim() ?? ''
-  const next = { ...assignments.value }
-  if (!raw) delete next[slot]
-  else if (/^\d{1,15}$/.test(raw)) {
-    const id = Number(raw)
-    if (
-      !Number.isSafeInteger(id) ||
-      id < 1 ||
-      Object.entries(next).some(([key, value]) => key !== slot && value === id)
-    ) {
-      errors.value[slot] =
-        'Identificador inválido ou bobina já atribuída a outra bandeja.'
-      return
-    }
-    next[slot] = id
-  } else return
+  const plan = planActiveSpoolSave({
+    assignments: assignments.value,
+    slot,
+    raw: draft.value[slot],
+    disabled: disabled.value,
+  })
+  if (plan.kind === 'blocked') return
+  if (
+    plan.kind === 'refused' ||
+    (plan.kind === 'assigned' &&
+      Object.entries(assignments.value).some(
+        ([key, value]) => key !== slot && value === plan.id,
+      ))
+  ) {
+    errors.value[slot] =
+      'Identificador inválido ou bobina já atribuída a outra bandeja.'
+    return
+  }
   delete errors.value[slot]
-  assignments.value = next
-  writeStored(next)
+  assignments.value = plan.assignments
+  writeStored(plan.assignments)
   syncDraft()
-  emit('change', { ...next })
+  emit('change', cloneActiveSpoolAssignments(plan.assignments))
 }
 </script>
 

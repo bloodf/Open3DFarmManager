@@ -223,39 +223,47 @@ async function sweepServer(
   deps: RetentionDeps,
   now: number,
   graceMs: number,
-): Promise<number> {
+  onRemoved: () => void,
+): Promise<void> {
   const stale = (await deps.blobs!.list()).filter(
     (file) => now - file.mtimeMs >= graceMs,
   )
-  let removed = 0
+  let failure: unknown
   for (const { sha256 } of stale) {
-    await deps.sql.begin(async (tx) => {
-      // Take only the global blob lock: uploads take farm then blob locks.
-      await lockLibraryBlob(tx as unknown as Sql, sha256)
-      const referenced = await tx`
-        SELECT 1 FROM farm.library_blobs
-        WHERE sha256=${sha256} AND storage_location='server' AND purged_at IS NULL
-        LIMIT 1`
-      if (referenced.length) return
-      // An upload may have replaced or removed the file while we waited.
-      const fresh = (await deps.blobs!.list()).find(
-        (file) => file.sha256 === sha256,
-      )
-      if (!fresh || now - fresh.mtimeMs < graceMs) return
-      if (await deps.blobs!.remove(sha256)) removed++
-    })
+    // One file that cannot be handled never keeps the others from being swept.
+    try {
+      await deps.sql.begin(async (tx) => {
+        // Take only the global blob lock: uploads take farm then blob locks.
+        await lockLibraryBlob(tx as unknown as Sql, sha256)
+        const referenced = await tx`
+          SELECT 1 FROM farm.library_blobs
+          WHERE sha256=${sha256} AND storage_location='server' AND purged_at IS NULL
+          LIMIT 1`
+        if (referenced.length) return
+        // An upload may have replaced or removed the file while we waited.
+        const fresh = (await deps.blobs!.list()).find(
+          (file) => file.sha256 === sha256,
+        )
+        if (!fresh || now - fresh.mtimeMs < graceMs) return
+        if (await deps.blobs!.remove(sha256)) onRemoved()
+      })
+    } catch (error) {
+      failure = error
+    }
   }
-  return removed
+  if (failure) throw failure
 }
 
-async function sweepConnectors(deps: RetentionDeps): Promise<number> {
+async function sweepConnectors(
+  deps: RetentionDeps,
+  onRemoved: (count: number) => void,
+): Promise<void> {
   // A host that reported its library may hold a failed upload's leftover with
   // no blob row at all.
   const hosts = await deps.sql<
     { agentId: string }[]
   >`SELECT DISTINCT agent_id AS "agentId" FROM farm.library_blobs WHERE storage_location='connector'
     UNION SELECT agent_id FROM farm.library_connector_storage`
-  let removed = 0
   let failure: unknown
   for (const { agentId } of hosts) {
     // One unreachable host never keeps the others from being swept.
@@ -263,18 +271,16 @@ async function sweepConnectors(deps: RetentionDeps): Promise<number> {
       const referenced = await deps.sql<
         { sha256: string }[]
       >`SELECT sha256 FROM farm.library_blobs WHERE agent_id=${agentId}::uuid AND purged_at IS NULL`
-      removed += (
-        await deps.connectors!.sweep(
-          agentId,
-          referenced.map((row) => row.sha256),
-        )
-      ).length
+      const removed = await deps.connectors!.sweep(
+        agentId,
+        referenced.map((row) => row.sha256),
+      )
+      onRemoved(removed.length)
     } catch (error) {
       failure = error
     }
   }
   if (failure) throw failure
-  return removed
 }
 
 export async function runLibraryRetention(
@@ -325,13 +331,17 @@ export async function runLibraryRetention(
     }
   })
   if (deps.blobs)
-    await guarded(async () => {
-      result.serverFilesSwept = await sweepServer(deps, now, graceMs)
-    })
+    await guarded(() =>
+      sweepServer(deps, now, graceMs, () => {
+        result.serverFilesSwept++
+      }),
+    )
   if (deps.connectors)
-    await guarded(async () => {
-      result.connectorFilesSwept = await sweepConnectors(deps)
-    })
+    await guarded(() =>
+      sweepConnectors(deps, (count) => {
+        result.connectorFilesSwept += count
+      }),
+    )
   return result
 }
 
@@ -348,9 +358,13 @@ export function parseLibraryRetentionConfig(
   const { databaseUrl } = input
   const intervalMs = input.intervalMs ?? 3_600_000
   const batchSize = input.batchSize ?? 100
-  if (typeof databaseUrl !== 'string' || !databaseUrl)
-    throw new Error('Invalid library retention database URL')
-  if (!['postgres:', 'postgresql:'].includes(new URL(databaseUrl).protocol))
+  // URL.canParse first: the URL constructor's error carries the whole input,
+  // password included.
+  if (
+    typeof databaseUrl !== 'string' ||
+    !URL.canParse(databaseUrl) ||
+    !['postgres:', 'postgresql:'].includes(new URL(databaseUrl).protocol)
+  )
     throw new Error('Invalid library retention database URL')
   if (
     !Number.isInteger(intervalMs) ||

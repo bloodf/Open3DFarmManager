@@ -752,29 +752,48 @@ describe('library page in a browser', { timeout: 30_000 }, () => {
     let reads = 0
     try {
       await ready(page)
-      await page.route(`**/api/farms/${FARM}/library/settings`, async (route) => {
-        if (route.request().method() === 'PUT') {
-          puts++
-          return route.fulfill({ json: {} })
-        }
-        reads++
-        if (reads === 1) return route.fulfill({ status: 503, json: {} })
-        return route.fulfill({ json: {
-          settings: { storageMode: 'server', quotaBytes: 20 * 1024 ** 3, retentionDays: 30 },
-          locations: [], canManage: true,
-        } })
-      })
+      await page.route(
+        `**/api/farms/${FARM}/library/settings`,
+        async (route) => {
+          if (route.request().method() === 'PUT') {
+            puts++
+            return route.fulfill({ json: {} })
+          }
+          reads++
+          if (reads === 1) return route.fulfill({ status: 503, json: {} })
+          return route.fulfill({
+            json: {
+              settings: {
+                storageMode: 'server',
+                quotaBytes: 20 * 1024 ** 3,
+                retentionDays: 30,
+              },
+              locations: [],
+              canManage: true,
+            },
+          })
+        },
+      )
       const storage = page.getByRole('region', { name: 'Armazenamento' })
       const select = storage.getByLabel('Modo para novos envios')
       await select.selectOption('server')
       await storage.getByRole('button', { name: 'Alterar modo' }).click()
-      await page.getByRole('alert').getByText(/O modo foi alterado/).waitFor()
-      await storage.getByText('Modo atual: Servidor', { exact: false }).waitFor()
+      await page
+        .getByRole('alert')
+        .getByText(/O modo foi alterado/)
+        .waitFor()
+      await storage
+        .getByText('Modo atual: Servidor', { exact: false })
+        .waitFor()
       await page.getByText(/Modo de armazenamento alterado/).waitFor()
       expect(await select.isDisabled()).toBe(true)
-      await storage.locator('form').evaluate((form: HTMLFormElement) => form.requestSubmit())
+      await storage
+        .locator('form')
+        .evaluate((form: HTMLFormElement) => form.requestSubmit())
       expect(puts).toBe(1)
-      await storage.getByRole('button', { name: 'Consultar modo atual' }).click()
+      await storage
+        .getByRole('button', { name: 'Consultar modo atual' })
+        .click()
       await page.getByText(/Modo de armazenamento atualizado/).waitFor()
       expect(await select.isDisabled()).toBe(false)
       expect(puts).toBe(1)
@@ -791,36 +810,62 @@ describe('library page in a browser', { timeout: 30_000 }, () => {
     let reads = 0
     try {
       await ready(page)
-      await page.route(`**/api/farms/${FARM}/library/settings`, async (route) => {
-        if (route.request().method() === 'PUT') {
-          puts++
-          return route.abort('failed')
-        }
-        reads++
-        if (reads === 1) return route.fulfill({ status: 503, json: {} })
-        return route.fulfill({ json: {
-          settings: { storageMode: 'server', quotaBytes: 20 * 1024 ** 3, retentionDays: 30 },
-          locations: [], canManage: false,
-        } })
-      })
+      await page.route(
+        `**/api/farms/${FARM}/library/settings`,
+        async (route) => {
+          if (route.request().method() === 'PUT') {
+            puts++
+            return route.abort('failed')
+          }
+          reads++
+          if (reads === 1) return route.fulfill({ status: 503, json: {} })
+          return route.fulfill({
+            json: {
+              settings: {
+                storageMode: 'server',
+                quotaBytes: 20 * 1024 ** 3,
+                retentionDays: 30,
+              },
+              locations: [],
+              canManage: false,
+            },
+          })
+        },
+      )
       const storage = page.getByRole('region', { name: 'Armazenamento' })
       const select = storage.getByLabel('Modo para novos envios')
       await select.selectOption('server')
       await storage.getByRole('button', { name: 'Alterar modo' }).click()
-      await page.getByRole('alert').getByText(/Não foi possível confirmar a alteração/).waitFor()
+      await page
+        .getByRole('alert')
+        .getByText(/Não foi possível confirmar a alteração/)
+        .waitFor()
       await storage.getByText(/Último modo confirmado/).waitFor()
       expect(await select.isDisabled()).toBe(true)
       expect(reads).toBe(0)
-      await storage.locator('form').evaluate((form: HTMLFormElement) => form.requestSubmit())
+      await storage
+        .locator('form')
+        .evaluate((form: HTMLFormElement) => form.requestSubmit())
       expect(puts).toBe(1)
-      await storage.getByRole('button', { name: 'Consultar modo atual' }).click()
-      await page.getByRole('alert').getByText(/Não foi possível consultar o modo atual/).waitFor()
+      await storage
+        .getByRole('button', { name: 'Consultar modo atual' })
+        .click()
+      await page
+        .getByRole('alert')
+        .getByText(/Não foi possível consultar o modo atual/)
+        .waitFor()
       expect(await select.isDisabled()).toBe(true)
       expect(puts).toBe(1)
-      await storage.getByRole('button', { name: 'Consultar modo atual' }).click()
+      await storage
+        .getByRole('button', { name: 'Consultar modo atual' })
+        .click()
       await page.getByText(/Modo de armazenamento atualizado/).waitFor()
-      await storage.getByText('Modo atual: Servidor', { exact: false }).waitFor()
-      expect(await storage.getByRole('button', { name: 'Alterar modo' }).count()).toBe(0)
+      await storage
+        .getByText('Modo atual: Servidor', { exact: false })
+        .waitFor()
+      expect(
+        await storage.getByRole('button', { name: 'Alterar modo' }).count(),
+      ).toBe(0)
       expect(puts).toBe(1)
       expect(reads).toBe(2)
     } finally {
@@ -832,26 +877,40 @@ describe('library page in a browser', { timeout: 30_000 }, () => {
     const { page, close } = await open()
     let release!: () => void
     let started!: () => void
-    const pending = new Promise<void>((resolve) => { release = resolve })
-    const reading = new Promise<void>((resolve) => { started = resolve })
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const reading = new Promise<void>((resolve) => {
+      started = resolve
+    })
     let reads = 0
     let puts = 0
     try {
       await ready(page)
-      await page.route(`**/api/farms/${FARM}/library/settings`, async (route) => {
-        if (route.request().method() === 'PUT') {
-          puts++
-          return route.fulfill({ json: {} })
-        }
-        reads++
-        if (reads !== 1) return route.continue()
-        started()
-        await pending
-        await route.fulfill({ json: {
-          settings: { storageMode: 'server', quotaBytes: 1, retentionDays: 1 },
-          locations: [], canManage: false,
-        } })
-      })
+      await page.route(
+        `**/api/farms/${FARM}/library/settings`,
+        async (route) => {
+          if (route.request().method() === 'PUT') {
+            puts++
+            return route.fulfill({ json: {} })
+          }
+          reads++
+          if (reads !== 1) return route.continue()
+          started()
+          await pending
+          await route.fulfill({
+            json: {
+              settings: {
+                storageMode: 'server',
+                quotaBytes: 1,
+                retentionDays: 1,
+              },
+              locations: [],
+              canManage: false,
+            },
+          })
+        },
+      )
       const storage = page.getByRole('region', { name: 'Armazenamento' })
       await storage.getByLabel('Modo para novos envios').selectOption('server')
       await storage.getByRole('button', { name: 'Alterar modo' }).click()
@@ -860,8 +919,14 @@ describe('library page in a browser', { timeout: 30_000 }, () => {
       await ready(page)
       release()
       await storage.getByText(/Modo atual: Connector/).waitFor()
-      expect(await storage.getByLabel('Modo para novos envios').isDisabled()).toBe(false)
-      expect(await storage.getByRole('button', { name: 'Consultar modo atual' }).count()).toBe(0)
+      expect(
+        await storage.getByLabel('Modo para novos envios').isDisabled(),
+      ).toBe(false)
+      expect(
+        await storage
+          .getByRole('button', { name: 'Consultar modo atual' })
+          .count(),
+      ).toBe(0)
       expect(await page.getByRole('alert').count()).toBe(0)
       expect(puts).toBe(1)
     } finally {

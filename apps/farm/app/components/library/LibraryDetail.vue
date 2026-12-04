@@ -291,7 +291,8 @@ async function remove(id: string) {
     const refused = code === 401 || code === 403 || code === 409
     if (refused) deleteOperations.value.delete(key)
     else deleteOperations.value.set(key, { state: 'unknown' })
-    if (!open.value || props.farmId !== farmId || props.item?.id !== itemId) return
+    if (!open.value || props.farmId !== farmId || props.item?.id !== itemId)
+      return
     status.value = ''
     pendingDelete.value = ''
     const data =
@@ -307,7 +308,8 @@ async function remove(id: string) {
         : undefined
     if (!refused) error.value = uncertainDeleteMessage
     else if (message) error.value = message
-    else if (code === 401) error.value = 'Entre novamente para usar a biblioteca.'
+    else if (code === 401)
+      error.value = 'Entre novamente para usar a biblioteca.'
     else if (code === 403)
       error.value = 'Seu papel nesta farm não permite esta ação.'
     else

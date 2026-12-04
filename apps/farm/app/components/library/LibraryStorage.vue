@@ -54,10 +54,16 @@ const next = ref<StorageMode | ''>('')
       v-if="canManage"
       class="mode"
       :aria-busy="pending || undefined"
-      @submit.prevent="!pending && !recovery && next && emit('change-mode', next)"
+      @submit.prevent="
+        !pending && !recovery && next && emit('change-mode', next)
+      "
     >
       <label for="library-mode">Modo para novos envios</label>
-      <select id="library-mode" v-model="next" :disabled="pending || !!recovery">
+      <select
+        id="library-mode"
+        v-model="next"
+        :disabled="pending || !!recovery"
+      >
         <option value="">Escolha um modo</option>
         <option value="connector">Connector (padrão)</option>
         <option value="server">Servidor</option>
@@ -73,8 +79,8 @@ const next = ref<StorageMode | ''>('')
       <p v-if="recovery && !pending" role="status">
         {{
           recovery === 'confirmed'
-          ? 'Alteração confirmada. Atualize os dados antes de fazer outra alteração.'
-          : 'Resultado da alteração desconhecido. Novas alterações estão bloqueadas até consultar o modo atual.'
+            ? 'Alteração confirmada. Atualize os dados antes de fazer outra alteração.'
+            : 'Resultado da alteração desconhecido. Novas alterações estão bloqueadas até consultar o modo atual.'
         }}
       </p>
       <Button v-if="recovery" :disabled="pending" @click="emit('reconcile')">

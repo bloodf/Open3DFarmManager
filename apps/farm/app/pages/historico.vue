@@ -20,6 +20,7 @@ import {
   jobHistoryStatus,
   type JobHistoryItem,
 } from '../utils/job-history-view.ts'
+import { historyOutcomeTone } from '../utils/history-outcome-tone.ts'
 
 const { route, setFarmScope } = useFarmRoute()
 type Farm = { farmId: string }
@@ -37,12 +38,6 @@ let readGeneration = 0
 let controller: AbortController | undefined
 let replayController: AbortController | undefined
 
-// Outcome tone reuses the printer-state colours; the label always carries it.
-const outcomeTone = {
-  completed: 'idle',
-  cancelled: 'paused',
-  failed: 'error',
-} as const
 const rows = computed(() =>
   jobs.value
     .filter((job) => outcome.value === 'all' || job.outcome === outcome.value)
@@ -376,7 +371,7 @@ onBeforeUnmount(cancel)
               <td class="wrap">{{ row.printerKey }}</td>
               <td>
                 <StatusBadge
-                  :tone="outcomeTone[row.job.outcome]"
+                  :tone="historyOutcomeTone(row.job.outcome)"
                   :label="row.outcome"
                 />
               </td>

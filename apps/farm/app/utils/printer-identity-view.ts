@@ -1,15 +1,17 @@
 import {
   matchCompatibility,
   type ObservedPrinterIdentity,
-} from './compatibility/match'
-import { capabilityLabels } from './compatibility'
+} from './compatibility/match.ts'
+import { capabilityLabels } from './compatibility/index.ts'
 
 export function printerIdentityView(
   identity: ObservedPrinterIdentity | null | undefined,
 ) {
-  const match = matchCompatibility(identity)
+  const model = identity?.model?.trim()
+  // A vendor alone must not borrow a catalog entry's qualification.
+  const match = matchCompatibility(model ? identity : null)
   return {
-    model: identity?.model?.trim() || 'não identificado',
+    model: model || 'não identificado',
     firmware: identity?.firmware?.trim() || 'não identificado',
     compatibility: match.identified
       ? {

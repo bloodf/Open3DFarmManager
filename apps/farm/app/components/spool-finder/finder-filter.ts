@@ -59,7 +59,8 @@ function hexToRgb(hex: string): [number, number, number] | null {
 /** The colour a search term stands for, or null when it is not a colour. */
 export function searchColor(term: string): [number, number, number] | null {
   const key = normalizeText(term)
-  const named = COLOR_NAMES[key]
+  // Own keys only: "constructor" or "__proto__" are not colour names.
+  const named = Object.hasOwn(COLOR_NAMES, key) ? COLOR_NAMES[key] : undefined
   return hexToRgb(named ?? term)
 }
 
@@ -69,7 +70,10 @@ function spoolColors(spool: SpoolItem): [number, number, number][] {
     ...(spool.filament.color_hex ? [spool.filament.color_hex] : []),
   ]
   return raw.flatMap((hex) => {
-    const rgb = hexToRgb(hex)
+    // Stored colours may be RRGGBBAA; only the RGB part is compared.
+    const rgb = hexToRgb(
+      hex.trim().replace(/^(#?[0-9a-f]{6})[0-9a-f]{2}$/i, '$1'),
+    )
     return rgb ? [rgb] : []
   })
 }

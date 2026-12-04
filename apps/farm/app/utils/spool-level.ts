@@ -31,17 +31,19 @@ function finite(value: number | null | undefined): value is number {
   return typeof value === 'number' && Number.isFinite(value)
 }
 
+/** A fraction already validated as 0..1. */
+function known(fraction: number, source: 'spoolman' | 'printer'): SpoolLevel {
+  // A reading of -0 is an empty spool; adding 0 keeps it from showing as "-0%".
+  return { kind: 'known', fraction: fraction + 0, source }
+}
+
 export function resolveSpoolLevel(input: SpoolLevelInput): SpoolLevel {
   const { spoolmanRemainingWeight: left, spoolmanInitialWeight: initial } =
     input
   // Zero grams left is a real, empty spool. Negative grams are not a level.
   // A spool weighed slightly above its nominal weight is full, not "108 %".
   if (finite(left) && finite(initial) && initial > 0 && left >= 0) {
-    return {
-      kind: 'known',
-      fraction: Math.min(1, left / initial),
-      source: 'spoolman',
-    }
+    return known(Math.min(1, left / initial), 'spoolman')
   }
   const spoolmanPercent = input.spoolmanPercent
   if (
@@ -49,16 +51,12 @@ export function resolveSpoolLevel(input: SpoolLevelInput): SpoolLevel {
     spoolmanPercent >= 0 &&
     spoolmanPercent <= 100
   ) {
-    return {
-      kind: 'known',
-      fraction: spoolmanPercent / 100,
-      source: 'spoolman',
-    }
+    return known(spoolmanPercent / 100, 'spoolman')
   }
   const percent = input.printerPercent
   // Printers send -1 or 255 for "no reading": outside 0..100 is not a level.
   if (finite(percent) && percent >= 0 && percent <= 100) {
-    return { kind: 'known', fraction: percent / 100, source: 'printer' }
+    return known(percent / 100, 'printer')
   }
   return unknown
 }

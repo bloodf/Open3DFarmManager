@@ -124,6 +124,7 @@ export function createConnectorLibraryDownload(
         occurredAt: now(),
       })
     // Failing to audit fails the download: no bytes without a row.
+    // Callers must await `refuse`, so its failure reaches the 503 below.
     const refuse = async (
       outcome: Exclude<DownloadOutcome, 'served'>,
       response: ConnectorLibraryDownloadResponse,
@@ -138,7 +139,7 @@ export function createConnectorLibraryDownload(
         perMinute,
       )
       if (!rate.allowed)
-        return refuse(
+        return await refuse(
           'rate-limited',
           text(429, 'Tente novamente em instantes.', {
             'retry-after': String(rate.retry),
@@ -147,9 +148,9 @@ export function createConnectorLibraryDownload(
 
       const blob = await deps.findBlob(identity.farmId, sha256)
       if (!blob)
-        return refuse('not-found', text(404, 'Arquivo não encontrado.'))
+        return await refuse('not-found', text(404, 'Arquivo não encontrado.'))
       if (blob.storageLocation !== 'server')
-        return refuse(
+        return await refuse(
           'kept-on-connector',
           text(409, 'O arquivo está guardado no Connector, não no servidor.'),
         )
@@ -159,7 +160,7 @@ export function createConnectorLibraryDownload(
         range = parseRange(headers.get('range') ?? undefined, blob.sizeBytes)
       } catch (cause) {
         if (cause instanceof BlobStoreError && cause.code === 'bad-range')
-          return refuse(
+          return await refuse(
             'bad-range',
             text(416, 'Intervalo inválido.', {
               'content-range': `bytes */${blob.sizeBytes}`,
@@ -168,11 +169,22 @@ export function createConnectorLibraryDownload(
         throw cause
       }
 
-      const read = await deps.blobs.read(sha256, range)
+      let read: Awaited<ReturnType<typeof deps.blobs.read>>
+      try {
+        read = await deps.blobs.read(sha256, range)
+      } catch (cause) {
+        if (cause instanceof BlobStoreError && cause.code === 'not-found')
+          return await refuse('not-found', text(404, 'Arquivo não encontrado.'))
+        throw cause
+      }
+      // A file stream opens lazily: an open failure during the audit write must
+      // not go uncaught, nor be answered as a served file.
+      read.stream.on('error', () => {})
       const served = read.range
       const length = served ? served.end - served.start + 1 : read.size
       try {
         await record('served', served, length)
+        if (read.stream.errored) throw read.stream.errored
       } catch (cause) {
         read.stream.destroy()
         throw cause
@@ -193,9 +205,7 @@ export function createConnectorLibraryDownload(
         },
         body: read.stream,
       }
-    } catch (cause) {
-      if (cause instanceof BlobStoreError && cause.code === 'not-found')
-        return text(404, 'Arquivo não encontrado.')
+    } catch {
       return text(503, 'Biblioteca indisponível.')
     }
   }

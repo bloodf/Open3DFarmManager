@@ -128,25 +128,66 @@ export type LoadedSpoolSlot = LoadedSlot & {
   spool: SpoolItem
 }
 
+/** A positive integer, as a number or its plain decimal text; else null. */
+const spoolIdentifier = (value: unknown): number | null => {
+  const id =
+    typeof value === 'string' && /^[1-9]\d*$/.test(value)
+      ? Number(value)
+      : value
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+    ? id
+    : null
+}
+
 /**
  * The library spools bound to a slot right now. Pass one farm's assignments and
- * spools; a binding whose spool is missing or archived is left out.
+ * spools; a binding whose spool is missing or archived is left out. So is one
+ * without a usable spool or printer identifier, and any that is ambiguous: two
+ * records under one spool id, two spools in one slot, or one spool in two slots.
  */
 export function loadedSpoolSlots(
   assignments: readonly SlotAssignment[],
   spools: readonly SpoolItem[],
 ): LoadedSpoolSlot[] {
-  const byId = new Map(
-    spools
-      .filter((spool) => !spool.archived)
-      .map((spool) => [Number(spool.id), spool]),
-  )
-  return assignments.flatMap((assignment) => {
-    const spool = byId.get(Number(assignment.spoolId))
-    if (assignment.unassignedAt !== null || !spool) return []
+  /** Null marks an id that two different records claim. */
+  const byId = new Map<number, SpoolItem | null>()
+  for (const spool of spools) {
+    const id = spoolIdentifier(spool.id)
+    if (id === null) continue
+    const known = byId.get(id)
+    byId.set(id, known === undefined || known === spool ? spool : null)
+  }
+
+  const open = assignments
+    .filter((assignment) => assignment.unassignedAt === null)
+    .map((assignment) => ({
+      assignment,
+      id: spoolIdentifier(assignment.spoolId),
+      key: `${assignment.printerId}:${assignment.slotKind}:${assignment.slotIndex}`,
+    }))
+  const idsBySlot = new Map<string, Set<number | null>>()
+  const slotsById = new Map<number | null, Set<string>>()
+  for (const { id, key } of open) {
+    idsBySlot.set(key, (idsBySlot.get(key) ?? new Set()).add(id))
+    slotsById.set(id, (slotsById.get(id) ?? new Set()).add(key))
+  }
+
+  const listed = new Set<string>()
+  return open.flatMap(({ assignment, id, key }) => {
+    const spool = id === null ? null : byId.get(id)
+    if (
+      !spool ||
+      spool.archived ||
+      !assignment.printerId?.trim() ||
+      idsBySlot.get(key)!.size > 1 ||
+      slotsById.get(id)!.size > 1 ||
+      listed.has(key)
+    )
+      return []
+    listed.add(key)
     return [
       {
-        key: `${assignment.printerId}:${assignment.slotKind}:${assignment.slotIndex}`,
+        key,
         label: slotLabel(assignment.slotKind, assignment.slotIndex),
         printerId: assignment.printerId,
         spool,

@@ -29,7 +29,12 @@ export function appendEntries(
 
 // "ok T:200.0 /210.0 B:60.0 /60.0", "T:25.1 /0.0", "B:24.9 /0.0 @:0".
 const TEMPERATURE = /(?:^|\s)[TB]\d*:\s*-?\d+(?:\.\d+)?\s*\/\s*-?\d/
-export const isTemperatureChatter = (text: string) => TEMPERATURE.test(text)
+// `!!` errors, `//` messages and any word besides "ok" mark a diagnostic line;
+// report labels ("T0:", "B@:", "W:?") never hold two letters in a row.
+const DIAGNOSTIC = /!!|^\s*\/\/|\p{L}{2}/u
+/** A temperature reading with no diagnostic text; when in doubt, it is shown. */
+export const isTemperatureChatter = (text: string) =>
+  TEMPERATURE.test(text) && !DIAGNOSTIC.test(text.replace(/\bok\b/gi, ''))
 
 /** Commands you typed always stay; only temperature responses are filtered. */
 export function visibleEntries(

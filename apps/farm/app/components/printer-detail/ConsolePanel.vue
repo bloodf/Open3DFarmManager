@@ -31,6 +31,7 @@ const props = defineProps<{
   commands?: readonly string[]
   /** Response batches from `detail.gcode_response`, in arrival order. */
   responses?: readonly { seq: number; lines: readonly string[] }[]
+  status?: string
 }>()
 const emit = defineEmits<{
   (e: 'send-line', line: string, event: Event): void
@@ -128,6 +129,7 @@ function clear() {
           'Indisponível: apenas administradores podem enviar G-code.'
         }}
       </p>
+      <p v-if="status" role="status" aria-live="polite">{{ status }}</p>
       <p v-if="printing" id="console-printing">
         Durante a impressão, só são aceitos: {{ PRINTING_ALLOW_LIST }}.
       </p>

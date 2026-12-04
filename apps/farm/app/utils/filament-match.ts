@@ -69,14 +69,14 @@ const MATERIAL_ALIASES: Record<string, string> = {
   NYLON: 'PA',
 }
 
-function materialKey(value: string): string {
+function variantMaterialKey(value: string): string {
   return value.toUpperCase().replace(/[^A-Z0-9+]/g, '')
 }
 
 function isMaterialVariant(candidate: string, material: string): boolean {
-  const have = materialKey(candidate)
-  const want = materialKey(material)
-  const alias = materialKey(MATERIAL_ALIASES[want] ?? material)
+  const have = variantMaterialKey(candidate)
+  const want = variantMaterialKey(material)
+  const alias = variantMaterialKey(MATERIAL_ALIASES[want] ?? material)
   return Boolean(
     have &&
     [want, alias].some(
@@ -87,7 +87,8 @@ function isMaterialVariant(candidate: string, material: string): boolean {
 
 /** Six lower-case hex digits, or undefined when the value is not a colour. */
 export function normalizeColour(value: string | undefined): string | undefined {
-  if (!value) return undefined
+  // RegExp.exec would turn a number or an array into text and accept it.
+  if (typeof value !== 'string') return undefined
   const six = COLOUR.exec(value.trim())
   return six ? six[1]!.toLowerCase() : undefined
 }
@@ -96,6 +97,11 @@ export function normalizeColour(value: string | undefined): string | undefined {
 export function slotPaint(colorHex: string | undefined): string | undefined {
   const six = normalizeColour(colorHex)
   return six ? `#${six}` : undefined
+}
+
+/** The material as compared; undefined when the value is not text. */
+function materialKey(value: unknown): string | undefined {
+  return typeof value === 'string' ? value.trim().toLowerCase() : undefined
 }
 
 export function matchFilament(
@@ -108,8 +114,8 @@ export function matchFilament(
       tone: 'unknown',
       text: 'Nenhum slot escolhido para este filamento.',
     }
-  const wantType = required.type?.trim().toLowerCase()
-  const haveType = slot.materialType?.trim().toLowerCase()
+  const wantType = materialKey(required.type)
+  const haveType = materialKey(slot.materialType)
   if (!wantType || !haveType)
     return {
       kind: 'material-unknown',
@@ -122,7 +128,7 @@ export function matchFilament(
     return {
       kind: 'material-differs',
       tone: 'warn',
-      text: isMaterialVariant(slot.materialType ?? '', required.type ?? '')
+      text: isMaterialVariant(haveType, wantType)
         ? `Variante de material: o arquivo pede ${required.type}, o slot tem ${slot.materialType}. Confira antes de usar.`
         : `Material diferente: o arquivo pede ${required.type}, o slot tem ${slot.materialType}.`,
     }

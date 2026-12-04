@@ -7,7 +7,11 @@ if (journeyEnabled())
     browser,
   }) => {
     test.setTimeout(300_000)
-    const journey = await startJourneyHarness({ browser, simulator: 'sdcp' })
+    const journey = await startJourneyHarness({
+      browser,
+      simulator: 'sdcp',
+      openFarmInspector: true,
+    })
     try {
       const sim = journey.vendor?.raw as Awaited<
         ReturnType<typeof startSdcpFixture>

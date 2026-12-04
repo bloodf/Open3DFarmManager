@@ -34,10 +34,10 @@ export function sealWebhookSecret(plain: string, master: string) {
 export function openWebhookSecret(value: string, master: string) {
   if (!value.startsWith(PREFIX)) return { secret: value, legacy: true }
   const packed = Buffer.from(value.slice(PREFIX.length), 'base64url')
-  if (packed.length < 4 + 16 + 12 + 16)
-    throw new Error('invalid sealed webhook secret')
-  const nonce = packed.subarray(20, 32)
   const read = credentialReadKey(master, packed)
+  if (read.ciphertext.length < 12 + 16)
+    throw new Error('invalid sealed webhook secret')
+  const nonce = read.ciphertext.subarray(0, 12)
   const dataTag = read.ciphertext.subarray(12)
   const tag = dataTag.subarray(dataTag.length - 16)
   const decipher = createDecipheriv('aes-256-gcm', key(read.key), nonce)

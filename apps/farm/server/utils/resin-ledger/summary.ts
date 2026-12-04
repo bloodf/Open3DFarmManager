@@ -71,9 +71,16 @@ export function summarizeResinLedger(
       })
     }
   }
-  const current = summary.vat?.name
+  // A reading older than the vat's latest change belongs to the earlier fill.
+  const vat = summary.vat
   summary.vatVolumeMl =
-    volumes.find((volume) => volume.name === current)?.reading ?? null
+    (vat &&
+      volumes.find(
+        (volume) =>
+          volume.name === vat.name &&
+          volume.reading.recordedAt >= vat.recordedAt,
+      )?.reading) ??
+    null
   summary.bottles = [...bottles.values()].sort((a, b) =>
     a.name.localeCompare(b.name, 'pt-BR'),
   )

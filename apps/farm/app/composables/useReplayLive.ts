@@ -10,7 +10,7 @@ import {
   checkReplayConnection,
   replayWithFreshAvailability,
 } from '../utils/replay-availability.ts'
-import type { LibraryVersion } from '../utils/library-view.ts'
+import { replayWithRequestedAudit } from '../utils/library-replay-audit.ts'
 import { activeSlotSpools } from '../utils/slot-spools.ts'
 
 /**
@@ -62,48 +62,37 @@ export function useReplayLive(farmId: Ref<string>) {
       return versionId
         ? { outcome: 'not-sent', code: 'stale-selection' }
         : { outcome: 'not-sent' }
-    if (versionId) {
-      try {
-        const { version } = await $fetch<{ version: LibraryVersion }>(
-          `/api/farms/${scope.farmId}/library/versions/${versionId}`,
-          { retry: 0, timeout: 5_000, cache: 'no-store' },
-        )
-        if (
-          version.id !== versionId ||
-          version.sha256 !== args.sha256 ||
-          version.deletedAt !== null ||
-          version.purgedAt !== null
-        )
-          return { outcome: 'not-sent', code: 'stale-selection' }
-      } catch (error) {
-        return {
-          outcome: 'not-sent',
-          code:
-            (error as { statusCode?: number })?.statusCode === 404
-              ? 'stale-selection'
-              : 'library-unavailable',
-        }
-      }
-    }
-    const { assignment } = row
+    const assignment = { ...row.assignment }
+    const { farmId: selectedFarmId, viewEpoch } = scope
     const abort = new AbortController()
-    return replayWithFreshAvailability({
-      isLive: () => !!liveFor(printerKey)?.live,
-      current: () =>
-        selectionCurrent() &&
-        farmId.value === scope.farmId &&
-        view.ready.value?.scope?.farmId === scope.farmId &&
-        view.ready.value.scope.viewEpoch === scope.viewEpoch &&
-        view.ready.value.rows.some(
-          ({ assignment: current }) =>
-            current.assignmentId === assignment.assignmentId &&
-            current.agentId === assignment.agentId &&
-            current.printerKey === assignment.printerKey &&
-            current.status === 'active' &&
-            current.connectorStatus === 'approved',
-        ),
-      connect: (onState) => controls.connectFiles(row, abort.signal, onState),
+    const current = () =>
+      selectionCurrent() &&
+      farmId.value === selectedFarmId &&
+      view.ready.value?.scope?.farmId === selectedFarmId &&
+      view.ready.value.scope.viewEpoch === viewEpoch &&
+      view.ready.value.rows.some(
+        ({ assignment: current }) =>
+          current.assignmentId === assignment.assignmentId &&
+          current.agentId === assignment.agentId &&
+          current.printerKey === assignment.printerKey &&
+          current.status === 'active' &&
+          current.connectorStatus === 'approved',
+      )
+    return replayWithRequestedAudit({
+      farmId: selectedFarmId,
+      printerAssignmentId: assignment.assignmentId,
+      ...(versionId !== undefined ? { versionId } : {}),
       args,
+      current,
+      fetch: (url, options) => $fetch<unknown>(url, options),
+      run: (frozenArgs) =>
+        replayWithFreshAvailability({
+          isLive: () => !!liveFor(printerKey)?.live,
+          current,
+          connect: (onState) =>
+            controls.connectFiles(row, abort.signal, onState),
+          args: frozenArgs,
+        }),
     })
   }
   send.reconnect = async (printerKey) => {

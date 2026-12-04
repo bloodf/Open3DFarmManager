@@ -19,13 +19,17 @@ import {
   type LibraryRuntime,
   type LibraryStore,
 } from '../../apps/farm/server/utils/library/routes.ts'
-import type {
-  LibraryItem,
-  LibraryLocation,
-  LibrarySettings,
-  LibraryVersion,
-  StorageMode,
+import {
+  DEFAULT_TAG_SUGGESTION_LIMIT,
+  PostgresLibrary,
+  type LibraryItem,
+  type LibraryItemMetadata,
+  type LibraryLocation,
+  type LibrarySettings,
+  type LibraryVersion,
+  type StorageMode,
 } from '../../apps/farm/server/utils/library/store.ts'
+import type { Sql } from 'postgres'
 import type { AuthRuntime } from '../../apps/farm/server/utils/auth/runtime.ts'
 import { serveTestServer, type TestServer } from './serve.ts'
 
@@ -67,6 +71,11 @@ type FakeItem = LibraryItem & { farmId: string }
 type FakeVersion = LibraryVersion & { farmId: string }
 
 class FakeLibrary {
+  requestReplay: LibraryStore['requestReplay'] = async () => ({
+    ok: false,
+    reason: 'storage-unavailable',
+  })
+
   settings = new Map<string, LibrarySettings>()
   items: FakeItem[] = []
   versions: FakeVersion[] = []
@@ -79,6 +88,55 @@ class FakeLibrary {
   /** Runs between the mode check and the insert, to simulate a concurrent switch. */
   beforeAdd: (() => void) | undefined
   readonly calls: string[] = []
+  metadata = new Map<string, { notes: string; metadataRevision: number }>()
+  metadataAudit: {
+    itemId: string
+    fields: string[]
+    prior: number
+    next: number
+  }[] = []
+
+  getItemMetadata: LibraryStore['getItemMetadata'] = async (input) => {
+    this.calls.push('getItemMetadata')
+    if (!this.role(input)) return { ok: false, reason: 'forbidden' }
+    const item = this.items.find(
+      (i) => i.id === input.itemId && i.farmId === input.farmId,
+    )
+    if (!item) return { ok: false, reason: 'not-found' }
+    const { farmId: _farmId, ...identity } = item
+    return { ok: true, item: { ...identity, ...this.metadata.get(item.id)! } }
+  }
+  updateItemMetadata: LibraryStore['updateItemMetadata'] = async (input) => {
+    this.calls.push('updateItemMetadata')
+    const role = this.role(input)
+    if (!role) return { ok: false, reason: 'forbidden' }
+    if (!MANAGERS.includes(role)) return { ok: false, reason: 'denied' }
+    const item = this.items.find(
+      (i) => i.id === input.itemId && i.farmId === input.farmId,
+    )
+    if (!item) return { ok: false, reason: 'not-found' }
+    const current = this.metadata.get(item.id)!
+    const patch = input.metadata
+    if (patch.expectedMetadataRevision !== current.metadataRevision)
+      return { ok: false, reason: 'stale-revision' }
+    if (patch.title !== undefined) item.title = patch.title
+    if (patch.tags !== undefined) item.tags = [...patch.tags]
+    const next = {
+      notes: patch.notes ?? current.notes,
+      metadataRevision: current.metadataRevision + 1,
+    }
+    this.metadata.set(item.id, next)
+    this.metadataAudit.push({
+      itemId: item.id,
+      fields: ['title', 'tags', 'notes'].filter((field) =>
+        Object.hasOwn(patch, field),
+      ),
+      prior: current.metadataRevision,
+      next: next.metadataRevision,
+    })
+    const { farmId: _farmId, ...identity } = item
+    return { ok: true, item: { ...identity, ...next } }
+  }
 
   private modeOf(farm: string): LibrarySettings {
     return (
@@ -217,6 +275,7 @@ class FakeLibrary {
         createdAt: ++this.tick,
       }
       this.items.push(item)
+      this.metadata.set(item.id, { notes: v.notes ?? '', metadataRevision: 0 })
     }
     const blob = existing ?? this.blobs.get(key)!
     const version = {
@@ -311,6 +370,42 @@ class FakeLibrary {
           ? { createdAt: last.item.createdAt, id: last.item.id }
           : null,
     }
+  }
+  getTagSuggestions: LibraryStore['getTagSuggestions'] = async (input) => {
+    this.calls.push('getTagSuggestions')
+    if (!this.role(input)) return { ok: false, reason: 'forbidden' }
+    const prefix = (input.prefix ?? '').trim().toLowerCase()
+    const limit = input.limit ?? DEFAULT_TAG_SUGGESTION_LIMIT
+    // An item counts when it has a live version with its blob, as the search does.
+    const visible = this.items
+      .filter((item) => item.farmId === input.farmId)
+      .filter((item) =>
+        this.versions.some((version) => {
+          if (version.itemId !== item.id || version.deletedAt !== null)
+            return false
+          const blob = this.blobs.get(`${version.farmId}:${version.sha256}`)
+          return (
+            blob !== undefined &&
+            blob.location === version.storageLocation &&
+            blob.agentId === version.agentId
+          )
+        }),
+      )
+    const tags = [
+      ...new Set(
+        visible
+          .flatMap((item) => item.tags)
+          .filter((tag) => tag.toLowerCase().startsWith(prefix)),
+      ),
+    ]
+    // Case-folded first, then the stored text, like the SQL order.
+    tags.sort((a, b) => {
+      const folded = a.toLowerCase()
+      const other = b.toLowerCase()
+      if (folded !== other) return folded < other ? -1 : 1
+      return a < b ? -1 : 1
+    })
+    return { ok: true, tags: tags.slice(0, limit) }
   }
   getVersion: LibraryStore['getVersion'] = async (input) => {
     if (!this.role(input)) return { ok: false, reason: 'forbidden' }
@@ -522,11 +617,19 @@ function operation(
   if (!a) {
     if (method === 'GET') return { op: 'list', target: {} }
     if (method === 'POST') return { op: 'upload', target: {} }
+  } else if (a === 'replay-requests' && !b && method === 'POST') {
+    return { op: 'replay-request', target: {} }
   } else if (a === 'replay-source' && !b && method === 'GET') {
     return { op: 'replay-source', target: {} }
   } else if (a === 'settings' && !b) {
     if (method === 'GET') return { op: 'settings', target: {} }
     if (method === 'PUT') return { op: 'settings-update', target: {} }
+  } else if (a === 'tags' && !b && method === 'GET') {
+    return { op: 'tags', target: {} }
+  } else if (a === 'items' && b && !c) {
+    if (method === 'GET') return { op: 'item-metadata', target: { itemId: b } }
+    if (method === 'PATCH')
+      return { op: 'item-metadata-update', target: { itemId: b } }
   } else if (a === 'versions' && b && !c) {
     if (method === 'GET') return { op: 'get', target: { versionId: b } }
     if (method === 'DELETE') return { op: 'delete', target: { versionId: b } }
@@ -1366,5 +1469,1348 @@ describe('farm boundary and session', () => {
     )
     expect(noOrigin.status).toBe(403)
     expect(store.settings.size).toBe(0)
+  })
+})
+
+/** HTTP handler proof with FakeLibrary; this does not exercise PostgreSQL races or locks. */
+describe('item metadata API', () => {
+  let uploaded: Uploaded
+  const path = () => `/items/${uploaded.item.id}`
+  beforeEach(async () => {
+    uploaded = await (
+      await put(gcode('metadata'), 'original.gcode', {
+        query: { ...useConnectorUpload, notes: 'Snapshot original' },
+      })
+    ).json<Uploaded>()
+  })
+
+  test('every farm member reads the separate metadata DTO', async () => {
+    for (const as of ['owner', 'admin', 'operator', 'viewer']) {
+      const response = await call('GET', path(), { as })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(await response.json()).toEqual({
+        item: {
+          id: uploaded.item.id,
+          title: uploaded.item.title,
+          tags: uploaded.item.tags,
+          archived: uploaded.item.archived,
+          createdAt: uploaded.item.createdAt,
+          notes: 'Snapshot original',
+          metadataRevision: 0,
+        },
+      })
+    }
+  })
+
+  test.each([
+    ['owner', 200],
+    ['admin', 200],
+    ['operator', 403],
+    ['viewer', 403],
+  ])('%s editing metadata answers %i', async (as, status) => {
+    const response = await call('PATCH', path(), {
+      as,
+      body: {
+        expectedMetadataRevision: 0,
+        title: '  Novo título  ',
+        tags: [' PLA ', 'PLA', 'pla', '  '],
+        notes: 'Notas editadas',
+      },
+    })
+    expect(response.status).toBe(status)
+    const read = await (
+      await call('GET', path())
+    ).json<{ item: LibraryItemMetadata }>()
+    expect(read.item).toMatchObject(
+      status === 200
+        ? {
+            title: 'Novo título',
+            tags: ['PLA', 'pla'],
+            notes: 'Notas editadas',
+            metadataRevision: 1,
+          }
+        : {
+            title: 'original',
+            tags: [],
+            notes: 'Snapshot original',
+            metadataRevision: 0,
+          },
+    )
+    expect(store.metadataAudit).toHaveLength(status === 200 ? 1 : 0)
+    expect(store.versions[0]).toMatchObject(uploaded.version)
+  })
+
+  test('strict patches refuse absent edits, immutable fields, invalid limits and revisions', async () => {
+    const invalid = [
+      {},
+      { expectedMetadataRevision: 0 },
+      { title: 'Sem revisão' },
+      { expectedMetadataRevision: -1, notes: '' },
+      { expectedMetadataRevision: 0.5, notes: '' },
+      { expectedMetadataRevision: Number.MAX_SAFE_INTEGER + 1, notes: '' },
+      { expectedMetadataRevision: '0', notes: '' },
+      { expectedMetadataRevision: 0, title: ' ' },
+      { expectedMetadataRevision: 0, title: 'x'.repeat(201) },
+      {
+        expectedMetadataRevision: 0,
+        tags: Array.from({ length: 33 }, (_, i) => `t${i}`),
+      },
+      { expectedMetadataRevision: 0, tags: ['x'.repeat(65)] },
+      { expectedMetadataRevision: 0, tags: [1] },
+      { expectedMetadataRevision: 0, notes: 'x'.repeat(2001) },
+      { expectedMetadataRevision: 0, notes: null },
+      ...[
+        'id',
+        'farmId',
+        'actorId',
+        'role',
+        'archived',
+        'createdAt',
+        'metadataRevision',
+        'versionId',
+        'sha256',
+        'sizeBytes',
+        'storageLocation',
+        'metadata',
+      ].map((field) => ({
+        expectedMetadataRevision: 0,
+        notes: 'refused',
+        [field]: 'immutable',
+      })),
+    ]
+    for (const body of invalid)
+      expect(
+        (await call('PATCH', path(), { body })).status,
+        JSON.stringify(body),
+      ).toBe(400)
+    expect(
+      (await call('PATCH', path(), { body: '{', type: 'application/json' }))
+        .status,
+    ).toBe(400)
+    expect(
+      (
+        await call('PATCH', path(), {
+          body: '{"expectedMetadataRevision":0,"notes":"first","notes":"second"}',
+          type: 'application/json',
+        })
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await call('PATCH', path(), {
+          body: ' '.repeat(32769),
+          type: 'application/json',
+        })
+      ).status,
+    ).toBe(413)
+    expect(
+      (await call('PATCH', path(), { body: '{}', type: 'text/plain' })).status,
+    ).toBe(415)
+    expect(
+      (
+        await call('PATCH', path(), {
+          body: new Uint8Array([0xff]),
+          type: 'application/json',
+        })
+      ).status,
+    ).toBe(400)
+    expect(store.metadataAudit).toEqual([])
+    expect(store.calls).not.toContain('updateItemMetadata')
+  })
+
+  test('accepts the existing exact field limits and empty notes or tags', async () => {
+    const response = await call('PATCH', path(), {
+      body: {
+        expectedMetadataRevision: 0,
+        title: 'x'.repeat(200),
+        tags: Array.from({ length: 32 }, (_, i) => `${i}`.padEnd(64, 'x')),
+        notes: 'x'.repeat(2000),
+      },
+    })
+    expect(response.status).toBe(200)
+    expect(
+      (
+        await call('PATCH', path(), {
+          body: { expectedMetadataRevision: 1, tags: [], notes: '' },
+        })
+      ).status,
+    ).toBe(200)
+    expect((await (await call('GET', path())).json()).item).toMatchObject({
+      tags: [],
+      notes: '',
+      metadataRevision: 2,
+    })
+  })
+
+  test('a stale or competing revision answers 409 without another audit or retry', async () => {
+    const results = await Promise.all(
+      ['Primeiro', 'Segundo'].map((title) =>
+        call('PATCH', path(), {
+          body: { expectedMetadataRevision: 0, title },
+        }),
+      ),
+    )
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409])
+    expect(store.metadataAudit).toEqual([
+      { itemId: uploaded.item.id, fields: ['title'], prior: 0, next: 1 },
+    ])
+    expect(store.calls.filter((c) => c === 'updateItemMetadata')).toHaveLength(
+      2,
+    )
+    expect(
+      (
+        await call('PATCH', path(), {
+          body: { expectedMetadataRevision: 0, notes: 'stale' },
+        })
+      ).status,
+    ).toBe(409)
+    expect(store.metadataAudit).toHaveLength(1)
+    const read = await (
+      await call('GET', path())
+    ).json<{ item: LibraryItemMetadata }>()
+    expect(read.item.metadataRevision).toBe(1)
+    expect(read.item.notes).toBe('Snapshot original')
+    expect(['Primeiro', 'Segundo']).toContain(read.item.title)
+  })
+
+  test('accepted identical writes advance the revision and audit applied field names', async () => {
+    expect(
+      (
+        await call('PATCH', path(), {
+          body: { expectedMetadataRevision: 0, notes: 'Snapshot original' },
+        })
+      ).status,
+    ).toBe(200)
+    expect(
+      (await (await call('GET', path())).json()).item.metadataRevision,
+    ).toBe(1)
+    expect(store.metadataAudit).toEqual([
+      { itemId: uploaded.item.id, fields: ['notes'], prior: 0, next: 1 },
+    ])
+  })
+
+  test('cross-farm, missing session and untrusted origin refuse metadata access without mutation', async () => {
+    expect((await call('GET', path(), { as: 'outsider' })).status).toBe(404)
+    expect(
+      (
+        await call('PATCH', path(), {
+          as: 'outsider',
+          body: { expectedMetadataRevision: 0, notes: 'x' },
+        })
+      ).status,
+    ).toBe(403)
+    expect((await call('GET', path(), { as: null })).status).toBe(401)
+    expect(
+      (
+        await call('PATCH', path(), {
+          body: { expectedMetadataRevision: 0, notes: 'x' },
+          headers: { origin: 'https://evil.test' },
+        })
+      ).status,
+    ).toBe(403)
+    expect(
+      (
+        await call('PATCH', path(), {
+          body: { expectedMetadataRevision: 0, notes: 'x' },
+          headers: { origin: '' },
+        })
+      ).status,
+    ).toBe(403)
+    expect((await call('GET', '/items/not-a-uuid')).status).toBe(400)
+    expect((await call('GET', `/items/${randomUUID()}`)).status).toBe(404)
+    expect(store.metadataAudit).toEqual([])
+  })
+
+  test('edited tags are searchable and edits keep the existing cursor position', async () => {
+    await put(gcode('newer'), 'newer.gcode', { query: useConnectorUpload })
+    const page = await (
+      await call('GET', '', { query: { limit: '1' } })
+    ).json<{ nextCursor: string }>()
+    const createdAt = uploaded.item.createdAt
+    expect(
+      (
+        await call('PATCH', path(), {
+          body: {
+            expectedMetadataRevision: 0,
+            title: 'Editado',
+            tags: ['Buscável'],
+          },
+        })
+      ).status,
+    ).toBe(200)
+    const found = await (
+      await call('GET', '', { query: { tag: 'buscável' } })
+    ).json()
+    expect(found.items.map((i: LibraryItem) => i.id)).toEqual([
+      uploaded.item.id,
+    ])
+    const rest = await (
+      await call('GET', '', { query: { limit: '1', cursor: page.nextCursor } })
+    ).json()
+    expect(rest.items.map((i: LibraryItem) => i.id)).toEqual([uploaded.item.id])
+    expect(rest.items[0].createdAt).toBe(createdAt)
+  })
+
+  test.each(['connector', 'server'] as const)(
+    'metadata in %s mode does not access bytes or rewrite immutable versions',
+    async (storageMode) => {
+      await call('PUT', '/settings', { body: { storageMode } })
+      const item = await (
+        await put(gcode(storageMode), `${storageMode}.gcode`, {
+          query: {
+            ...(storageMode === 'connector' ? useConnectorUpload : {}),
+            notes: 'Original da versão',
+          },
+        })
+      ).json<Uploaded>()
+      const versionsBefore = structuredClone(store.versions)
+      const blobsBefore = [...store.blobs]
+      const diskBefore = await files()
+      const connectorBefore = [...connector.files].map(([hash, bytes]) => [
+        hash,
+        Buffer.from(bytes),
+      ])
+      const byteCalls = [
+        vi.spyOn(blobs, 'put'),
+        vi.spyOn(blobs, 'read'),
+        vi.spyOn(blobs, 'remove'),
+        vi.spyOn(connector, 'put'),
+        vi.spyOn(connector, 'read'),
+        vi.spyOn(connector, 'discard'),
+      ]
+      const target = `/items/${item.item.id}`
+      expect(
+        (
+          await call('PATCH', target, {
+            body: { expectedMetadataRevision: 0, notes: 'Editado' },
+          })
+        ).status,
+      ).toBe(200)
+      expect((await call('GET', target)).status).toBe(200)
+      for (const spy of byteCalls) expect(spy).not.toHaveBeenCalled()
+      for (const spy of byteCalls) spy.mockRestore()
+      expect(store.versions).toEqual(versionsBefore)
+      expect([...store.blobs]).toEqual(blobsBefore)
+      expect(await files()).toEqual(diskBefore)
+      expect([...connector.files]).toEqual(connectorBefore)
+      const added = await put(gcode(`${storageMode}-v2`), 'v2.gcode', {
+        query: {
+          itemId: item.item.id,
+          ...(storageMode === 'connector' ? useConnectorUpload : {}),
+          notes: 'Snapshot da nova versão',
+        },
+      })
+      expect(added.status).toBe(201)
+      expect((await (await call('GET', target)).json()).item).toMatchObject({
+        notes: 'Editado',
+        metadataRevision: 1,
+      })
+      expect(store.versions.find((v) => v.id === item.version.id)?.notes).toBe(
+        'Original da versão',
+      )
+    },
+  )
+})
+
+/**
+ * Unit mock of the postgres.js transaction contract: the begin callback's
+ * resolution commits, its rejection rolls back. This proves the callback's
+ * control flow only; actual PostgreSQL rollback and locking are not exercised.
+ */
+describe('PostgresLibrary authority recheck after a mutation', () => {
+  const session = {
+    id: 'sess_1',
+    accountId: 'acct_1',
+    accountVersion: 1,
+    createdAt: 1_000,
+    lastSeenAt: 1_000,
+    absoluteExpiresAt: 10_000,
+    revokedAt: null,
+  }
+  const versionId = '44444444-4444-4444-8444-444444444444'
+  const itemId = '55555555-5555-4555-8555-555555555555'
+  const authority = {
+    sessionRecordId: session.id,
+    policy: { idleTimeoutMs: 100 },
+    farmId: farmA,
+    versionId,
+  }
+
+  function stubSql(
+    failVersionUpdate = false,
+    options: {
+      role?: string
+      missing?: boolean
+      unauthorized?: boolean
+      failAudit?: boolean
+    } = {},
+  ) {
+    const queries: string[] = []
+    const settled: ('resolved' | 'rejected')[] = []
+    const statements: { query: string; values: unknown[] }[] = []
+    const committedAudits: unknown[][] = []
+    let pendingAudits: unknown[][] = []
+    let deleted = false
+    const tx = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const query = strings.join('?')
+      queries.push(query)
+      statements.push({ query, values })
+      if (query.includes('FROM farm.session_accounts'))
+        return [{ id: 'acct_1', sessionVersion: 1, disabled: false }]
+      if (query.includes('FROM farm.account_sessions'))
+        return options.unauthorized ? [] : [session]
+      if (query.includes('FROM farm.memberships'))
+        return [{ role: options.role ?? 'owner', revoked_at: null }]
+      if (query.includes('UPDATE farm.library_versions')) {
+        if (failVersionUpdate) throw new Error('connection reset')
+        if (options.missing || deleted) return []
+        return [{ id: versionId, itemId, deletedAt: 1_050 }]
+      }
+      if (query.includes('INSERT INTO farm.library_version_delete_audit')) {
+        if (options.failAudit) throw new Error('audit unavailable')
+        pendingAudits.push(values)
+      }
+      return []
+    }
+    const sql = {
+      begin: async (callback: (t: typeof tx) => Promise<unknown>) => {
+        pendingAudits = []
+        try {
+          const result = await callback(tx)
+          committedAudits.push(...pendingAudits)
+          if (pendingAudits.length) deleted = true
+          settled.push('resolved')
+          return result
+        } catch (error) {
+          settled.push('rejected')
+          throw error
+        }
+      },
+    } as unknown as Sql
+    return { sql, queries, settled, statements, committedAudits }
+  }
+  /** First reading authorizes; the second is taken after the action ran. */
+  const clockOf = (...times: number[]) => {
+    const queue = [...times]
+    return () => queue.shift() ?? Number.NaN
+  }
+
+  test('a session still valid after the delete resolves the callback and touches the session', async () => {
+    const { sql, queries, settled } = stubSql()
+    const library = new PostgresLibrary(sql, clockOf(1_050, 1_060))
+    const result = await library.softDeleteVersion(authority)
+    expect(result).toEqual({ ok: true, deletedAt: 1_050 })
+    expect(settled).toEqual(['resolved'])
+    expect(queries.at(-1)).toContain('UPDATE farm.account_sessions')
+  })
+
+  test('a session that idles out during the delete rejects the callback and answers unauthorized', async () => {
+    const { sql, queries, settled, committedAudits } = stubSql()
+    // 1_100 - lastSeenAt 1_000 reaches the 100 ms idle timeout.
+    const library = new PostgresLibrary(sql, clockOf(1_050, 1_100))
+    const result = await library.softDeleteVersion(authority)
+    expect(result).toEqual({ ok: false, reason: 'unauthorized' })
+    expect(settled).toEqual(['rejected'])
+    expect(queries.join('\n')).toContain('UPDATE farm.library_versions')
+    expect(queries.join('\n')).not.toContain('UPDATE farm.account_sessions')
+    expect(queries.join('\n')).toContain(
+      'INSERT INTO farm.library_version_delete_audit',
+    )
+    expect(committedAudits).toEqual([])
+  })
+
+  test('a clock that moves backwards during the delete rejects the callback and answers unauthorized', async () => {
+    const { sql, settled, queries, committedAudits } = stubSql()
+    // 1_040 still passes the session policy alone; only the regression refuses it.
+    const library = new PostgresLibrary(sql, clockOf(1_050, 1_040))
+    const result = await library.softDeleteVersion(authority)
+    expect(result).toEqual({ ok: false, reason: 'unauthorized' })
+    expect(settled).toEqual(['rejected'])
+    expect(queries.join('\n')).toContain(
+      'INSERT INTO farm.library_version_delete_audit',
+    )
+    expect(committedAudits).toEqual([])
+  })
+
+  test('a failing SQL statement still answers storage-unavailable', async () => {
+    const { sql, settled } = stubSql(true)
+    const library = new PostgresLibrary(sql, clockOf(1_050, 1_060))
+    const result = await library.softDeleteVersion(authority)
+    expect(result).toEqual({ ok: false, reason: 'storage-unavailable' })
+    expect(settled).toEqual(['rejected'])
+  })
+
+  test('successful deletion records trusted identity, actor and time in the same callback', async () => {
+    const stub = stubSql()
+    const library = new PostgresLibrary(
+      stub.sql,
+      clockOf(1_050, 1_060, 1_070, 1_080),
+    )
+    // Extra client properties cannot supply the actor or deletion time.
+    const input = { ...authority, accountId: 'forged', now: 999_999 }
+    expect(await library.softDeleteVersion(input)).toEqual({
+      ok: true,
+      deletedAt: 1_050,
+    })
+    const update = stub.statements.find(({ query }) =>
+      query.includes('UPDATE farm.library_versions'),
+    )
+    expect(update?.values).toEqual([1_050, versionId, farmA])
+    expect(update?.query).toContain(
+      'AND deleted_at IS NULL RETURNING id, item_id AS "itemId"',
+    )
+    expect(stub.committedAudits).toEqual([
+      [farmA, versionId, itemId, 'acct_1', 1_050],
+    ])
+    expect(
+      stub.queries.filter((query) =>
+        query.includes('INSERT INTO farm.library_version_delete_audit'),
+      ),
+    ).toHaveLength(1)
+    expect(stub.settled).toEqual(['resolved'])
+    expect(stub.queries.at(-1)).toContain('UPDATE farm.account_sessions')
+
+    expect(await library.softDeleteVersion(authority)).toEqual({
+      ok: false,
+      reason: 'not-found',
+    })
+    expect(stub.committedAudits).toHaveLength(1)
+    expect(
+      stub.queries.filter((query) =>
+        query.includes('INSERT INTO farm.library_version_delete_audit'),
+      ),
+    ).toHaveLength(1)
+  })
+
+  test.each([
+    [{ role: 'operator' }, 'denied'],
+    [{ missing: true }, 'not-found'],
+    [{ unauthorized: true }, 'unauthorized'],
+  ] as const)(
+    'refused deletion %j creates no success receipt',
+    async (options, reason) => {
+      const stub = stubSql(false, options)
+      const library = new PostgresLibrary(stub.sql, clockOf(1_050, 1_060))
+      expect(await library.softDeleteVersion(authority)).toEqual({
+        ok: false,
+        reason,
+      })
+      expect(stub.committedAudits).toEqual([])
+      expect(stub.queries.join('\n')).not.toContain(
+        'INSERT INTO farm.library_version_delete_audit',
+      )
+    },
+  )
+
+  test('audit SQL failure rejects the callback before storage-unavailable translation', async () => {
+    const stub = stubSql(false, { failAudit: true })
+    const library = new PostgresLibrary(stub.sql, clockOf(1_050, 1_060))
+    expect(await library.softDeleteVersion(authority)).toEqual({
+      ok: false,
+      reason: 'storage-unavailable',
+    })
+    expect(stub.settled).toEqual(['rejected'])
+    expect(stub.committedAudits).toEqual([])
+    expect(stub.queries.join('\n')).toContain('UPDATE farm.library_versions')
+    expect(stub.queries.join('\n')).toContain(
+      'INSERT INTO farm.library_version_delete_audit',
+    )
+    expect(stub.queries.join('\n')).not.toContain(
+      'UPDATE farm.account_sessions',
+    )
+  })
+})
+
+/** Production store SQL/callback unit proof only; no PostgreSQL server or locking is exercised. */
+describe('PostgresLibrary metadata transaction', () => {
+  const itemId = '44444444-4444-4444-8444-444444444444'
+  const item: LibraryItemMetadata = {
+    id: itemId,
+    title: 'Original',
+    tags: ['PLA'],
+    archived: false,
+    createdAt: 900,
+    notes: 'Snapshot',
+    metadataRevision: 0,
+  }
+  const authority = {
+    sessionRecordId: 'sess_1',
+    policy: { idleTimeoutMs: 100 },
+    farmId: farmA,
+    itemId,
+  }
+  function stubMetadataSql(
+    options: {
+      role?: string
+      revision?: number
+      fail?: 'update' | 'audit'
+      conditionalMiss?: boolean
+    } = {},
+  ) {
+    const queries: { query: string; values: unknown[] }[] = []
+    const settled: ('resolved' | 'rejected')[] = []
+    const committedAudits: unknown[][] = []
+    let pendingAudits: unknown[][] = []
+    const tx = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const query = strings.join('?')
+      queries.push({ query, values })
+      if (query.includes('FROM farm.session_accounts'))
+        return [{ id: 'acct_1', sessionVersion: 1, disabled: false }]
+      if (query.includes('FROM farm.account_sessions'))
+        return [
+          {
+            id: 'sess_1',
+            accountId: 'acct_1',
+            accountVersion: 1,
+            createdAt: 1_000,
+            lastSeenAt: 1_000,
+            absoluteExpiresAt: 10_000,
+            revokedAt: null,
+          },
+        ]
+      if (query.includes('FROM farm.memberships'))
+        return [{ role: options.role ?? 'owner', revoked_at: null }]
+      if (query.includes('FROM farm.library_items'))
+        return [{ ...item, metadataRevision: options.revision ?? 0 }]
+      if (query.includes('UPDATE farm.library_items')) {
+        if (options.fail === 'update') throw new Error('database unavailable')
+        if (options.conditionalMiss) return []
+        return [
+          {
+            ...item,
+            title: 'Novo',
+            tags: ['PLA', 'pla'],
+            notes: 'Snapshot',
+            metadataRevision: 1,
+          },
+        ]
+      }
+      if (query.includes('INSERT INTO farm.library_item_metadata_audit')) {
+        if (options.fail === 'audit')
+          throw new Error('audit storage unavailable')
+        pendingAudits.push(values)
+      }
+      return []
+    }
+    const sql = {
+      begin: async (callback: (t: typeof tx) => Promise<unknown>) => {
+        pendingAudits = []
+        try {
+          const result = await callback(tx)
+          committedAudits.push(...pendingAudits)
+          settled.push('resolved')
+          return result
+        } catch (error) {
+          settled.push('rejected')
+          throw error
+        }
+      },
+    } as unknown as Sql
+    return { sql, queries, settled, committedAudits }
+  }
+  function libraryWithClock(sql: Sql, second = 1_060) {
+    const times = [1_050, second]
+    return new PostgresLibrary(sql, () => times.shift() ?? Number.NaN)
+  }
+  const metadata = {
+    expectedMetadataRevision: 0,
+    title: '  Novo  ',
+    tags: [' PLA ', 'PLA', 'pla'],
+  }
+
+  test.each(['owner', 'admin'])(
+    '%s uses row lock, conditional revision and trusted actor audit in one callback',
+    async (role) => {
+      const stub = stubMetadataSql({ role })
+      const result = await libraryWithClock(stub.sql).updateItemMetadata({
+        ...authority,
+        metadata,
+      })
+      expect(result).toEqual({
+        ok: true,
+        item: {
+          ...item,
+          title: 'Novo',
+          tags: ['PLA', 'pla'],
+          metadataRevision: 1,
+        },
+      })
+      expect(stub.settled).toEqual(['resolved'])
+      expect(
+        stub.queries.some(
+          ({ query }) =>
+            query.includes('FROM farm.library_items') &&
+            query.includes('FOR UPDATE'),
+        ),
+      ).toBe(true)
+      const update = stub.queries.find(({ query }) =>
+        query.includes('UPDATE farm.library_items'),
+      )!
+      expect(update.query).toContain('metadata_revision=metadata_revision+1')
+      expect(update.query).toContain('AND metadata_revision=')
+      expect(update.query).not.toContain('created_at=')
+      expect(update.values).toContain('Novo')
+      expect(update.values).toContainEqual(['PLA', 'pla'])
+      expect(stub.committedAudits).toHaveLength(1)
+      expect(stub.committedAudits[0]).toEqual([
+        farmA,
+        itemId,
+        'acct_1',
+        0,
+        1,
+        ['title', 'tags'],
+        1_050,
+      ])
+      expect(stub.queries.map(({ query }) => query).join('\n')).not.toMatch(
+        /(?:UPDATE|INSERT INTO) farm\.library_(?:versions|blobs)/,
+      )
+    },
+  )
+
+  test.each(['operator', 'viewer'])(
+    '%s cannot reach item update or audit',
+    async (role) => {
+      const stub = stubMetadataSql({ role })
+      expect(
+        await libraryWithClock(stub.sql).updateItemMetadata({
+          ...authority,
+          metadata,
+        }),
+      ).toEqual({ ok: false, reason: 'denied' })
+      expect(
+        stub.queries.some(({ query }) =>
+          query.includes('UPDATE farm.library_items'),
+        ),
+      ).toBe(false)
+      expect(stub.committedAudits).toEqual([])
+    },
+  )
+
+  test.each([{ revision: 1 }, { conditionalMiss: true }])(
+    'stale or missed conditional update has no audit: %j',
+    async (options) => {
+      const stub = stubMetadataSql(options)
+      expect(
+        await libraryWithClock(stub.sql).updateItemMetadata({
+          ...authority,
+          metadata,
+        }),
+      ).toEqual({ ok: false, reason: 'stale-revision' })
+      expect(stub.committedAudits).toEqual([])
+      expect(
+        stub.queries.some(({ query }) =>
+          query.includes('INSERT INTO farm.library_item_metadata_audit'),
+        ),
+      ).toBe(false)
+    },
+  )
+
+  test.each([1_100, 1_040])(
+    'lost authority at %i rejects the callback after metadata and audit statements',
+    async (second) => {
+      const stub = stubMetadataSql()
+      expect(
+        await libraryWithClock(stub.sql, second).updateItemMetadata({
+          ...authority,
+          metadata,
+        }),
+      ).toEqual({ ok: false, reason: 'unauthorized' })
+      expect(stub.settled).toEqual(['rejected'])
+      expect(
+        stub.queries.some(({ query }) =>
+          query.includes('UPDATE farm.library_items'),
+        ),
+      ).toBe(true)
+      expect(
+        stub.queries.some(({ query }) =>
+          query.includes('INSERT INTO farm.library_item_metadata_audit'),
+        ),
+      ).toBe(true)
+      expect(stub.committedAudits).toEqual([])
+      expect(
+        stub.queries.some(({ query }) =>
+          query.includes('UPDATE farm.account_sessions'),
+        ),
+      ).toBe(false)
+    },
+  )
+
+  test.each(['update', 'audit'] as const)(
+    'a SQL %s failure remains storage-unavailable and rejects the callback',
+    async (fail) => {
+      const stub = stubMetadataSql({ fail })
+      expect(
+        await libraryWithClock(stub.sql).updateItemMetadata({
+          ...authority,
+          metadata,
+        }),
+      ).toEqual({ ok: false, reason: 'storage-unavailable' })
+      expect(stub.settled).toEqual(['rejected'])
+      expect(stub.committedAudits).toEqual([])
+    },
+  )
+})
+
+/** HTTP handler proof with FakeLibrary; this does not exercise PostgreSQL locks or collation. */
+describe('tag suggestions API', () => {
+  /** One item carries every case tag; a second item repeats 'PLA' exactly. */
+  async function seed() {
+    await put(gcode('tags'), 'tags.gcode', {
+      query: {
+        title: 'Tags',
+        tag: ['PLA', 'pla', 'PLASTIC', 'ABS', '%wild', '_under', 'a%b'],
+        ...useConnectorUpload,
+      },
+    })
+    await put(gcode('tags-again'), 'tags-again.gcode', {
+      query: { title: 'Tags again', tag: ['PLA'], ...useConnectorUpload },
+    })
+  }
+  const suggestions = async (
+    query: Record<string, string> = {},
+    as = 'owner',
+  ) =>
+    (await (await call('GET', '/tags', { as, query })).json()) as {
+      tags: string[]
+    }
+
+  test('every farm member reads the same bounded suggestions', async () => {
+    await seed()
+    for (const as of ['owner', 'admin', 'operator', 'viewer']) {
+      const response = await call('GET', '/tags', { as })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({
+        tags: ['%wild', '_under', 'a%b', 'ABS', 'PLA', 'pla', 'PLASTIC'],
+      })
+    }
+  })
+
+  test('another farm, a missing session and a bad farm id are refused', async () => {
+    await seed()
+    const outsider = await call('GET', '/tags', { as: 'outsider' })
+    expect(outsider.status).toBe(404)
+    expect(JSON.stringify(await outsider.json())).not.toContain('PLA')
+    expect((await call('GET', '/tags', { as: 'stranger' })).status).toBe(404)
+    expect((await call('GET', '/tags', { as: null })).status).toBe(401)
+    expect((await call('GET', '/tags', { farm: 'not-a-uuid' })).status).toBe(
+      400,
+    )
+  })
+
+  test('the default count is bounded and the limit is strict', async () => {
+    await put(gcode('many'), 'many.gcode', {
+      query: {
+        title: 'Many',
+        tag: Array.from(
+          { length: 22 },
+          (_, i) => `tag-${String(i).padStart(2, '0')}`,
+        ),
+        ...useConnectorUpload,
+      },
+    })
+    expect((await suggestions()).tags).toHaveLength(20)
+    expect((await suggestions()).tags[0]).toBe('tag-00')
+    expect((await suggestions({ limit: '1' })).tags).toEqual(['tag-00'])
+    expect((await suggestions({ limit: '50' })).tags).toHaveLength(22)
+    for (const limit of ['0', '51', 'abc', '1.5', ''])
+      expect((await call('GET', '/tags', { query: { limit } })).status).toBe(
+        400,
+      )
+  })
+
+  test('unknown, repeated and oversized query fields are refused', async () => {
+    expect(
+      (await call('GET', '/tags', { query: { color: 'red' } })).status,
+    ).toBe(400)
+    expect(
+      (await call('GET', '/tags', { query: { limit: ['1', '2'] } })).status,
+    ).toBe(400)
+    expect(
+      (await call('GET', '/tags', { query: { prefix: ['a', 'b'] } })).status,
+    ).toBe(400)
+    expect(
+      (await call('GET', '/tags', { query: { prefix: 'x'.repeat(65) } }))
+        .status,
+    ).toBe(400)
+    expect(
+      (await call('GET', '/tags', { query: { prefix: 'a\nb' } })).status,
+    ).toBe(400)
+  })
+
+  test('the prefix matches from the beginning, ignores case and stays literal', async () => {
+    await seed()
+    expect((await suggestions({ prefix: 'pl' })).tags).toEqual([
+      'PLA',
+      'pla',
+      'PLASTIC',
+    ])
+    expect((await suggestions({ prefix: 'PL' })).tags).toEqual([
+      'PLA',
+      'pla',
+      'PLASTIC',
+    ])
+    expect((await suggestions({ prefix: '  pl  ' })).tags).toEqual([
+      'PLA',
+      'pla',
+      'PLASTIC',
+    ])
+    expect((await suggestions({ prefix: 'abs' })).tags).toEqual(['ABS'])
+    // '%' and '_' are ordinary text, never wildcard syntax.
+    expect((await suggestions({ prefix: '%' })).tags).toEqual(['%wild'])
+    expect((await suggestions({ prefix: '_' })).tags).toEqual(['_under'])
+    expect((await suggestions({ prefix: 'a%' })).tags).toEqual(['a%b'])
+    expect((await suggestions({ prefix: 'z' })).tags).toEqual([])
+  })
+
+  test('an edited tag is suggested and the replaced one stops', async () => {
+    const uploaded = await (
+      await put(gcode('edit'), 'edit.gcode', {
+        query: { title: 'Editável', tag: ['antigo'], ...useConnectorUpload },
+      })
+    ).json<Uploaded>()
+    expect((await suggestions()).tags).toEqual(['antigo'])
+    const patched = await call('PATCH', `/items/${uploaded.item.id}`, {
+      body: { expectedMetadataRevision: 0, tags: ['novo'] },
+    })
+    expect(patched.status).toBe(200)
+    expect((await suggestions()).tags).toEqual(['novo'])
+  })
+
+  test('an item whose versions are all deleted suggests nothing', async () => {
+    const uploaded = await (
+      await put(gcode('gone'), 'gone.gcode', {
+        query: { title: 'Sumido', tag: ['sumido'], ...useConnectorUpload },
+      })
+    ).json<Uploaded>()
+    expect((await suggestions()).tags).toEqual(['sumido'])
+    await call('DELETE', `/versions/${uploaded.version.id}`)
+    expect((await suggestions()).tags).toEqual([])
+  })
+
+  test('the read touches no file bytes, no relay and no other store call', async () => {
+    await seed()
+    const blobRead = vi.spyOn(blobs, 'read')
+    const relayRead = vi.spyOn(connector, 'read')
+    const calls = store.calls.length
+    const response = await call('GET', '/tags')
+    expect(response.status).toBe(200)
+    expect(store.calls.slice(calls)).toEqual(['getTagSuggestions'])
+    expect(blobRead).not.toHaveBeenCalled()
+    expect(relayRead).not.toHaveBeenCalled()
+  })
+})
+
+/** Production store SQL/callback unit proof only; no PostgreSQL server or locking is exercised. */
+describe('PostgresLibrary tag suggestions SQL', () => {
+  const authority = {
+    sessionRecordId: 'sess_1',
+    policy: { idleTimeoutMs: 100 },
+    farmId: farmA,
+  }
+  function stubTagSql(
+    options: { member?: boolean; tags?: string[]; fail?: boolean } = {},
+  ) {
+    const queries: { query: string; values: unknown[] }[] = []
+    const settled: ('resolved' | 'rejected')[] = []
+    const tx = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const query = strings.join('?')
+      queries.push({ query, values })
+      if (query.includes('FROM farm.session_accounts'))
+        return [{ id: 'acct_1', sessionVersion: 1, disabled: false }]
+      if (query.includes('FROM farm.account_sessions'))
+        return [
+          {
+            id: 'sess_1',
+            accountId: 'acct_1',
+            accountVersion: 1,
+            createdAt: 1_000,
+            lastSeenAt: 1_000,
+            absoluteExpiresAt: 10_000,
+            revokedAt: null,
+          },
+        ]
+      if (query.includes('FROM farm.memberships'))
+        return options.member === false
+          ? []
+          : [{ role: 'owner', revoked_at: null }]
+      if (query.includes('unnest(i.tags)')) {
+        if (options.fail) throw new Error('connection reset')
+        return (options.tags ?? []).map((tag) => ({ tag }))
+      }
+      return []
+    }
+    const sql = {
+      begin: async (callback: (t: typeof tx) => Promise<unknown>) => {
+        try {
+          const result = await callback(tx)
+          settled.push('resolved')
+          return result
+        } catch (error) {
+          settled.push('rejected')
+          throw error
+        }
+      },
+    } as unknown as Sql
+    return { sql, queries, settled }
+  }
+  function libraryWithClock(sql: Sql) {
+    const times = [1_050, 1_060]
+    return new PostgresLibrary(sql, () => times.shift() ?? Number.NaN)
+  }
+  const suggestionQuery = (queries: ReturnType<typeof stubTagSql>['queries']) =>
+    queries.find(({ query }) => query.includes('unnest(i.tags)'))
+
+  test('the query stays inside the farm and the visible-item joins', async () => {
+    const stub = stubTagSql({ tags: ['PLA'] })
+    const result = await libraryWithClock(stub.sql).getTagSuggestions({
+      ...authority,
+      prefix: 'prefijo-x',
+      limit: 5,
+    })
+    expect(result).toEqual({ ok: true, tags: ['PLA'] })
+    expect(stub.settled).toEqual(['resolved'])
+    const query = suggestionQuery(stub.queries)!
+    // The farm, the live version and its item are the same tenant scope.
+    expect(query.query).toContain('i.farm_id=?::uuid')
+    expect(query.query).toContain('v.farm_id=i.farm_id')
+    expect(query.query).toContain('v.deleted_at IS NULL')
+    expect(query.query).toContain('v.item_id=i.id')
+    // Exact duplicates collapse in SQL and the stored casing stays.
+    expect(query.query).toContain('SELECT DISTINCT g AS tag')
+    // The prefix is literal text matched from the beginning.
+    expect(query.query).toContain('position(lower(?) in lower(g)) = 1')
+    expect(query.query).not.toContain('prefijo-x')
+    expect(query.values).toContain('prefijo-x')
+    expect(query.values).toContain(5)
+    // A deterministic order and the bound applied in SQL.
+    expect(query.query).toContain(
+      'ORDER BY lower(s.tag) COLLATE "C", s.tag COLLATE "C"',
+    )
+    expect(query.query).toContain('LIMIT ?')
+    // The blob join is the one the version columns use.
+    const blobJoin = stub.queries.find(({ query }) =>
+      query.includes('b.farm_id=v.farm_id'),
+    )!
+    expect(blobJoin.query).toContain('b.sha256=v.sha256')
+    expect(blobJoin.query).toContain('b.storage_location=v.storage_location')
+    expect(blobJoin.query).toContain('b.location_agent_id=v.location_agent_id')
+    // A read writes no library row and no audit row.
+    expect(stub.queries.map(({ query }) => query).join('\n')).not.toMatch(
+      /(?:UPDATE|INSERT INTO) farm\.library_/,
+    )
+  })
+
+  test('a farm the caller is not in reads no suggestion', async () => {
+    const stub = stubTagSql({ member: false })
+    const result = await libraryWithClock(stub.sql).getTagSuggestions(authority)
+    expect(result).toEqual({ ok: false, reason: 'forbidden' })
+    expect(suggestionQuery(stub.queries)).toBeUndefined()
+  })
+
+  test('a bad prefix or count is refused before any query', async () => {
+    const stub = stubTagSql()
+    const library = libraryWithClock(stub.sql)
+    const refused = { ok: false, reason: 'invalid-input' }
+    expect(
+      await library.getTagSuggestions({ ...authority, prefix: 'x'.repeat(65) }),
+    ).toEqual(refused)
+    expect(
+      await library.getTagSuggestions({ ...authority, prefix: 'a\nb' }),
+    ).toEqual(refused)
+    expect(await library.getTagSuggestions({ ...authority, limit: 0 })).toEqual(
+      refused,
+    )
+    expect(
+      await library.getTagSuggestions({ ...authority, limit: 51 }),
+    ).toEqual(refused)
+    expect(
+      await library.getTagSuggestions({ ...authority, limit: 1.5 }),
+    ).toEqual(refused)
+    expect(stub.queries).toEqual([])
+  })
+
+  test('a failing SQL statement still answers storage-unavailable', async () => {
+    const stub = stubTagSql({ fail: true })
+    const result = await libraryWithClock(stub.sql).getTagSuggestions(authority)
+    expect(result).toEqual({ ok: false, reason: 'storage-unavailable' })
+    expect(stub.settled).toEqual(['rejected'])
+  })
+})
+
+/** Real library session route and store callback. No PostgreSQL or printer is run. */
+describe('requested replay receipt session route and transaction', () => {
+  const versionId = '44444444-4444-4444-8444-444444444444'
+  const itemId = '55555555-5555-4555-8555-555555555555'
+  const printerAssignmentId = '66666666-6666-4666-8666-666666666666'
+  const sha256 = 'a'.repeat(64)
+  const body = { versionId, sha256, printerAssignmentId, plate: 2 }
+  function fixture(
+    options: {
+      role?: string
+      member?: boolean
+      unauthorized?: boolean
+      missing?: boolean
+      fail?: 'source' | 'audit' | 'touch' | 'commit'
+      second?: number
+    } = {},
+  ) {
+    const statements: { query: string; values: unknown[] }[] = []
+    const settled: string[] = []
+    const committed: unknown[][] = []
+    const tx = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const query = strings.join('?')
+      statements.push({ query, values })
+      if (query.includes('FROM farm.session_accounts'))
+        return [{ id: 'stored-account', sessionVersion: 1, disabled: false }]
+      if (query.includes('FROM farm.account_sessions'))
+        return options.unauthorized
+          ? []
+          : [
+              {
+                id: 'owner',
+                accountId: 'stored-account',
+                accountVersion: 1,
+                createdAt: 1000,
+                lastSeenAt: 1000,
+                absoluteExpiresAt: 10000,
+                revokedAt: null,
+              },
+            ]
+      if (query.includes('FROM farm.memberships'))
+        return options.member === false
+          ? []
+          : [{ role: options.role ?? 'owner', revoked_at: null }]
+      if (query.includes('FROM farm.library_versions')) {
+        if (options.fail === 'source') throw new Error('read failed')
+        return options.missing
+          ? []
+          : [{ versionId, itemId, sha256, printerAssignmentId }]
+      }
+      if (
+        query.includes('INSERT INTO farm.library_replay_requests') &&
+        options.fail === 'audit'
+      )
+        throw new Error('audit failed')
+      if (
+        query.includes('UPDATE farm.account_sessions') &&
+        options.fail === 'touch'
+      )
+        throw new Error('touch failed')
+      return []
+    }
+    const sql = {
+      begin: async (callback: (transaction: typeof tx) => Promise<unknown>) => {
+        try {
+          const value = await callback(tx)
+          if (options.fail === 'commit') throw new Error('commit failed')
+          committed.push(
+            ...statements
+              .filter(({ query }) =>
+                query.includes('INSERT INTO farm.library_replay_requests'),
+              )
+              .map(({ values }) => values),
+          )
+          settled.push('resolved')
+          return value
+        } catch (error) {
+          settled.push('rejected')
+          throw error
+        }
+      },
+    } as unknown as Sql
+    const times = [1050, options.second ?? 1060]
+    const store = new PostgresLibrary(sql, () => times.shift() ?? Number.NaN)
+    async function request(
+      overrides: {
+        body?: unknown
+        farmId?: string
+        cookie?: string | null
+        headers?: Record<string, string>
+        method?: string
+      } = {},
+    ) {
+      const headers = new Headers({
+        origin,
+        cookie: 'session=owner',
+        'content-type': 'application/json',
+        ...overrides.headers,
+      })
+      if (overrides.cookie === null) headers.delete('cookie')
+      else if (overrides.cookie) headers.set('cookie', overrides.cookie)
+      const event = {
+        req: new Request(
+          `${origin}/api/farms/${overrides.farmId ?? farmA}/library/replay-requests`,
+          {
+            method: overrides.method ?? 'POST',
+            headers,
+            body: JSON.stringify(overrides.body ?? body),
+          },
+        ),
+        res: { headers: new Headers() },
+      } as unknown as Parameters<typeof libraryRoutes>[0]
+      return libraryRoutes(
+        event,
+        'replay-request',
+        { farmId: overrides.farmId ?? farmA },
+        { auth, runtime: { store } },
+      )
+    }
+    return { request, statements, settled, committed, store }
+  }
+  test.each(['owner', 'admin', 'operator'])(
+    'existing start policy allows %s and records trusted values',
+    async (role) => {
+      const f = fixture({ role })
+      const receipt = await f.request()
+      expect(receipt).toEqual({
+        requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        ...body,
+        outcome: 'requested',
+      })
+      expect(f.settled).toEqual(['resolved'])
+      expect(f.committed).toEqual([
+        [
+          expect.any(String),
+          farmA,
+          versionId,
+          itemId,
+          sha256,
+          printerAssignmentId,
+          2,
+          'stored-account',
+          1050,
+        ],
+      ])
+      const source = f.statements.find(({ query }) =>
+        query.includes('FROM farm.library_versions'),
+      )!
+      expect(source.values).toEqual([
+        expect.anything(),
+        printerAssignmentId,
+        farmA,
+        versionId,
+        sha256,
+        2,
+      ])
+      for (const predicate of [
+        'p.farm_id=v.farm_id',
+        'p.revoked_at IS NULL',
+        'e.agent_id=p.agent_id',
+        'e.farm_id=p.farm_id',
+        "e.status='approved'",
+        'v.deleted_at IS NULL',
+        'b.purged_at IS NULL',
+        'v.plate_count >= ?',
+      ])
+        expect(source.query).toContain(predicate)
+      expect(
+        f.statements.some(({ query }) =>
+          /(?:INSERT|UPDATE).*farm\.printer_assignments/.test(query),
+        ),
+      ).toBe(false)
+    },
+  )
+  test.each([
+    [{ role: 'viewer' }, 403],
+    [{ member: false }, 403],
+    [{ unauthorized: true }, 401],
+    [{ missing: true }, 404],
+  ] as const)(
+    'stored refusal %j writes no success receipt',
+    async (options, status) => {
+      const f = fixture(options)
+      await expect(f.request()).rejects.toMatchObject({ status })
+      expect(f.committed).toEqual([])
+      expect(
+        f.statements.some(({ query }) =>
+          query.includes('INSERT INTO farm.library_replay_requests'),
+        ),
+      ).toBe(false)
+    },
+  )
+  test.each([
+    [{ versionId: 'bad', sha256, printerAssignmentId, plate: 2 }, 400],
+    [{ ...body, sha256: 'A'.repeat(64) }, 400],
+    [{ ...body, printerAssignmentId: 'bad' }, 400],
+    [{ versionId, sha256, printerAssignmentId }, 400],
+    [{ ...body, plate: 0 }, 400],
+    [{ ...body, plate: 1001 }, 400],
+    [{ ...body, plate: 1.5 }, 400],
+    [{ ...body, actorAccountId: 'forged' }, 400],
+    [{ ...body, outcome: 'accepted' }, 400],
+    [{ ...body, padding: 'x'.repeat(4096) }, 413],
+  ])(
+    'strict bounded JSON refuses %j before SQL',
+    async (invalidBody, status) => {
+      const f = fixture()
+      await expect(f.request({ body: invalidBody })).rejects.toMatchObject({
+        status,
+      })
+      expect(f.statements).toEqual([])
+    },
+  )
+  test.each([
+    [{ headers: { origin: 'https://foreign.test' } }, 403],
+    [{ headers: { 'content-type': 'text/plain' } }, 415],
+    [{ headers: { 'content-encoding': 'gzip' } }, 415],
+    [{ headers: { 'content-length': '4097' } }, 413],
+    [{ cookie: null }, 401],
+    [{ farmId: 'bad' }, 400],
+    [{ method: 'PUT' }, 405],
+  ] as const)(
+    'boundary refusal %j never reaches SQL',
+    async (overrides, status) => {
+      const f = fixture()
+      await expect(f.request(overrides)).rejects.toMatchObject({ status })
+      expect(f.statements).toEqual([])
+    },
+  )
+  test('foreign farm remains scoped to stored membership lookup', async () => {
+    const f = fixture({ member: false })
+    await expect(f.request({ farmId: farmB })).rejects.toMatchObject({
+      status: 403,
+    })
+    expect(
+      f.statements.find(({ query }) => query.includes('FROM farm.memberships'))
+        ?.values,
+    ).toEqual([farmB, 'stored-account'])
+    expect(f.committed).toEqual([])
+  })
+  test.each(['source', 'audit', 'touch', 'commit'] as const)(
+    'SQL %s failure rejects callback and returns no success receipt',
+    async (fail) => {
+      const f = fixture({ fail })
+      await expect(f.request()).rejects.toMatchObject({ status: 503 })
+      expect(f.settled).toEqual(['rejected'])
+      expect(f.committed).toEqual([])
+    },
+  )
+  test.each([1100, 1040])(
+    'authority loss at %s rejects after insert before commit',
+    async (second) => {
+      const f = fixture({ second })
+      await expect(f.request()).rejects.toMatchObject({ status: 401 })
+      expect(
+        f.statements.some(({ query }) =>
+          query.includes('INSERT INTO farm.library_replay_requests'),
+        ),
+      ).toBe(true)
+      expect(f.settled).toEqual(['rejected'])
+      expect(f.committed).toEqual([])
+    },
+  )
+  test('store rejects invalid plate before opening transaction', async () => {
+    const f = fixture()
+    expect(
+      await f.store.requestReplay({
+        sessionRecordId: 'owner',
+        farmId: farmA,
+        policy: { idleTimeoutMs: 100 },
+        ...body,
+        plate: 0,
+      }),
+    ).toEqual({ ok: false, reason: 'invalid-input' })
+    expect(f.statements).toEqual([])
   })
 })

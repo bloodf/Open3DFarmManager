@@ -1,7 +1,12 @@
-import { randomBytes, X509Certificate } from 'node:crypto'
+import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  X509Certificate,
+} from 'node:crypto'
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import postgres, { type Sql } from 'postgres'
+import postgres, { type Sql, type TransactionSql } from 'postgres'
 import { IntegrationAppsService } from '../apps/farm/server/services/integration-apps.ts'
 import { PostgresIntegrationApps } from '../apps/farm/server/storage/integration-apps-postgres.ts'
 import { INITIAL_COLLECTION_ATTEMPT } from '../packages/connector/src/control/queue-collection-journal.ts'
@@ -18,6 +23,118 @@ import {
 } from '../tests/helpers/connector-enrollment.ts'
 
 const printerKeys = ['sandbox-klipper', 'sandbox-bambu']
+
+/** A 1x1 PNG kept only as library version metadata. */
+const DEMO_THUMBNAIL_PNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQbzjwHwAEwAJv7wjCiAAAAABJRU5ErkJggg=='
+const DEMO_LIBRARY_FILE = '; sandbox library thumbnail demo\nG28\n'
+const DEMO_LIBRARY_NAME = 'sandbox-thumbnail.gcode'
+const DEMO_LIBRARY_V2_FILE = '; sandbox library version pagination demo\nG28\n'
+const DEMO_LIBRARY_V2_NAME = 'sandbox-thumbnail-v2.gcode'
+/** The sandbox app's opaque reference to demo version 1. Grants nothing. */
+const DEMO_CLIENT_REFERENCE = 'sandbox-demo-order-0001'
+
+function demoContent(file: string) {
+  return {
+    sha256: createHash('sha256').update(file).digest('hex'),
+    sizeBytes: Buffer.byteLength(file),
+  }
+}
+
+/**
+ * Records the demo content as already purged from the Connector. False when a
+ * live record of the same bytes exists: it is left alone and not referenced.
+ */
+async function recordPurgedBlob(
+  tx: TransactionSql,
+  farmId: string,
+  agentId: string,
+  { sha256, sizeBytes }: ReturnType<typeof demoContent>,
+) {
+  const now = Date.now()
+  await tx`
+    INSERT INTO farm.library_blobs (farm_id, sha256, size_bytes, storage_location, agent_id, created_at, purged_at)
+    VALUES (${farmId}::uuid, ${sha256}, ${sizeBytes}, 'connector', ${agentId}::uuid, ${now}, ${now})
+    ON CONFLICT (farm_id, sha256, storage_location, location_agent_id) DO NOTHING`
+  const purged = await tx`
+    SELECT 1 FROM farm.library_blobs
+    WHERE farm_id = ${farmId}::uuid AND sha256 = ${sha256} AND storage_location = 'connector'
+      AND agent_id = ${agentId}::uuid AND size_bytes = ${sizeBytes} AND purged_at IS NOT NULL`
+  return purged.length > 0
+}
+
+/**
+ * One demo item with two versions, so GET /library/{itemId}/versions pages at
+ * limit=1; version 1 keeps a stored thumbnail. Both Connector files are
+ * recorded as purged: the versions list, but never print. Reseeding the same
+ * farm only adds a missing version 2 to the unambiguous seed-owned item and
+ * never updates or deletes anything. The sandbox app's client reference is
+ * attached to version 1 when that app has none there; no bytes are restored.
+ */
+async function seedLibraryDemo(
+  admin: Sql,
+  farmId: string,
+  agentId: string,
+  appId: string,
+) {
+  const first = demoContent(DEMO_LIBRARY_FILE)
+  const second = demoContent(DEMO_LIBRARY_V2_FILE)
+  await admin.begin(async (tx) => {
+    // The upload path's farm lock: serialises concurrent seeds and uploads.
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${'library:' + farmId}, 0))`
+    // Matched on immutable fields only; titles, tags and notes may be edited.
+    const owned = await tx<{ itemId: string; removed: boolean }[]>`
+      SELECT v.item_id AS "itemId", v.deleted_at IS NOT NULL OR i.archived AS removed
+      FROM farm.library_versions v
+      JOIN farm.library_items i ON i.farm_id = v.farm_id AND i.id = v.item_id
+      WHERE v.farm_id = ${farmId}::uuid AND i.created_by = 'sandbox' AND v.uploaded_by = 'sandbox'
+        AND v.version_number = 1 AND v.original_name = ${DEMO_LIBRARY_NAME}
+        AND v.sha256 = ${first.sha256} AND v.size_bytes = ${first.sizeBytes}
+        AND v.storage_location = 'connector' AND v.agent_id = ${agentId}::uuid`
+    // Ambiguous, deleted or archived demos stay exactly as they are.
+    if (owned.length > 1 || owned[0]?.removed) return
+    let itemId = owned[0]?.itemId
+    const addVersion = (
+      versionNumber: number,
+      content: ReturnType<typeof demoContent>,
+      name: string,
+      metadata: Parameters<TransactionSql['json']>[0],
+    ) => tx`
+      INSERT INTO farm.library_versions (id, farm_id, item_id, version_number, sha256, size_bytes, storage_location, agent_id, original_name, kind, plate_count, metadata, notes, uploaded_by, created_at)
+      VALUES (${randomUUID()}::uuid, ${farmId}::uuid, ${itemId!}::uuid, ${versionNumber}, ${content.sha256}, ${content.sizeBytes}, 'connector', ${agentId}::uuid, ${name}, 'gcode', 1,
+        ${tx.json(metadata)}, '', 'sandbox', ${Date.now()})`
+    if (!itemId) {
+      const collision = await tx`
+        SELECT 1 FROM farm.library_versions
+        WHERE farm_id = ${farmId}::uuid AND original_name = ${DEMO_LIBRARY_NAME}`
+      if (collision.length > 0) return
+      if (!(await recordPurgedBlob(tx, farmId, agentId, first))) return
+      itemId = randomUUID()
+      await tx`
+        INSERT INTO farm.library_items (id, farm_id, title, tags, created_by, created_at)
+        VALUES (${itemId}::uuid, ${farmId}::uuid, 'Sandbox thumbnail', '{}', 'sandbox', ${Date.now()})`
+      await addVersion(1, first, DEMO_LIBRARY_NAME, {
+        thumbnail: { mimeType: 'image/png', data: DEMO_THUMBNAIL_PNG },
+      })
+    }
+    const occupied = await tx`
+      SELECT 1 FROM farm.library_versions
+      WHERE item_id = ${itemId}::uuid AND version_number = 2`
+    if (
+      occupied.length === 0 &&
+      (await recordPurgedBlob(tx, farmId, agentId, second))
+    )
+      await addVersion(2, second, DEMO_LIBRARY_V2_NAME, {})
+    // The first reference of this app stays; nothing else is changed.
+    await tx`
+      INSERT INTO farm.library_version_client_references (farm_id, app_id, version_id, client_reference)
+      SELECT v.farm_id, ${appId}::uuid, v.id, ${DEMO_CLIENT_REFERENCE}
+      FROM farm.library_versions v
+      WHERE v.farm_id = ${farmId}::uuid AND v.item_id = ${itemId}::uuid AND v.version_number = 1
+        AND v.uploaded_by = 'sandbox' AND v.sha256 = ${first.sha256} AND v.deleted_at IS NULL
+      ON CONFLICT (farm_id, app_id, version_id) DO NOTHING`
+  })
+}
 
 export async function seedSandbox(
   admin: Sql,
@@ -128,6 +245,7 @@ export async function seedSandbox(
     if (typeof grant !== 'object') throw new Error(grant)
     const issued = await api.issueCredential(owner!.account_id, app.id)
     if (typeof issued !== 'object') throw new Error(issued)
+    await seedLibraryDemo(admin, enrolled.farmId, enrolled.agentId, app.id)
 
     const assignment = (index: number) => ({
       assignment_id: enrolled.assignments[index]!.assignmentId,

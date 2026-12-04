@@ -21,7 +21,11 @@ import {
 import { useShellRecords } from '../composables/useShellRecords'
 import { spoolDisplayTitle } from '../utils/spool-library-format'
 import { jobHistoryRow } from '../utils/job-history-view'
-import { farmLocation, resolveFarmScope } from '../utils/farm-scope'
+import {
+  farmLocation,
+  farmNavigationLocation,
+  resolveFarmScope,
+} from '../utils/farm-scope'
 import { fetchFarmMemberships } from '../composables/useFarmMemberships'
 
 useHead({
@@ -68,20 +72,10 @@ const shortcutsEnabled = ref(true)
 const selectedFarmId = computed(
   () => resolveFarmScope(farms.value, route.query.farm)?.farmId,
 )
-const navigationFarmId = computed(() =>
-  typeof route.query.farm === 'string'
-    ? route.query.farm
-    : selectedFarmId.value,
-)
 const scopedLink = (path: string, query?: Record<string, string>) =>
-  farmLocation(path, navigationFarmId.value, query)
+  farmNavigationLocation(path, route.query.farm, selectedFarmId.value, query)
 function scopedHref(path: string, query?: Record<string, string>) {
-  const search = new URLSearchParams(
-    Object.entries(scopedLink(path, query).query).map(([key, value]) => [
-      key,
-      String(value),
-    ]),
-  ).toString()
+  const search = new URLSearchParams(scopedLink(path, query).query).toString()
   return search ? `${path}?${search}` : path
 }
 const statusSummary = useStatusSummary({ farmId: () => selectedFarmId.value })

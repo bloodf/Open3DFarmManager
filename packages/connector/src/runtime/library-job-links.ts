@@ -37,10 +37,10 @@ export function createLibraryJobLinks() {
   >()
   const latest = new Map<string, { observedAt: number; endedAt?: number }>()
   // `lastJob` repeats in every snapshot until the next print ends; the answer
-  // for one end time must not change between repeats.
+  // for one job (file and end time) must not change between repeats.
   const decided = new Map<
     string,
-    { endedAt: number; link: Pick<LastJob, 'sha256' | 'plate'> }
+    { endedAt: number; job: string; link: Pick<LastJob, 'sha256' | 'plate'> }
   >()
 
   function bound<T>(map: Map<string, T>) {
@@ -87,7 +87,9 @@ export function createLibraryJobLinks() {
         !running &&
         last &&
         last.sha256 === undefined &&
-        known?.endedAt === last.endedAt
+        known?.endedAt === last.endedAt &&
+        last.filename !== undefined &&
+        stem(last.filename) === known.job
           ? { ...printer, lastJob: { ...last, ...known.link } }
           : printer
       if (!start) return repeat
@@ -136,7 +138,9 @@ export function createLibraryJobLinks() {
         !last ||
         last.sha256 !== undefined ||
         last.filename === undefined ||
-        stem(last.filename) !== stem(start.name)
+        stem(last.filename) !== stem(start.name) ||
+        // An end already reported before this start belongs to an earlier job.
+        last.endedAt <= (start.previousEnd ?? -1)
       )
         return repeat
       pending.delete(printerKey)
@@ -144,7 +148,11 @@ export function createLibraryJobLinks() {
         sha256: start.sha256,
         ...(start.plate === undefined ? {} : { plate: start.plate }),
       }
-      decided.set(printerKey, { endedAt: last.endedAt, link })
+      decided.set(printerKey, {
+        endedAt: last.endedAt,
+        job: stem(last.filename),
+        link,
+      })
       bound(decided)
       return { ...printer, lastJob: { ...last, ...link } }
     },

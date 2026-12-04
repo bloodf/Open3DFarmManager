@@ -506,9 +506,12 @@ export function openMoonrakerClient(input: {
     const tools = selectToolObjects({ objects: listed })
     if (tools.some((name) => name !== 'extruder')) {
       delete queryObjects.extruder
-      // Keep caller-specific fields, including the active tool and targets.
-      for (const name of tools)
-        queryObjects[name] = extraObjects[name] ?? ['temperature']
+      // Caller-specific fields win; otherwise keep the discovered targets so a
+      // complete query reports the same evidence as the subscription.
+      for (const name of tools) {
+        const discovered = optional[name] ?? ['temperature']
+        queryObjects[name] = extraObjects[name] ?? discovered
+      }
       queryObjects.toolhead = extraObjects.toolhead ?? ['extruder']
     }
   }

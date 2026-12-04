@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 bloodf
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
 // Ported from bloodf/orca-ui-foundation src/components/OuiSpool.vue @ e4d93af0cf576660ad4b80ac5d5a1cdef4a5c795
 // (MIT, see THIRD_PARTY_NOTICES.md). The render files in public/spool-art are the upstream src/assets/spool/*.webp.
 // Changes: OpenFarm --ops-* tokens, pt-BR copy, no hard-coded colours, and an unknown amount always draws the full
@@ -82,6 +83,21 @@ const paint = computed(() => {
     ')'
   )
 })
+// Dark single-colour filament needs extra contrast against a dark reel.
+const dark = computed(() => {
+  if (props.colors && props.colors.length > 1) return false
+  const match = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(
+    (props.color || props.colors?.[0] || '').trim(),
+  )
+  return Boolean(
+    match &&
+    level.value < 8 &&
+    0.299 * parseInt(match[1]!, 16) +
+      0.587 * parseInt(match[2]!, 16) +
+      0.114 * parseInt(match[3]!, 16) <
+      60,
+  )
+})
 // Plain pixels on the element itself: the box never depends on a custom property or aspect-ratio being supported.
 const px = computed(() => `${props.size}px`)
 </script>
@@ -93,6 +109,7 @@ const px = computed(() => `${props.size}px`)
     :aria-label="announceLevel ? spoolLevelLabel(fraction) : undefined"
     :data-level="level"
     :data-unknown="unknown || undefined"
+    :data-dark="dark || undefined"
     :data-color="hasColor ? 'set' : 'missing'"
     :style="{ minWidth: px }"
   >
@@ -192,12 +209,44 @@ const px = computed(() => `${props.size}px`)
     )
     drop-shadow(0 0 6px color-mix(in srgb, var(--ops-text) 10%, transparent));
 }
+[data-theme='dark'] .farm-spool[data-dark] .farm-spool-body {
+  filter: drop-shadow(
+      0 0 0.7px color-mix(in srgb, var(--ops-text) 95%, transparent)
+    )
+    drop-shadow(0 0 1.2px color-mix(in srgb, var(--ops-text) 60%, transparent))
+    drop-shadow(0 0 6px color-mix(in srgb, var(--ops-text) 14%, transparent));
+}
+[data-theme='dark'] .farm-spool[data-dark] .farm-spool-wind {
+  background:
+    linear-gradient(
+      color-mix(in srgb, var(--ops-text) 16%, transparent),
+      color-mix(in srgb, var(--ops-text) 16%, transparent)
+    ),
+    var(--farm-spool-paint);
+}
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) .farm-spool-body {
     filter: drop-shadow(
         0 0 0.6px color-mix(in srgb, var(--ops-text) 55%, transparent)
       )
       drop-shadow(0 0 6px color-mix(in srgb, var(--ops-text) 10%, transparent));
+  }
+  :root:not([data-theme='light']) .farm-spool[data-dark] .farm-spool-body {
+    filter: drop-shadow(
+        0 0 0.7px color-mix(in srgb, var(--ops-text) 95%, transparent)
+      )
+      drop-shadow(
+        0 0 1.2px color-mix(in srgb, var(--ops-text) 60%, transparent)
+      )
+      drop-shadow(0 0 6px color-mix(in srgb, var(--ops-text) 14%, transparent));
+  }
+  :root:not([data-theme='light']) .farm-spool[data-dark] .farm-spool-wind {
+    background:
+      linear-gradient(
+        color-mix(in srgb, var(--ops-text) 16%, transparent),
+        color-mix(in srgb, var(--ops-text) 16%, transparent)
+      ),
+      var(--farm-spool-paint);
   }
 }
 </style>

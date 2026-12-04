@@ -360,6 +360,9 @@ export class ConnectorLibraryRelayHub
   } | null> {
     const identity = await this.authenticate(headers)
     if (!identity) return null
+    // A request that already went away gets nothing: its operation would only
+    // time out, and an abort that happened earlier fires no event.
+    if (signal?.aborted) return { identity, op: null }
     const { agentId, farmId } = identity
     const queued = (this.queues.get(agentId) ?? []).find(
       (op) => !op.farmId || op.farmId === farmId,
@@ -430,6 +433,9 @@ export class ConnectorLibraryRelayHub
         const hash = createHash('sha256')
         try {
           for await (const chunk of source) {
+            // An operation that ended (expired, failed, shutdown) sends no more.
+            if (hub.ops.get(op.id) !== op)
+              throw new Error('Connector relay operation ended')
             sent += chunk.byteLength
             if (sent > max)
               throw new BlobStoreError(
@@ -471,11 +477,14 @@ export class ConnectorLibraryRelayHub
       if (op.spec.type !== 'read') return { status: 400 }
       const bytes = await readCapped(body, op.spec.length)
       if (!bytes) return { status: 413 }
+      // It may have ended while the body was arriving.
+      if (this.ops.get(opId) !== op) return { status: 404 }
       op.succeed({ kind: 'bytes', bytes })
       return { status: 204 }
     }
     const raw = await readCapped(body, MAX_RESULT_JSON_BYTES)
     if (!raw) return { status: 413 }
+    if (this.ops.get(opId) !== op) return { status: 404 }
     let parsed: ReturnType<typeof LibraryRelayResult.safeParse>
     try {
       parsed = LibraryRelayResult.safeParse(

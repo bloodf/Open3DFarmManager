@@ -52,11 +52,12 @@ export function filamentRunKey(
 }
 
 type Amount = { grams: number } | { millimetres: number }
+/** A reset or broken counter (zero, negative, nonfinite) is not a measurement. */
+const measured = (value: number | undefined): value is number =>
+  value !== undefined && Number.isFinite(value) && value > 0
 function amountOf(usage: FilamentUsage): Amount | undefined {
-  if (usage.grams !== undefined && usage.grams > 0)
-    return { grams: usage.grams }
-  if (usage.millimetres !== undefined && usage.millimetres > 0)
-    return { millimetres: usage.millimetres }
+  if (measured(usage.grams)) return { grams: usage.grams }
+  if (measured(usage.millimetres)) return { millimetres: usage.millimetres }
   return undefined
 }
 

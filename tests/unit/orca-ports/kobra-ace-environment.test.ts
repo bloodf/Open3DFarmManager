@@ -68,6 +68,10 @@ describe('ACE environment source parity', () => {
       ],
       previous,
     )
+    const prior = previous[0]
+    const active = units[1]
+    const retained = units[2]
+    if (!prior || !active || !retained) throw new Error('Expected ACE units')
     expect(units).toEqual([
       {
         id: 0,
@@ -108,12 +112,12 @@ describe('ACE environment source parity', () => {
         temp: null,
         status: null,
         model_id: null,
-        drying: previous[0].drying,
+        drying: prior.drying,
       },
     ])
-    expect(primary).toEqual(units[1].drying)
-    expect(primary).not.toBe(units[1].drying)
-    expect(units[2].drying).not.toBe(previous[0].drying)
+    expect(primary).toEqual(active.drying)
+    expect(primary).not.toBe(active.drying)
+    expect(retained.drying).not.toBe(prior.drying)
     expect(aggregateAceUnits([], [])[1]).toEqual({
       status: 0,
       target_temp: 0,

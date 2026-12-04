@@ -238,7 +238,11 @@ export function createFarmSnapshotSource(input: {
         : family && expiresAt <= now
           ? {
               vendor: readOnlyVendors[family],
-              statusReason: entry.printer.statusReason,
+              // An expired read-only printer grants no control, so an absent
+              // qualification reason falls back to the family's unqualified
+              // reason instead of failing the whole farm snapshot.
+              statusReason:
+                entry.printer.statusReason ?? `${family}-unqualified`,
               observedAt: entry.printer.observedAt,
             }
           : undefined

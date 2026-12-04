@@ -110,7 +110,9 @@ async function readProject(zip: ZipArchive): Promise<ThreeMfProject> {
     : {}
   const gcodeByIndex = new Map<number, string>()
   for (const entry of zip.entries) {
-    const match = /^Metadata\/plate_(\d{1,6})\.gcode$/i.exec(entry.name)
+    // Only the canonical name: a start request names `plate_<n>.gcode`, so
+    // `plate_0` or a zero-padded alias must not stand for a startable plate.
+    const match = /^Metadata\/plate_([1-9]\d{0,5})\.gcode$/i.exec(entry.name)
     if (match && !entry.directory)
       gcodeByIndex.set(Number(match[1]), entry.name)
   }
@@ -179,7 +181,14 @@ async function readThumbnail(
 ): Promise<ThreeMfPlate['thumbnail']> {
   const name = `Metadata/plate_${index}.png`
   const entry = zip.get(name)
-  if (!entry || entry.directory || entry.uncompressedSize > THUMBNAIL_MAX_BYTES)
+  // The thumbnail is optional: omit it rather than let read() refuse the
+  // project when either size (deflate can grow a PNG) is over the limit.
+  if (
+    !entry ||
+    entry.directory ||
+    entry.uncompressedSize > THUMBNAIL_MAX_BYTES ||
+    entry.compressedSize > THUMBNAIL_MAX_BYTES
+  )
     return undefined
   const data = await zip.read(name, THUMBNAIL_MAX_BYTES)
   if (!PNG_MAGIC.every((byte, i) => data[i] === byte)) return undefined
@@ -193,10 +202,17 @@ async function windowedSource(
 ): Promise<GcodeByteSource> {
   const { size, head, tail } = await zip.scan(name, GCODE_HEAD, GCODE_TAIL)
   const tailStart = size - tail.length
+  // When the windows touch or overlap they hold the whole entry, and a read
+  // may span both.
+  const whole =
+    tailStart <= head.length
+      ? Buffer.concat([head, tail.subarray(head.length - tailStart)])
+      : undefined
   return {
     size,
     async read(offset, length) {
       const end = Math.min(size, offset + length)
+      if (whole) return whole.subarray(offset, end)
       if (end <= head.length) return head.subarray(offset, end)
       if (offset >= tailStart)
         return tail.subarray(offset - tailStart, end - tailStart)
@@ -215,18 +231,17 @@ function parseSliceInfo(xml: string): {
   plates: SliceInfoPlate[]
 } {
   const header = new Map<string, string>()
-  for (const match of xml.matchAll(/<header_item\b([^>]*)>/g)) {
-    const attrs = attributes(match[1] ?? '')
+  for (const tag of openTags(xml, 'header_item')) {
+    const attrs = attributes(tag.attributes)
     const key = attrs.get('key')
     const value = attrs.get('value')
     if (key && value) header.set(key, value)
   }
   const plates: SliceInfoPlate[] = []
-  for (const block of xml.matchAll(/<plate\b[^>]*>([\s\S]*?)<\/plate>/g)) {
-    const body = block[1] ?? ''
+  for (const body of plateBodies(xml)) {
     const meta = new Map<string, string>()
-    for (const match of body.matchAll(/<metadata\b([^>]*)>/g)) {
-      const attrs = attributes(match[1] ?? '')
+    for (const tag of openTags(body, 'metadata')) {
+      const attrs = attributes(tag.attributes)
       const key = attrs.get('key')
       if (key) meta.set(key, attrs.get('value') ?? '')
     }
@@ -234,8 +249,8 @@ function parseSliceInfo(xml: string): {
     if (index === undefined || index < 1 || plates.length >= MAX_PLATES)
       continue
     const filaments: ThreeMfFilament[] = []
-    for (const match of body.matchAll(/<filament\b([^>]*)>/g)) {
-      const attrs = attributes(match[1] ?? '')
+    for (const tag of openTags(body, 'filament')) {
+      const attrs = attributes(tag.attributes)
       const id = integer(attrs.get('id'))
       if (id === undefined || id < 1) continue
       const filament: ThreeMfFilament = { id }
@@ -245,13 +260,13 @@ function parseSliceInfo(xml: string): {
       const grams = number(attrs.get('used_g'))
       if (type) filament.type = type
       if (colour) filament.colour = colour
-      if (meters !== undefined) filament.usedMeters = meters
-      if (grams !== undefined) filament.usedGrams = grams
+      if (meters !== undefined && meters >= 0) filament.usedMeters = meters
+      if (grams !== undefined && grams >= 0) filament.usedGrams = grams
       filaments.push(filament)
     }
     const objects: ThreeMfObject[] = []
-    for (const match of body.matchAll(/<object\b([^>]*)>/g)) {
-      const attrs = attributes(match[1] ?? '')
+    for (const tag of openTags(body, 'object')) {
+      const attrs = attributes(tag.attributes)
       const name = attrs.get('name')
       if (name) objects.push({ name, skipped: attrs.get('skipped') === 'true' })
     }
@@ -268,6 +283,42 @@ function parseSliceInfo(xml: string): {
     plates.push(plate)
   }
   return { header, plates }
+}
+
+/**
+ * Each `<name ...>` tag in document order, in one pass: a regex such as
+ * `<name\b[^>]*>` rescans to the end for every tag that never closes.
+ */
+function* openTags(
+  xml: string,
+  name: string,
+): Generator<{ attributes: string; end: number }> {
+  const open = new RegExp(`<${name}(?=[\\s/>])`, 'g')
+  while (open.exec(xml)) {
+    const close = xml.indexOf('>', open.lastIndex)
+    if (close < 0) return
+    const attributes = xml.slice(open.lastIndex, close)
+    open.lastIndex = close + 1
+    yield { attributes, end: close + 1 }
+  }
+}
+
+/** Contents of each `<plate>…</plate>` block. */
+function* plateBodies(xml: string): Generator<string> {
+  let from = 0
+  for (
+    let close = xml.indexOf('</plate>');
+    close >= 0;
+    close = xml.indexOf('</plate>', from)
+  ) {
+    const block = xml.slice(from, close)
+    from = close + '</plate>'.length
+    // The innermost opening tag wins, so an unterminated or self-closing
+    // block before it contributes nothing to this plate.
+    let start: number | undefined
+    for (const tag of openTags(block, 'plate')) start = tag.end
+    if (start !== undefined) yield block.slice(start)
+  }
 }
 
 interface ProjectSettings {

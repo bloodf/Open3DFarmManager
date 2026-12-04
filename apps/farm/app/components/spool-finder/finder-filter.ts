@@ -1,3 +1,4 @@
+import { fuzzyFilter } from '../../utils/orca-spool-finder/fuzzy.ts'
 import type { SpoolItem } from '../../utils/spool-library-types.ts'
 
 export interface FinderFilters {
@@ -118,7 +119,7 @@ export function filterSpools(
   const material = normalizeText(filters.material)
   const location = normalizeText(filters.location)
   const color = filters.color.trim()
-  return spools.filter((spool) => {
+  const eligible = spools.filter((spool) => {
     if (spool.archived && !filters.includeArchived) return false
     if (material && normalizeText(spool.filament.material ?? '') !== material)
       return false
@@ -126,9 +127,9 @@ export function filterSpools(
     if (location && !normalizeText(spool.location ?? '').includes(location))
       return false
     if (color && !colorMatches(spool, color)) return false
-    if (text && !textOf(spool).includes(text)) return false
     return true
   })
+  return fuzzyFilter(eligible, text, textOf).map(({ item }) => item)
 }
 
 export function distinctValues(

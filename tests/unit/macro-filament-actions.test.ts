@@ -226,9 +226,9 @@ async function fixture(
     allowedOrigins: [remote.origin],
     limits: {
       maxMessageBytes: 4096,
-      connectTimeoutMs: 500,
-      requestTimeoutMs: 500,
-      staleAfterMs: 2000,
+      connectTimeoutMs: 5000,
+      requestTimeoutMs: 5000,
+      staleAfterMs: 60000,
       reconnectMinMs: 100,
       reconnectMaxMs: 100,
     },

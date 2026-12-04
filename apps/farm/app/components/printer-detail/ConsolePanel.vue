@@ -1,4 +1,6 @@
 <script setup lang="ts">
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
 import { computed, ref, watch } from 'vue'
 import Button from '../ui/Button.vue'
 import {
@@ -29,6 +31,7 @@ const props = defineProps<{
   commands?: readonly string[]
   /** Response batches from `detail.gcode_response`, in arrival order. */
   responses?: readonly { seq: number; lines: readonly string[] }[]
+  status?: string
 }>()
 const emit = defineEmits<{
   (e: 'send-line', line: string, event: Event): void
@@ -115,12 +118,18 @@ function clear() {
       {{ disabledReason ?? 'Esta impressora não anuncia este recurso.' }}
     </p>
     <template v-else>
-      <p v-if="!canCommand" id="console-reason">
+      <p
+        v-if="!canCommand"
+        id="console-reason"
+        role="status"
+        aria-live="polite"
+      >
         {{
           disabledReason ??
           'Indisponível: apenas administradores podem enviar G-code.'
         }}
       </p>
+      <p v-if="status" role="status" aria-live="polite">{{ status }}</p>
       <p v-if="printing" id="console-printing">
         Durante a impressão, só são aceitos: {{ PRINTING_ALLOW_LIST }}.
       </p>

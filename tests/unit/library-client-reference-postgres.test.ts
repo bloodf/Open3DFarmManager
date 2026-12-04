@@ -25,6 +25,7 @@ vi.mock('nuxt/server', () => ({
 }))
 
 import {
+  catalogThrough,
   loadMigrationCatalog,
   runMigrations,
 } from '../../scripts/db/migrations.ts'
@@ -61,6 +62,7 @@ describe.skipIf(!postgresReady)('client references with PostgreSQL', () => {
     ? disposablePostgres({
         ...vitestPostgresOptions('openfarm-library-client-reference'),
         isolated: true,
+        through: MIGRATION,
       })
     : undefined
   let root: Sql
@@ -318,7 +320,7 @@ describe.skipIf(!postgresReady)('client references with PostgreSQL', () => {
     expect(kept).toEqual([
       { app: a!.app, version: before.version.id, reference: 'kept' },
     ])
-    const catalog = await loadMigrationCatalog()
+    const catalog = catalogThrough(await loadMigrationCatalog(), MIGRATION)
     const position = catalog.findIndex(({ id }) => id === MIGRATION)
     expect(position).toBe(catalog.length - 1)
     await runMigrations(root, catalog.slice(0, position + 1), {

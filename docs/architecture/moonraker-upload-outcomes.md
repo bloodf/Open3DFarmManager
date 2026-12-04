@@ -13,6 +13,12 @@ This reference records what the Connector Moonraker upload helper accepts as a s
 
 Upstream facts used here: a successful upload returns HTTP 201 with a bare JSON object (not wrapped in `result`) containing `item` (`root`, `path`, `size`, among others), `action` (`create_file`), `print_started` and `print_queued`. It sets an absolute `Location` header to the uploaded file, with each path component URL-escaped. An optional `checksum` form field holds a SHA256 hex digest; the server compares it with the digest of the streamed file before it finalizes the file, and answers 422 on mismatch. A filename may contain relative directory components under `root`.
 
+## Earlier audit and deferred acceptance
+
+The earlier audit at `216188a9179264885eaf24f935835e38d20ce66e` examined the helper and test source at `53397c9a40bbfbdb6073e810e56937364b22d5df`. At that base the helper accepted any 2xx without checking the receipt or `Location`, did not send a checksum, and did not reject unsafe path components. That audit read test definitions only; it ran no tests and contacted no printer. The current helper behavior below supersedes those observations.
+
+The earlier audit left user-visible caller and status handling for known pre-send rejection and unknown post-send outcomes to later work. It did not establish runtime, simulator, end-to-end, or hardware acceptance. Any later scoped tests must not send commands to physical printers. Allocation and phase gates remain prerequisites for deferred work.
+
 ## What the helper now requires
 
 `uploadMoonrakerFile()` still returns `Promise<void>` and still rejects with `MoonrakerUploadError` and one of `unauthorized`, `too-large`, `timeout`, `aborted` or `offline`, with a fixed message that never contains the API key, response body or local file path.

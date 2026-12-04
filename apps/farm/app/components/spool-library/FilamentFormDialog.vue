@@ -1,5 +1,8 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
+Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723 -->
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { filamentFormSwatch } from '../../utils/orca-filament-form/swatch.ts'
 import Button from '../ui/Button.vue'
 import Dialog from '../ui/Dialog.vue'
 import Field from '../ui/Field.vue'
@@ -47,6 +50,10 @@ const errorBox = ref<HTMLElement | null>(null)
 
 const title = computed(() =>
   props.filament ? `Editar filamento #${props.filament.id}` : 'Novo filamento',
+)
+
+const swatch = computed(() =>
+  filamentFormSwatch(form.colorMode, form.colorHex, form.multiColorHexes),
 )
 
 const pickerHex = computed(() => {
@@ -348,6 +355,18 @@ async function submit() {
         </template>
       </Field>
 
+      <div v-if="form.colorMode !== 'none'" class="swatch-feedback">
+        <span
+          class="color-swatch"
+          :data-unknown="!swatch || undefined"
+          :style="{ background: swatch || undefined }"
+          aria-hidden="true"
+        />
+        <span>{{
+          swatch ? 'Prévia da cor' : 'Prévia indisponível para esta cor'
+        }}</span>
+      </div>
+
       <div v-if="form.colorMode === 'single'" class="color-row">
         <Field label="Cor (HEX)" :error="fieldErrors.colorHex">
           <template #default="{ control }">
@@ -439,6 +458,26 @@ async function submit() {
   background: var(--color-surface);
   color: var(--color-text);
   font: inherit;
+}
+.swatch-feedback {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.color-swatch {
+  flex: none;
+  display: inline-block;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--color-text-muted);
+}
+.color-swatch[data-unknown] {
+  background: repeating-linear-gradient(
+    135deg,
+    transparent 0 2px,
+    var(--color-text-muted) 2px 3px
+  );
 }
 .color-inputs {
   display: flex;

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+// SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
+// Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
 import { computed, useId } from 'vue'
 
 // A labelled text or password input: the label, hint and error are wired to
@@ -49,7 +51,7 @@ function update(event: Event) {
       @input="update"
     />
     <span v-if="hint" :id="`${controlId}-hint`" class="hint">{{ hint }}</span>
-    <span v-if="error" :id="`${controlId}-error`" class="error">{{
+    <span v-if="error" :id="`${controlId}-error`" class="error" role="alert">{{
       error
     }}</span>
   </div>
@@ -92,5 +94,9 @@ function update(event: Event) {
 }
 .settings-input:disabled {
   opacity: 0.6;
+  cursor: not-allowed;
+}
+.settings-input[aria-busy='true'] {
+  cursor: progress;
 }
 </style>

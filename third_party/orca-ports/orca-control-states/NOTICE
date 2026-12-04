@@ -1,0 +1,5 @@
+Source: bloodf/orca-ui-foundation
+Revision: f665bded26366b1ca5b23906f5d4b7ba83570723
+Files consulted: src/components/OuiControlRow.vue, src/components/OuiConfirm.vue
+License: MIT; see LICENSE in this directory.
+The adaptation does not include the source project's third-party components.

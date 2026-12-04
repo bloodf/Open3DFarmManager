@@ -1,5 +1,8 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later AND MIT -->
+<!-- Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723 -->
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import { allowDismiss } from '../../utils/orca-spool-delete-confirm/interaction'
 import Button from '../ui/Button.vue'
 import Dialog from '../ui/Dialog.vue'
 
@@ -12,6 +15,15 @@ const props = defineProps<{
 }>()
 
 const open = defineModel<boolean>({ required: true })
+const dialogOpen = computed({
+  get: () => open.value,
+  set: (value: boolean) => {
+    if (value || allowDismiss(props.busy)) open.value = value
+  },
+})
+function onCancel(event: Event) {
+  if (!allowDismiss(props.busy)) event.preventDefault()
+}
 const emit = defineEmits<{ confirm: [] }>()
 const errorBox = ref<HTMLElement | null>(null)
 
@@ -26,7 +38,7 @@ watch(
 </script>
 
 <template>
-  <Dialog v-model="open" :title="title">
+  <Dialog v-model="dialogOpen" :title="title" @cancel="onCancel">
     <div class="confirm-body">
       <p>{{ description }}</p>
       <div
@@ -39,7 +51,9 @@ watch(
         {{ error }}
       </div>
       <div class="dialog-actions">
-        <Button :disabled="busy" @click="open = false">Cancelar</Button>
+        <Button autofocus :disabled="busy" @click="dialogOpen = false"
+          >Cancelar</Button
+        >
         <Button class="danger" :disabled="busy" @click="emit('confirm')">
           {{ busy ? 'Excluindo…' : (confirmLabel ?? 'Excluir') }}
         </Button>

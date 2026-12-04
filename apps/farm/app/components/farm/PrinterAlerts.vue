@@ -1,5 +1,8 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later AND MIT -->
+<!-- Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723 -->
 <script setup lang="ts">
 import { computed } from 'vue'
+import { alertAnnouncementRole } from '../../utils/orca-printer-alerts/presentation.ts'
 import {
   FARM_ALERT_META,
   FARM_ALERT_ORDER,
@@ -54,7 +57,15 @@ const activeCounts = computed(() => {
         >({{ alerts.total }})</span
       >
     </h2>
-    <p role="status" aria-live="polite" aria-atomic="true">
+    <p
+      :role="alertAnnouncementRole(alerts.alerts)"
+      :aria-live="
+        alertAnnouncementRole(alerts.alerts) === 'alert'
+          ? 'assertive'
+          : 'polite'
+      "
+      aria-atomic="true"
+    >
       {{ alerts.announcement }}
     </p>
     <template v-if="alerts.total > 0">

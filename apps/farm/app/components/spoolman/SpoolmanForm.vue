@@ -1,4 +1,8 @@
 <script setup lang="ts">
+/*
+ * SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
+ * Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+ */
 import { ref, watch } from 'vue'
 
 const origin = defineModel<string>('origin', { required: true })
@@ -7,7 +11,7 @@ const token = defineModel<string>('token', { required: true })
 const username = defineModel<string>('username', { required: true })
 const password = defineModel<string>('password', { required: true })
 
-defineProps<{ busy: boolean; connectorCount: number }>()
+const props = defineProps<{ busy: boolean; connectorCount: number }>()
 const emit = defineEmits<{ submit: [] }>()
 const serviceIdError = ref('')
 
@@ -29,10 +33,15 @@ function validateServiceId() {
       ? 'Informe um UUID válido para o serviço Spoolman.'
       : ''
 }
+function submit() {
+  if (props.busy || props.connectorCount === 0) return
+  validateServiceId()
+  if (!serviceIdError.value) emit('submit')
+}
 </script>
 
 <template>
-  <form class="spoolman-form" @submit.prevent="emit('submit')">
+  <form class="spoolman-form" @submit.prevent="submit">
     <label for="spoolman-origin">Endereço do Spoolman</label>
     <input
       id="spoolman-origin"

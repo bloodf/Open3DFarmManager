@@ -597,6 +597,12 @@ const extrusion = computed(() => {
   }
 })
 const outputs = computed(() => {
+  const detail =
+    live.value && detailFrame.value?.printerKey === printerKey.value
+      ? detailFrame.value.detail
+      : undefined
+  const fans = detail?.fans ?? []
+  const pins = detail?.outputs ?? []
   const controls = state.value?.controls ?? []
   const advertised = {
     fan: !vendorFrame.value && controls.includes('set_fan'),
@@ -616,6 +622,16 @@ const outputs = computed(() => {
     .find((item) => !item.available)
   return {
     advertised,
+    fans: fans.map(({ name }) => name),
+    pins: pins.map(({ name }) => name),
+    readings: {
+      fan: Object.fromEntries(
+        fans.map(({ name, speed }) => [name, { current: speed * 100 }]),
+      ),
+      pin: Object.fromEntries(
+        pins.map(({ name, value }) => [name, { current: value * 100 }]),
+      ),
+    },
     canCommand: !blocked && !commandInFlight.value,
     reason: blocked
       ? blocked.reason
@@ -731,6 +747,12 @@ const motionAvailability = computed(() =>
   ),
 )
 
+const consoleStatus = ref('')
+watch([pauseTarget, pauseStatus], ([target, status], [previous]) => {
+  if (target?.action === 'gcode') consoleStatus.value = status
+  else if (previous?.action === 'gcode' && pauseState.value.kind !== 'settled')
+    consoleStatus.value = 'Comando não enviado.'
+})
 const gcodeAvailability = computed(() => availability('gcode'))
 const gcodeConsole = computed(() => ({
   advertised: state.value?.controls?.includes('gcode') ?? false,
@@ -741,6 +763,7 @@ const gcodeConsole = computed(() => ({
   printerKey: printerKey.value,
   commands: consoleCommands.value,
   responses: consoleResponses.value,
+  status: consoleStatus.value,
   printing:
     state.value?.state === 'printing' || state.value?.state === 'paused',
 }))
@@ -1320,6 +1343,7 @@ watch(
       <PrinterDetailMaterials
         v-if="vendorHasMaterials && !row.observation?.historical && !age?.stale"
         :materials="detailMaterials"
+        :model="state?.identity?.model ?? state?.machine?.model"
         :bindings="bindings"
         :active-spools="activeSpools"
         :heading="
@@ -1335,6 +1359,7 @@ watch(
     <PrinterDetailMaterials
       v-if="!vendorHasMaterials || row?.observation?.historical || age?.stale"
       :materials="displayedMaterials"
+      :model="state?.identity?.model ?? state?.machine?.model"
       :bindings="bindings"
       :active-spools="activeSpools"
       :historical="row?.observation?.historical || age?.stale"
@@ -1404,6 +1429,9 @@ watch(
             {{ pauseTarget.args.device }} nesta impressora.
           </template>
           <template v-else>Confirme o comando para esta impressora.</template>
+          <template v-if="pauseTarget.action === 'run_macro'">
+            Macro selecionada: <strong>{{ pauseTarget.args.name }}</strong>.
+          </template>
           <template v-if="pauseTarget.action === 'load_filament'">
             Entrada selecionada:
             <strong>{{ loadFilamentConfirmationLabel }}</strong>.

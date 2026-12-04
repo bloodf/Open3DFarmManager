@@ -1,9 +1,9 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723 -->
 <script setup lang="ts">
 import { computed } from 'vue'
-import {
-  filamentColorLabel,
-  filamentSwatchBackground,
-} from '../../utils/spool-library-format.ts'
+import { filamentColorLabel } from '../../utils/spool-library-format.ts'
+import { swatchPaint } from '../../utils/orca-material-swatch/paint.ts'
 import type { FilamentItem } from '../../utils/spool-library-types.ts'
 
 const props = defineProps<{
@@ -14,7 +14,7 @@ const props = defineProps<{
   showLabel?: boolean
 }>()
 
-const background = computed(() => filamentSwatchBackground(props.filament))
+const background = computed(() => swatchPaint(props.filament))
 const label = computed(() => filamentColorLabel(props.filament))
 </script>
 
@@ -23,7 +23,9 @@ const label = computed(() => filamentColorLabel(props.filament))
     <span
       class="swatch"
       :class="{ empty: !background }"
-      aria-hidden="true"
+      :aria-hidden="showLabel !== false ? true : undefined"
+      :role="showLabel === false ? 'img' : undefined"
+      :aria-label="showLabel === false ? label : undefined"
       :style="background ? { background } : undefined"
     />
     <span v-if="showLabel !== false" class="swatch-label">
@@ -49,11 +51,9 @@ const label = computed(() => filamentColorLabel(props.filament))
 }
 .swatch.empty {
   background: repeating-linear-gradient(
-    -45deg,
-    var(--color-surface),
-    var(--color-surface) 3px,
-    var(--color-border) 3px,
-    var(--color-border) 6px
+    135deg,
+    transparent 0 2px,
+    color-mix(in srgb, var(--color-text-muted) 60%, transparent) 2px 3px
   );
 }
 .swatch-label {

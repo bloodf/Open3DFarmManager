@@ -1,3 +1,7 @@
+<!--
+SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
+Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723
+-->
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import Button from '../ui/Button.vue'
@@ -19,9 +23,11 @@ onMounted(() => heading.value?.focus())
 <template>
   <main id="conteudo" class="error-page">
     <Card class="error-card">
-      <p class="eyebrow">Open3DFarmManager · Erro {{ copy.code }}</p>
-      <h1 ref="heading" tabindex="-1">{{ copy.title }}</h1>
-      <p class="description">{{ copy.description }}</p>
+      <div role="alert" class="error-message">
+        <p class="eyebrow">Open3DFarmManager · Erro {{ copy.code }}</p>
+        <h1 ref="heading" tabindex="-1">{{ copy.title }}</h1>
+        <p class="description">{{ copy.description }}</p>
+      </div>
       <nav class="actions" aria-label="Como continuar">
         <Button
           v-if="copy.kind === 'server'"
@@ -62,6 +68,11 @@ onMounted(() => heading.value?.focus())
   border: 1px solid var(--color-border);
   box-shadow: none;
 }
+.error-message {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
 .eyebrow,
 .description,
 h1 {
@@ -86,6 +97,7 @@ h1:focus-visible {
 .description {
   color: var(--color-text-muted);
   max-inline-size: 60ch;
+  overflow-wrap: anywhere;
 }
 .actions {
   display: flex;

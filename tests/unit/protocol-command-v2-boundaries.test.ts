@@ -15,7 +15,7 @@ const DOMAIN = 'Open3DFarmManager/printer-command/v2\0'
 const algorithm = { name: 'ECDSA', namedCurve: 'P-256' } as const
 
 let privateKey: CryptoKey
-let publicKey: { kty?: string; crv?: string; x?: string; y?: string }
+let publicKey: unknown
 
 beforeAll(async () => {
   const pair = await crypto.subtle.generateKey(algorithm, false, [

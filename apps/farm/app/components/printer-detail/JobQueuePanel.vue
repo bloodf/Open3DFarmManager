@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later AND MIT
+Ported from bloodf/orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723 -->
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import {
@@ -90,10 +92,17 @@ function add(event: Event) {
           >Pausar fila</Button
         >
       </div>
-      <p v-if="jobs && !jobs.length">A fila está vazia.</p>
+      <div v-if="jobs && !jobs.length" class="queue__empty">
+        <p>A fila está vazia.</p>
+        <p>Adicione arquivos para preparar a fila.</p>
+      </div>
       <ol v-else-if="jobs" class="queue__jobs" aria-label="Trabalhos na fila">
         <li v-for="job in jobs" :key="job.id">
-          <span class="queue__file">{{ job.file }}</span>
+          <div class="queue__identity">
+            <span class="queue__file" :title="job.file">{{
+              job.file
+            }}</span><span class="queue__id">ID: {{ job.id }}</span>
+          </div>
           <Button
             type="button"
             :disabled="disabled"
@@ -152,6 +161,21 @@ function add(event: Event) {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+}
+.queue__identity {
+  display: grid;
+  flex: 1 1 12rem;
+  min-width: 0;
+  gap: var(--space-2);
+}
+.queue__id {
+  overflow-wrap: anywhere;
+}
+.queue__empty {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  padding: var(--space-4);
 }
 .queue__file {
   flex: 1 1 12rem;

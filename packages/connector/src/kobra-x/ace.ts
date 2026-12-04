@@ -9,10 +9,29 @@ import {
   type KobraXOutcome,
   type KobraXReport,
 } from './requests.ts'
+// Wire payloads and report parsing come from the GPL-3.0-only helper ported
+// from bloodf/kobracontrol (see its header). This wrapper keeps the gate, the
+// single send and the Connector's own bounds.
+import {
+  aceBoxId,
+  aceDrying,
+  aceNumber,
+  feedFilamentPayload,
+  isAceUnitId,
+  setAutoFeedPayload,
+  setDryPayload,
+  setInfoPayload,
+  SOURCE_DRY_MIN_MINUTES,
+} from './orca-ace.ts'
 
-/** Local safety bounds. The clean-room spec documents no drying limits. */
+/**
+ * Local safety bounds. The source accepts 30-80 °C and 10-1440 minutes
+ * (`set_dry_payload`); the Connector keeps its stricter 35-60 °C and takes the
+ * source's 10-minute minimum. A drying request must pass both.
+ */
 export const MIN_DRYING_CELSIUS = 35
 export const MAX_DRYING_CELSIUS = 60
+export const MIN_DRYING_MINUTES = SOURCE_DRY_MIN_MINUTES
 export const MAX_DRYING_MINUTES = 24 * 60
 
 export interface KobraXSlotEdit {
@@ -33,43 +52,52 @@ const text = (value: unknown): value is string =>
   value.length <= 64 &&
   !/[\u0000-\u001f\u007f]/.test(value)
 
-function firstBox(report: KobraXReport) {
-  const boxes = report.data.multi_color_box
-  return Array.isArray(boxes) ? record(boxes[0]) : {}
-}
+/** The reported box with that id; a report of other boxes says nothing about it. */
 function boxReport(report: KobraXReport, id: number) {
   const boxes = report.data.multi_color_box
   return Array.isArray(boxes)
-    ? boxes.map(record).find((box) => box.id === id)
+    ? boxes.map(record).find((box) => aceBoxId(box) === id)
     : undefined
 }
 
 export function createKobraXAce(context: KobraXControlContext) {
-  const boxId = () => context.facts.get().boxes[0]?.id ?? 0
+  const boxes = () => context.facts.get().boxes
+  /** The first ACE unit (box 0-3); the print head (-1) is not an ACE. */
+  const aceId = () => boxes().find((box) => isAceUnitId(box.id))?.id
+  const knownAce = (id: number | undefined): id is number =>
+    isAceUnitId(id) && boxes().some((box) => box.id === id)
+
   return {
-    feed(slot: number, call: KobraXCall, id = boxId()) {
-      if (!Number.isInteger(slot) || slot < 0) return refuse('invalid-value')
+    feed(slot: number, call: KobraXCall, id = aceId() ?? boxes()[0]?.id ?? 0) {
+      const data = feedFilamentPayload(id, slot, 1)
+      if (!data) return refuse('invalid-value')
       return runGated(context, { action: 'ace-feed', slot, boxId: id }, call, {
         type: 'multiColorBox',
-        action: 'feed',
-        data: { id, index: slot },
-        effect: (report) => boxReport(report, id)?.loaded_slot === slot,
+        action: 'feedFilament',
+        data,
+        effect: (report) =>
+          aceNumber(boxReport(report, id)?.loaded_slot, -1) === slot,
       })
     },
 
-    retract(call: KobraXCall, id = boxId()) {
-      const slot = context.facts
-        .get()
-        .boxes.find((box) => box.id === id)?.loadedSlot
+    retract(call: KobraXCall, id = aceId() ?? boxes()[0]?.id ?? 0) {
+      const slot = boxes().find((box) => box.id === id)?.loadedSlot
+      const data =
+        slot === undefined ? undefined : feedFilamentPayload(id, slot, 2)
+      if (!data) return refuse('nothing-loaded')
       return runGated(
         context,
         { action: 'ace-retract', slot, boxId: id },
         call,
         {
           type: 'multiColorBox',
-          action: 'retract',
-          data: { id, index: slot },
-          effect: (report) => boxReport(report, id)?.loaded_slot === -1,
+          action: 'feedFilament',
+          data,
+          // ace.py: a loaded_slot below 0 means nothing is loaded.
+          effect: (report) => {
+            const box = boxReport(report, id)
+            return box !== undefined && aceNumber(box.loaded_slot, 0) < 0
+          },
         },
       )
     },
@@ -77,101 +105,96 @@ export function createKobraXAce(context: KobraXControlContext) {
     startDrying(
       input: { targetCelsius: number; minutes: number },
       call: KobraXCall,
+      id = aceId(),
     ) {
+      if (!knownAce(id)) return refuse('unknown-box')
       if (
         !Number.isInteger(input.targetCelsius) ||
         input.targetCelsius < MIN_DRYING_CELSIUS ||
         input.targetCelsius > MAX_DRYING_CELSIUS ||
         !Number.isInteger(input.minutes) ||
-        input.minutes < 1 ||
+        input.minutes < MIN_DRYING_MINUTES ||
         input.minutes > MAX_DRYING_MINUTES
       )
         return refuse('invalid-value')
-      return runGated(context, { action: 'ace-dry-start' }, call, {
+      const data = setDryPayload([id], input.targetCelsius, input.minutes)
+      if (!data) return refuse('invalid-value')
+      return runGated(context, { action: 'ace-dry-start', boxId: id }, call, {
         type: 'multiColorBox',
-        action: 'startDrying',
-        data: {
-          id: boxId(),
-          target_temp: input.targetCelsius,
-          duration: input.minutes,
-        },
+        action: 'setDry',
+        data,
         effect(report) {
-          const drying = record(firstBox(report).drying_status)
+          const box = boxReport(report, id)
+          const drying = box && aceDrying(box)
           return (
-            drying.status !== 0 && drying.target_temp === input.targetCelsius
+            drying !== undefined &&
+            drying.status !== 0 &&
+            drying.targetTemp === input.targetCelsius
           )
         },
       })
     },
 
-    stopDrying(call: KobraXCall) {
-      return runGated(context, { action: 'ace-dry-stop' }, call, {
+    stopDrying(call: KobraXCall, id = aceId()) {
+      if (!knownAce(id)) return refuse('unknown-box')
+      const data = setDryPayload([id])
+      if (!data) return refuse('invalid-value')
+      return runGated(context, { action: 'ace-dry-stop', boxId: id }, call, {
         type: 'multiColorBox',
-        action: 'stopDrying',
-        data: { id: boxId() },
-        effect: (report) => record(firstBox(report).drying_status).status === 0,
+        action: 'setDry',
+        data,
+        effect(report) {
+          const box = boxReport(report, id)
+          return box !== undefined && aceDrying(box)?.status === 0
+        },
       })
     },
 
-    setAutoFeed(enabled: boolean, call: KobraXCall) {
+    setAutoFeed(enabled: boolean, call: KobraXCall, id = aceId()) {
+      if (!knownAce(id)) return refuse('unknown-box')
+      const data = setAutoFeedPayload(id, enabled)
+      if (!data) return refuse('invalid-value')
       const value = enabled ? 1 : 0
-      return runGated(context, { action: 'ace-auto-feed' }, call, {
+      return runGated(context, { action: 'ace-auto-feed', boxId: id }, call, {
         type: 'multiColorBox',
         action: 'setAutoFeed',
-        data: { id: boxId(), auto_feed: value },
-        effect: (report) => firstBox(report).auto_feed === value,
+        data,
+        effect: (report) =>
+          aceNumber(boxReport(report, id)?.auto_feed, NaN) === value,
       })
     },
 
-    editSlot(slot: number, edit: KobraXSlotEdit, call: KobraXCall) {
-      const known = context.facts
-        .get()
-        .boxes[0]?.slots.some((s) => s.index === slot)
-      const fields: Record<string, unknown> = {}
-      if (edit.brandName !== undefined) fields.brand_name = edit.brandName
-      if (edit.materialName !== undefined)
-        fields.material_name = edit.materialName
-      if (edit.type !== undefined) fields.type = edit.type
-      if (edit.color !== undefined) fields.color = [...edit.color]
-      if (edit.weightGrams !== undefined) fields.weight = edit.weightGrams
-      if (edit.remainingPercent !== undefined)
-        fields.consumables_percent = edit.remainingPercent
-      const valid =
-        Object.keys(fields).length > 0 &&
-        (fields.brand_name === undefined || text(fields.brand_name)) &&
-        (fields.material_name === undefined || text(fields.material_name)) &&
-        (fields.type === undefined || text(fields.type)) &&
-        (edit.color === undefined ||
-          (edit.color.length === 3 &&
-            edit.color.every(
-              (c) => Number.isInteger(c) && c >= 0 && c <= 255,
-            ))) &&
-        (edit.weightGrams === undefined ||
-          (Number.isFinite(edit.weightGrams) &&
-            edit.weightGrams > 0 &&
-            edit.weightGrams <= 10_000)) &&
-        (edit.remainingPercent === undefined ||
-          (Number.isFinite(edit.remainingPercent) &&
-            edit.remainingPercent >= 0 &&
-            edit.remainingPercent <= 100))
+    /**
+     * The reference edits a slot with `multiColorBox/setInfo`, carrying only
+     * type and colour, on the `web` topic; it states that the printer ignores
+     * it on the slicer topic. The Connector's transport publishes on the
+     * slicer topic only, so a valid edit is refused with `needs-web-topic`
+     * rather than sent where it would be ignored.
+     */
+    editSlot(
+      slot: number,
+      edit: KobraXSlotEdit,
+      _call: KobraXCall,
+      id = aceId(),
+    ) {
+      if (!knownAce(id)) return refuse('unknown-box')
+      const known = boxes()
+        .find((box) => box.id === id)
+        ?.slots.some((s) => s.index === slot)
       if (!Number.isInteger(slot) || !known) return refuse('unknown-slot')
-      if (!valid) return refuse('invalid-value')
-      return runGated(context, { action: 'ace-slot-edit', slot }, call, {
-        type: 'multiColorBox',
-        action: 'editSlot',
-        data: { id: boxId(), index: slot, ...fields },
-        effect(report) {
-          const slots = firstBox(report).slots
-          const target = Array.isArray(slots)
-            ? record(slots.find((s) => record(s).index === slot))
-            : {}
-          return Object.entries(fields).every(([key, value]) =>
-            Array.isArray(value)
-              ? JSON.stringify(target[key]) === JSON.stringify(value)
-              : target[key] === value,
-          )
-        },
-      })
+      if (
+        edit.brandName !== undefined ||
+        edit.materialName !== undefined ||
+        edit.weightGrams !== undefined ||
+        edit.remainingPercent !== undefined
+      )
+        return refuse('unsupported-field')
+      const data =
+        text(edit.type) && edit.color !== undefined
+          ? setInfoPayload(id, slot, edit.type, edit.color)
+          : undefined
+      if (!data) return refuse('invalid-value')
+      return refuse('needs-web-topic')
     },
   }
 }

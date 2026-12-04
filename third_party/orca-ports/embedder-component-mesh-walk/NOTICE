@@ -1,0 +1,6 @@
+Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
+Source: src/embedder/threemf.py, _walk, _mesh, _objects, _part; src/embedder/geometry.py, from_3mf
+Licensed under GNU GPL version 3; see LICENSE.
+
+Deviation: no archive or XML parsing; callers supply already-parsed model records and resolved component
+file names. Explicit walk limits added. Refusal details are not Python exception text.

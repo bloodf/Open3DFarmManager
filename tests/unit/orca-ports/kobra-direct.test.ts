@@ -120,6 +120,31 @@ describe('direct LAN source parity through the existing Kobra X API', () => {
     expect(await invalid).toHaveProperty('data', { filename: 'part.gcode' })
   })
 
+  it('preserves zero source values instead of replacing them with legacy details', async () => {
+    const f = fixture()
+    const details = f.control.files.details('part.gcode')
+    f.reply({
+      filename: 'part.gcode',
+      file_details: {
+        size: 0,
+        layer_count: 0,
+        estimated_time_s: 0,
+        layers: 8,
+        print_time: 60,
+      },
+    })
+    expect(await details).toMatchObject({
+      kind: 'confirmed',
+      data: {
+        filename: 'part.gcode',
+        sizeBytes: 0,
+        layers: 0,
+        printTimeSeconds: 0,
+      },
+    })
+    expect(f.sent).toHaveLength(1)
+  })
+
   it.each(['preheating', 'init', 'updated', 'extfilbox_filament_feeding'])(
     'treats %s as preparation and refuses pause or motion without publishing',
     async (phase) => {

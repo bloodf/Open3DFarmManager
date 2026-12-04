@@ -47,11 +47,12 @@ export function isChamberTemperatureObject(name: string) {
   )
 }
 
+/** A temperature or target inside the Moonraker bounds; otherwise undefined. */
 function reading(object: unknown, key: string) {
   if (typeof object !== 'object' || object === null || !(key in object))
     return undefined
   const value = (object as Record<string, unknown>)[key]
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+  return moonrakerTemperature.safeParse(value).data
 }
 
 /** The raw chamber reading, when the printer reports a chamber sensor. */

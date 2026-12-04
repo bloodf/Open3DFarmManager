@@ -3,7 +3,6 @@
 import { boundPrinterString } from '@open3dfarmmanager/farm-protocol'
 import type { KobraXPrinterState } from './gate.ts'
 import {
-  anycubicBoxMaterials,
   anycubicExternalMaterial,
   mergeAnycubicMaterials,
 } from '../anycubic/ace.ts'
@@ -11,6 +10,7 @@ import type { PrinterState } from '../../../farm-protocol/src/state.ts'
 import { record } from './discovery.ts'
 import { isKobraXJobAction } from './job-actions.ts'
 import { anycubicAlert, isAnycubicFaultCode } from '../anycubic/alerts.ts'
+import { mergeKobraBoxObservations } from './rfid-status.ts'
 
 const preparing = new Set([
   'updated',
@@ -200,12 +200,15 @@ export function createKobraXStatus(printerKey: string, address: string) {
         type === 'extfilbox'
           ? anycubicExternalMaterial(message.data)
           : undefined
-      const slots =
-        type === 'multiColorBox'
-          ? anycubicBoxMaterials(data.multi_color_box)
-          : external && [external]
-      if (slots)
-        next.materials = mergeAnycubicMaterials(status.materials, slots)
+      if (type === 'multiColorBox') {
+        const materials = mergeKobraBoxObservations(
+          status.materials,
+          data.multi_color_box,
+        )
+        if (materials) next.materials = materials
+      } else if (external) {
+        next.materials = mergeAnycubicMaterials(status.materials, [external])
+      }
     }
     status = next
   }

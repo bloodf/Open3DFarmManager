@@ -20,25 +20,36 @@ import {
 const TOKEN = 'Ann0unced_token-1'
 const LAN_TOKEN = 'lan-token-never-sent'
 const signed = { beforeSend: () => true }
-const announced = (token: string) =>
-  `http://203.0.113.9:1234/elsewhere?s=${token}`
+const HOST = '127.0.0.1'
+const PORT = 18910
+const announced = (token: string, origin = `http://${HOST}:${PORT}`) =>
+  `${origin}/gcode_upload?s=${token}`
 
 function tracker() {
-  const facts = createKobraXFacts()
+  const facts = createKobraXFacts({ upload: { address: HOST, httpPort: PORT } })
   function send(
     data: unknown,
     {
       type = 'info',
+      action = 'report',
       code = 200,
       state = 'done',
-    }: { type?: string; code?: number; state?: string } = {},
+      infoQuery = false,
+    }: {
+      type?: string
+      action?: string
+      code?: number
+      state?: string
+      infoQuery?: boolean
+    } = {},
   ) {
-    facts.report(
-      parseKobraXReport(type, { action: 'report', state, code, data })!,
-    )
+    facts.report(parseKobraXReport(type, { action, state, code, data })!, {
+      infoQuery,
+    })
   }
+  /** The reply to this session's open info query. */
   const announce = (url: unknown = announced(TOKEN)) =>
-    send({ urls: { fileUploadurl: url } })
+    send({ urls: { fileUploadurl: url } }, { infoQuery: true })
   return { facts, send, announce }
 }
 
@@ -53,8 +64,8 @@ function uploader(
     requests: {} as KobraXControlContext['requests'],
     facts,
     state: () => 'idle',
-    address: '127.0.0.1',
-    httpPort: 18910,
+    address: HOST,
+    httpPort: PORT,
     token: LAN_TOKEN,
     claim() {
       claims++
@@ -194,19 +205,71 @@ test('partial reports keep the token and a later announcement replaces it', () =
     { urls: {} },
     { urls: { rtspUrl: 'http://127.0.0.1/live/x' } },
   ]) {
-    send(data)
-    assert.equal(facts.uploadToken(), TOKEN, JSON.stringify(data))
+    for (const infoQuery of [true, false]) {
+      send(data, { infoQuery })
+      assert.equal(facts.uploadToken(), TOKEN, JSON.stringify(data))
+    }
   }
   // The field applies to `info` reports only.
   for (const type of ['status', 'print', 'file', 'multiColorBox']) {
     send({ urls: { fileUploadurl: announced('foreign') } }, { type })
-    send({ urls: null }, { type })
+    send({ urls: null }, { type, infoQuery: true })
     assert.equal(facts.uploadToken(), TOKEN, type)
   }
-  announce('https://127.0.0.1/gcode_upload?x=1&s=next')
+  // Any other report repeating the same address keeps the token.
+  send({ urls: { fileUploadurl: announced(TOKEN) } })
+  assert.equal(facts.uploadToken(), TOKEN)
+  announce(announced('next'))
   assert.equal(facts.uploadToken(), 'next')
   announce(announced('a'.repeat(256)))
   assert.equal(facts.uploadToken(), 'a'.repeat(256))
+})
+
+test('only the reply to the open info query sets a token', () => {
+  const { facts, send, announce } = tracker()
+  const urls = { fileUploadurl: announced(TOKEN) }
+  // Unsolicited, unknown, evicted or earlier-session replies are not query
+  // replies; neither is an info reply with another action or another type.
+  send({ urls })
+  send({ urls }, { action: 'query', infoQuery: true })
+  send({ urls }, { action: 'net', infoQuery: true })
+  for (const type of ['status', 'print', 'file', 'multiColorBox'])
+    send({ urls }, { type, infoQuery: true })
+  assert.equal(facts.uploadToken(), undefined)
+  announce()
+  assert.equal(facts.uploadToken(), TOKEN)
+  // Without a configured destination no address is ever usable.
+  const unconfigured = createKobraXFacts()
+  unconfigured.report(
+    parseKobraXReport('info', {
+      action: 'report',
+      state: 'done',
+      code: 200,
+      data: { urls },
+    })!,
+    { infoQuery: true },
+  )
+  assert.equal(unconfigured.uploadToken(), undefined)
+})
+
+test('any other report can only withdraw the token, never set or restore it', () => {
+  const { facts, send, announce } = tracker()
+  for (const fileUploadurl of [
+    announced('other'),
+    '',
+    `http://203.0.113.9:${PORT}/gcode_upload?s=${TOKEN}`,
+  ]) {
+    announce()
+    send({ urls: { fileUploadurl } })
+    assert.equal(facts.uploadToken(), undefined, fileUploadurl)
+    // The earlier address repeated outside the query reply is no proof.
+    send({ urls: { fileUploadurl: announced(TOKEN) } })
+    send({ urls: { fileUploadurl: announced(TOKEN) } }, { action: 'query' })
+    assert.equal(facts.uploadToken(), undefined, fileUploadurl)
+  }
+  announce()
+  send({ urls: null })
+  assert.equal(facts.uploadToken(), undefined)
 })
 
 test('an unusable announcement withdraws the earlier token', () => {
@@ -231,6 +294,24 @@ test('an unusable announcement withdraws the earlier token', () => {
     announced('ab\ncd'),
     announced('a'.repeat(257)),
     `${announced(TOKEN)}&pad=${'a'.repeat(2048)}`,
+    // Only the configured host, HTTP port and upload path, over `http`.
+    announced(TOKEN, `http://203.0.113.9:${PORT}`),
+    announced(TOKEN, `http://localhost:${PORT}`),
+    announced(TOKEN, `http://${HOST}:1234`),
+    announced(TOKEN, `http://${HOST}`),
+    announced(TOKEN, `https://${HOST}:${PORT}`),
+    `http://${HOST}:${PORT}/elsewhere?s=${TOKEN}`,
+    `http://${HOST}:${PORT}/gcode_upload/?s=${TOKEN}`,
+    `http://${HOST}:${PORT}/GCODE_UPLOAD?s=${TOKEN}`,
+    `http://${HOST}:${PORT}/gcode%5Fupload?s=${TOKEN}`,
+    `http://${HOST}:${PORT}/gcode_upload?x=1&s=${TOKEN}`,
+    `http://${HOST}:${PORT}/gcode_upload?S=${TOKEN}`,
+    // No credentials, fragments or backslashes.
+    announced(TOKEN, `http://user:pass@${HOST}:${PORT}`),
+    announced(TOKEN, `http://user@${HOST}:${PORT}`),
+    `${announced(TOKEN)}#`,
+    `${announced(TOKEN)}#frag`,
+    `http:\\\\${HOST}:${PORT}\\gcode_upload?s=${TOKEN}`,
   ]
   for (const data of [
     ...fields.map((fileUploadurl) => ({ urls: { fileUploadurl } })),
@@ -238,10 +319,15 @@ test('an unusable announcement withdraws the earlier token', () => {
     { urls: '' },
     { urls: [] },
   ]) {
-    announce()
-    assert.equal(facts.uploadToken(), TOKEN)
-    send(data)
-    assert.equal(facts.uploadToken(), undefined, JSON.stringify(data))
+    for (const infoQuery of [true, false]) {
+      announce()
+      assert.equal(facts.uploadToken(), TOKEN)
+      send(data, { infoQuery })
+      assert.equal(facts.uploadToken(), undefined, JSON.stringify(data))
+      // A withdrawal is not undone by a later report other than a query reply.
+      send({ urls: { fileUploadurl: announced(TOKEN) } })
+      assert.equal(facts.uploadToken(), undefined, JSON.stringify(data))
+    }
   }
 })
 
@@ -249,8 +335,8 @@ test('refused reports neither set nor restore a token, and reset clears it', () 
   const { facts, send, announce } = tracker()
   const urls = { fileUploadurl: announced(TOKEN) }
   const refused = () => {
-    send({ urls }, { code: 500 })
-    send({ urls }, { state: 'failed' })
+    send({ urls }, { code: 500, infoQuery: true })
+    send({ urls }, { state: 'failed', infoQuery: true })
   }
   refused()
   assert.equal(facts.uploadToken(), undefined)
@@ -265,13 +351,14 @@ test('refused reports neither set nor restore a token, and reset clears it', () 
   facts.reset()
   assert.equal(facts.uploadToken(), undefined)
   refused()
+  send({ urls })
   send({ state: 'free', urls: {} })
   assert.equal(facts.uploadToken(), undefined)
 })
 
 test(
-  'retained, stale, refused and pre-disconnect announcements cannot authorize an upload',
-  { timeout: 20000 },
+  'only the current info query reply authorizes an upload; stale, unknown, evicted and earlier-session replies cannot',
+  { timeout: 30000 },
   async (t) => {
     installNetworkGuard()
     t.after(uninstallNetworkGuard)
@@ -286,7 +373,7 @@ test(
     const queries = `anycubic/anycubicCloud/v1/slicer/printer/${modeId}/${deviceId}/info`
 
     async function until(check: () => boolean, label: string) {
-      for (let attempt = 0; attempt < 200; attempt++) {
+      for (let attempt = 0; attempt < 250; attempt++) {
         if (check()) return
         await delay(20)
       }
@@ -327,6 +414,11 @@ test(
     await until(() => subscriptions === 1, 'observer subscription')
 
     let disconnects = 0
+    // Reports the adapter handed on, by ID. A delayed reply to a query it
+    // still remembers is dropped before this point.
+    const observed = new Map<string, string>()
+    // An assertion here would only reach `onError`; the flag is checked below.
+    let leaked = false
     const adapter = await connectKobraX({
       address: '127.0.0.1',
       printerKey: 'kobra-x-upload-wire',
@@ -336,6 +428,11 @@ test(
       pinSha256: mock.tls.serverFingerprintSha256!,
       reconnectMs: 500,
       onDisconnect: () => disconnects++,
+      onReport: (report, _snapshot, facts, source) => {
+        if (report.type === 'info') observed.set(report.msgid, source)
+        // Observers never see the credential.
+        if (JSON.stringify(facts).includes(token)) leaked = true
+      },
     })
     t.after(() => adapter.close())
     await until(
@@ -394,33 +491,77 @@ test(
       assert.match(reason, /^(?:not-authorized|upload-not-announced)$/)
       return reason === 'not-authorized'
     }
-
-    const urls = { fileUploadurl: announced(token) }
-    const staleId = queryIds[0]!
-    adapter.refreshControlState()
-    await until(() => queryIds.length > 1, 'newer info query')
-    async function rejected(label: string) {
-      publish({ urls }, {}, true)
-      publish({ urls }, { msgid: staleId })
-      publish({ urls }, { code: 500 })
-      await settled()
-      assert.equal(await held(), false, label)
+    async function refresh() {
+      const before = queryIds.length
+      adapter.refreshControlState()
+      await until(() => queryIds.length > before, 'newer info query')
+      return queryIds.at(-1)!
     }
 
-    await rejected('before any announcement')
-    publish({ urls })
-    await settled()
+    // The mock announces its own upload address in the reply to the
+    // Connector's first info query, and the upload goes through with it.
     assert.equal(await held(), true)
     const uploaded = await adapter.control.files.upload(part(), signed)
     assert.equal(uploaded.kind, 'confirmed')
+    assert.equal(mock.control.getFiles().at(-1)?.filename, 'part.gcode')
 
+    // From here the test answers the info queries itself.
+    mock.control.faults.addFault({
+      fault: { type: 'refuse' },
+      topic: /\/info\/report$/,
+      method: 'REPORT',
+    })
+    const urls = {
+      fileUploadurl: announced(token, `http://127.0.0.1:${mock.httpPort}`),
+    }
+    const consumedId = queryIds[0]!
     publish({ urls: { fileUploadurl: '' } })
     await settled()
+    assert.equal(await held(), false, 'withdrawn by an unsolicited report')
+
+    async function rejected(label: string, ...ids: string[]) {
+      publish({ urls }, {}, true)
+      publish({ urls })
+      publish({ urls }, { msgid: consumedId })
+      for (const msgid of ids) publish({ urls }, { msgid })
+      await settled()
+      assert.equal(await held(), false, label)
+    }
     await rejected('after withdrawal')
 
-    publish({ urls })
+    // A refused reply consumes the open query; repeating its ID is stale.
+    const refusedId = await refresh()
+    publish({ urls }, { msgid: refusedId, code: 500 })
     await settled()
+    await rejected('after a refused query reply', refusedId)
+
+    // The remembered IDs are bounded: after many queries the oldest is
+    // forgotten and its late reply counts as unsolicited, which still
+    // cannot set a token.
+    const evictedId = await refresh()
+    const target = queryIds.length + 70
+    for (let index = 0; index < 70; index++) adapter.refreshControlState()
+    await until(() => queryIds.length >= target, 'many info queries')
+    const currentId = queryIds.at(-1)!
+    const staleId = queryIds.at(-2)!
+    await rejected('after many queries', evictedId, staleId)
+    assert.equal(observed.get(evictedId), 'other', 'the oldest ID is forgotten')
+    assert.equal(observed.has(staleId), false, 'a recent ID is still stale')
+
+    // The reply carrying the open query's ID sets the token.
+    publish({ urls }, { msgid: currentId })
+    await settled()
+    assert.equal(observed.get(currentId), 'query')
     assert.equal(await held(), true)
+    publish({ urls: null })
+    await settled()
+    assert.equal(await held(), false)
+    await rejected('after the current reply was used', currentId)
+
+    // An earlier session's open query cannot restore the token after a
+    // reconnect, even though the new session holds one.
+    const priorId = await refresh()
+    mock.control.faults.clearFaults()
     const queried = queryIds.length
     await mock.control.disconnectClients()
     await until(
@@ -431,11 +572,12 @@ test(
         adapter.snapshot().state === 'idle',
       'reconnect',
     )
-    // The earlier session's query ID is unknown now, so only the retained and
-    // refused routes apply after a reconnect.
-    publish({ urls }, {}, true)
-    publish({ urls }, { code: 500 })
+    await settled()
+    assert.equal(await held(), true, 'the new session reply announces it')
+    publish({ urls: null })
     await settled()
     assert.equal(await held(), false)
+    await rejected('after a reconnect', priorId, currentId, evictedId)
+    assert.equal(leaked, false)
   },
 )

@@ -126,30 +126,62 @@ function parseBoxes(value: unknown): KobraXAceBoxFact[] | undefined {
   })
 }
 
+/** Where the Connector sends uploads: its configured address and HTTP port. */
+export interface KobraXUploadDestination {
+  address: string
+  httpPort: number
+}
+
+const UPLOAD_PATH = '/gcode_upload'
+
 /**
  * The `s` token of an announced upload address, or undefined when the address
- * cannot be used. Only the token is kept: the announced host, port and path are
+ * cannot be used. The address must name the configured host, HTTP port and
+ * upload path with `http`, carry no credentials or fragment, and have a query
+ * of exactly one `s`. Only the token is kept; the announced address itself is
  * never followed. Wire fact: bloodf/OrcaSlicer@d0a76d08d3493352c6c575ee242e2d71356e400e
  * src/slic3r/Utils/KobraXSession.cpp, `Session::upload`.
  */
-function parseUploadToken(announced: unknown): string | undefined {
-  // The URL parser drops tabs and newlines, so they are refused first.
+function parseUploadToken(
+  announced: unknown,
+  destination: KobraXUploadDestination | undefined,
+): string | undefined {
+  if (!destination) return undefined
+  // The URL parser drops tabs and newlines, reads `\` as `/` and drops an
+  // empty fragment, so they are refused first.
   if (
     typeof announced !== 'string' ||
     announced.length > 2048 ||
-    /[\x00-\x20\x7f]/.test(announced)
+    /[\x00-\x20\x7f\\#]/.test(announced)
   )
     return undefined
   const url = URL.parse(announced)
-  if (url?.protocol !== 'http:' && url?.protocol !== 'https:') return undefined
-  const [token, ...others] = url.searchParams.getAll('s')
-  return token && !others.length && /^[A-Za-z0-9_-]{1,256}$/.test(token)
-    ? token
+  const configured = URL.parse(`http://${destination.address}`)
+  if (
+    !url ||
+    !configured ||
+    url.protocol !== 'http:' ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    url.hostname !== configured.hostname ||
+    Number(url.port || 80) !== destination.httpPort ||
+    url.pathname !== UPLOAD_PATH
+  )
+    return undefined
+  return /^\?s=[A-Za-z0-9_-]{1,256}$/.test(url.search)
+    ? url.search.slice(3)
     : undefined
 }
 
-/** Live facts that gate control decisions. Reports are the only input; nothing is guessed. */
-export function createKobraXFacts() {
+/**
+ * Live facts that gate control decisions. Reports are the only input;
+ * nothing is guessed. Without an upload destination no upload token is held.
+ */
+export function createKobraXFacts(
+  options: { upload?: KobraXUploadDestination } = {},
+) {
+  const destination = options.upload && { ...options.upload }
   let facts: KobraXFacts = {
     infoState: undefined,
     jobActive: false,
@@ -166,7 +198,11 @@ export function createKobraXFacts() {
     (next: KobraXFacts, previous: KobraXFacts) => void
   >()
 
-  function report(input: KobraXReport) {
+  /**
+   * `infoQuery` is true only for the reply that carries the ID of this
+   * session's open `info` query. Nothing else can set an upload token.
+   */
+  function report(input: KobraXReport, context: { infoQuery?: boolean } = {}) {
     if (reportRefusal(input) !== null) return
     if (input.type === 'print' && input.action === 'getSliceParam') return
     const { data } = input
@@ -217,14 +253,23 @@ export function createKobraXFacts() {
         }
       }
     }
-    // A report without the field says nothing about the address. A field that
-    // is present and unusable withdraws the earlier token.
+    // The upload address. A report without the field says nothing about it.
     if (input.type === 'info' && Object.hasOwn(data, 'urls')) {
       const { urls } = data
-      if (!urls || typeof urls !== 'object' || Array.isArray(urls))
-        uploadToken = undefined
-      else if (Object.hasOwn(urls, 'fileUploadurl'))
-        uploadToken = parseUploadToken(record(urls).fileUploadurl)
+      const fields =
+        urls && typeof urls === 'object' && !Array.isArray(urls)
+          ? (urls as Record<string, unknown>)
+          : undefined
+      // Other `urls` entries without this field leave the token alone.
+      if (!fields || Object.hasOwn(fields, 'fileUploadurl')) {
+        const announced = parseUploadToken(fields?.fileUploadurl, destination)
+        // Only the reply to this session's open info query may set the
+        // token. Any other report can only take it away: an unusable or
+        // different address withdraws it, the same address keeps it.
+        if (context.infoQuery === true && input.action === 'report')
+          uploadToken = announced
+        else if (announced !== uploadToken) uploadToken = undefined
+      }
     }
     if (input.type === 'multiColorBox') {
       const boxes = parseBoxes(data.multi_color_box)

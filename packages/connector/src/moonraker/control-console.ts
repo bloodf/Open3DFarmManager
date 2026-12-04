@@ -273,12 +273,13 @@ export function buildConsoleScript(args: Record<string, unknown>): string {
   return parsed.data.line.trim()
 }
 
-/** Accepted sends per binding, newest last. Fails closed on a bad clock. */
+/** Accepted sends per binding, in call order. Fails closed on a bad clock. */
 const accepted = new WeakMap<object, number[]>()
 export function takeConsoleRate(binding: object, nowMs: number): void {
   if (!Number.isFinite(nowMs)) throw new ConsoleRefusal('rate')
+  // A send stamped after `nowMs` (the clock stepped back) still counts.
   const recent = (accepted.get(binding) ?? []).filter(
-    (at) => at <= nowMs && nowMs - at < WINDOW_MS,
+    (at) => nowMs - at < WINDOW_MS,
   )
   if (recent.length >= CONSOLE_RATE_PER_MINUTE) {
     accepted.set(binding, recent)

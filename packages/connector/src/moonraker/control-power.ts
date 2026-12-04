@@ -129,9 +129,12 @@ export async function executePower<T, R>(
     5000,
     (result) => {
       const reply = fields(result)
+      const { device, action } = call.params
+      // Moonraker answers { <device>: <state> }; the repository mock answers
+      // { device, status }. Both must name this device and the requested state.
       return (
-        reply.device === call.params.device &&
-        reply.status === call.params.action
+        reply[device] === action ||
+        (reply.device === device && reply.status === action)
       )
     },
   )

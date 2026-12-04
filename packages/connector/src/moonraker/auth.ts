@@ -1,8 +1,15 @@
+// fetch quotes an invalid header value in its error, which would expose a token.
+const isBearerToken = (value: unknown): value is string =>
+  typeof value === 'string' && /^[!-~]+$/.test(value)
+
 export function createMoonrakerSession(input: {
   origin: string
   username: string
   password: string
 }) {
+  // The URL constructor's TypeError carries the raw input, userinfo included.
+  if (!URL.canParse(input.origin))
+    throw new Error('Moonraker authentication failed: 0')
   const origin = new URL(input.origin)
   if (
     !['http:', 'https:'].includes(origin.protocol) ||
@@ -50,19 +57,15 @@ export function createMoonrakerSession(input: {
           }),
         })
     try {
-      if (typeof result.token !== 'string' || !result.token) throw 0
+      if (!isBearerToken(result.token)) throw 0
       const payload = JSON.parse(
         Buffer.from(result.token.split('.')[1], 'base64url').toString(),
       )
       if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp))
         throw 0
-      if (
-        !refreshToken &&
-        (typeof result.refresh_token !== 'string' || !result.refresh_token)
-      )
-        throw 0
+      if (!refreshToken && !isBearerToken(result.refresh_token)) throw 0
       token = result.token
-      if (typeof result.refresh_token === 'string' && result.refresh_token)
+      if (isBearerToken(result.refresh_token))
         refreshToken = result.refresh_token
       expiry = payload.exp * 1000
     } catch {

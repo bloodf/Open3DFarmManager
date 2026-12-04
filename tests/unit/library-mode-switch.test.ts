@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import {
   migrateLibrary,
   type LibraryTransferPort,
@@ -9,10 +9,12 @@ import {
 import {
   createLibraryStore,
   LibraryStoreError,
+  type LibraryStore,
 } from '../../packages/connector/src/runtime/library-store.ts'
 import {
   LibraryMigrationRequest,
   LibraryMigrationResult,
+  MAX_LIBRARY_LIST_ENTRIES,
   planMigration,
   summarizeMigration,
   type LibraryMigrationDirectionValue,
@@ -339,6 +341,193 @@ describe('Connector to server', () => {
       location: 'connector',
       reason: 'not-found',
     })
+  })
+})
+
+describe('releasing the Connector copy', () => {
+  /** A real store holding `shared` once, listed for each of `rows`. */
+  async function holding(...rows: LibraryMigrationVersionValue[]) {
+    const { store, directory } = await open()
+    const { sha256 } = await store.put(bytes('shared'))
+    for (const v of rows)
+      await store.link(sha256, {
+        version_id: v.version_id,
+        item_id: v.item_id,
+        version_number: v.version_number,
+        name: v.name,
+        kind: v.kind,
+        created_at: v.created_at,
+      })
+    return { store, directory, sha256 }
+  }
+  /** Thin wrapper over the real store that records the cleanup calls. */
+  function watched(
+    store: LibraryStore,
+    over: Partial<Pick<LibraryStore, 'list' | 'release'>> = {},
+  ) {
+    const list = vi.fn(over.list ?? (() => store.list()))
+    const release = vi.fn(
+      over.release ?? ((shas: readonly string[]) => store.release(shas)),
+    )
+    return { store: { ...store, list, release }, list, release }
+  }
+  const shared = () => version('shared', 'connector')
+  const listedIds = async (store: LibraryStore) =>
+    (await store.list()).map((f) => f.version_id).sort()
+  const movedToServer = (...versions: LibraryMigrationVersionValue[]) =>
+    versions.map((v) => ({
+      version_id: v.version_id,
+      sha256: v.sha256,
+      location: 'server',
+      outcome: 'moved',
+    }))
+
+  test('releases once every row of the hash is part of the move; other hashes stay', async () => {
+    const a = shared()
+    const b = shared()
+    const other = version('other', 'connector')
+    const { store, directory, sha256 } = await holding(a, b)
+    await store.put(bytes('other'))
+    await store.link(other.sha256, {
+      version_id: other.version_id,
+      item_id: other.item_id,
+      version_number: 1,
+      name: other.name,
+      kind: other.kind,
+    })
+    const spy = watched(store)
+    const server = fakeServer()
+    const outcomes = await run(
+      'connector-to-server',
+      [a, b],
+      spy.store,
+      server.port,
+    )
+    expect(outcomes).toEqual(movedToServer(a, b))
+    expect(server.pushed).toEqual([sha256])
+    expect(spy.list).toHaveBeenCalledTimes(1)
+    expect(spy.release.mock.calls).toEqual([[[sha256]]])
+    expect(await stored(directory)).toEqual([other.sha256])
+    expect(await listedIds(store)).toEqual([other.version_id])
+  })
+
+  test('a row outside the move keeps the file and every row', async () => {
+    const moving = shared()
+    const outsider = shared()
+    const { store, directory, sha256 } = await holding(moving, outsider)
+    const spy = watched(store)
+    const outcomes = await run(
+      'connector-to-server',
+      [moving],
+      spy.store,
+      fakeServer().port,
+    )
+    expect(outcomes).toEqual(movedToServer(moving))
+    expect(spy.list).toHaveBeenCalledTimes(1)
+    expect(spy.release).not.toHaveBeenCalled()
+    expect(await stored(directory)).toEqual([sha256])
+    expect(await listedIds(store)).toEqual(
+      [moving.version_id, outsider.version_id].sort(),
+    )
+  })
+
+  test.each(['removed', 'missing'] as const)(
+    'a %s row outside the move blocks the release too',
+    async (state) => {
+      const moving = shared()
+      const outsider = shared()
+      const { store, directory, sha256 } = await holding(moving, outsider)
+      const spy = watched(store, {
+        list: async () =>
+          (await store.list()).map((f) =>
+            f.version_id === outsider.version_id ? { ...f, state } : f,
+          ),
+      })
+      const outcomes = await run(
+        'connector-to-server',
+        [moving],
+        spy.store,
+        fakeServer().port,
+      )
+      expect(outcomes).toEqual(movedToServer(moving))
+      expect(spy.release).not.toHaveBeenCalled()
+      expect(await stored(directory)).toEqual([sha256])
+      expect(await store.list()).toHaveLength(2)
+    },
+  )
+
+  test.each([
+    [MAX_LIBRARY_LIST_ENTRIES - 1, 1],
+    [MAX_LIBRARY_LIST_ENTRIES, 0],
+  ])('a listing of %i rows releases %i times', async (length, releases) => {
+    const moving = shared()
+    const { store, directory, sha256 } = await holding(moving)
+    const spy = watched(store, {
+      list: async () => {
+        const [row] = await store.list()
+        return Array.from({ length }, () => row!)
+      },
+    })
+    const outcomes = await run(
+      'connector-to-server',
+      [moving],
+      spy.store,
+      fakeServer().port,
+    )
+    expect(outcomes).toEqual(movedToServer(moving))
+    expect(spy.list).toHaveBeenCalledTimes(1)
+    expect(spy.release).toHaveBeenCalledTimes(releases)
+    expect(await stored(directory)).toEqual(releases ? [] : [sha256])
+    expect(await store.list()).toHaveLength(releases ? 0 : 1)
+  })
+
+  test.each(['list', 'release'] as const)(
+    'a failed %s keeps the copy, still reports moved and never resends',
+    async (step) => {
+      const moving = shared()
+      const { store, directory, sha256 } = await holding(moving)
+      const failure = async () => {
+        throw new Error('disk error')
+      }
+      const spy = watched(store, { [step]: failure })
+      const server = fakeServer()
+      const outcomes = await run(
+        'connector-to-server',
+        [moving],
+        spy.store,
+        server.port,
+      )
+      expect(outcomes).toEqual(movedToServer(moving))
+      expect(server.pushed).toEqual([sha256])
+      expect(spy.list).toHaveBeenCalledTimes(1)
+      expect(spy.release).toHaveBeenCalledTimes(step === 'list' ? 0 : 1)
+      expect(await stored(directory)).toEqual([sha256])
+      expect(await listedIds(store)).toEqual([moving.version_id])
+    },
+  )
+
+  test('a refused push neither lists nor releases', async () => {
+    const moving = shared()
+    const { store, directory, sha256 } = await holding(moving)
+    const spy = watched(store)
+    const server = fakeServer()
+    server.options.failPush = true
+    const outcomes = await run(
+      'connector-to-server',
+      [moving],
+      spy.store,
+      server.port,
+    )
+    expect(outcomes[0]).toMatchObject({
+      outcome: 'stays',
+      location: 'connector',
+      reason: 'transfer-uncertain',
+    })
+    expect(server.pushed).toEqual([sha256])
+    expect(spy.list).not.toHaveBeenCalled()
+    expect(spy.release).not.toHaveBeenCalled()
+    expect(await stored(directory)).toEqual([sha256])
+    expect(await listedIds(store)).toEqual([moving.version_id])
   })
 })
 

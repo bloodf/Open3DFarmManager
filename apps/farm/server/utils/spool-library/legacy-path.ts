@@ -17,10 +17,13 @@ export type LegacyPathResult =
   | { ok: true; token: string; parsed: ParsedLegacyToken; apiPath: string }
   | { ok: false }
 
-/** Drop the credential segment so a request path can be logged. */
+/**
+ * Drop the credential segment so a request path can be logged. Repeated slashes
+ * are tolerated: such a path is never routed but may still carry a real token.
+ */
 export function sanitizeUnhandledErrorPath(path: unknown): string {
   const pathOnly = String(path ?? '').split('?', 1)[0] ?? ''
-  return pathOnly.replace(/^(\/spoolman\/)[^/]+/, '$1<redacted>')
+  return pathOnly.replace(/^(\/+spoolman\/+)[^/]+/, '$1<redacted>')
 }
 
 /** Escaped dot, slash, backslash and NUL: never allowed in a path segment. */

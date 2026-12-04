@@ -295,3 +295,111 @@ describe('ingest 3MF plate metadata', () => {
     })
   })
 })
+
+describe('ingest 3MF tool merge', () => {
+  const settings = (record: Record<string, unknown>) => JSON.stringify(record)
+  const toolGcode = [
+    '; nozzle_diameter = 0.4,0.6',
+    '; filament_type = ABS;TPU',
+    '; filament_colour = #AABBCC;#112233',
+    '; filament_used_g = 4.5,2',
+    '; layer_height = 0.2',
+    'G1 X1',
+  ].join('\n')
+
+  it('keeps G-code tool fields the project slots leave undefined', async () => {
+    const { metadata } = await metadataOf(
+      '3mf',
+      project({
+        'Metadata/project_settings.config': settings({
+          filament_type: ['PLA', 'PETG'],
+        }),
+        'Metadata/plate_1.gcode': toolGcode,
+      }),
+    )
+    expect(metadata.tools).toEqual([
+      {
+        nozzleDiameter: 0.4,
+        filamentType: 'PLA',
+        filamentColour: '#aabbcc',
+        filamentGrams: 4.5,
+      },
+      {
+        nozzleDiameter: 0.6,
+        filamentType: 'PETG',
+        filamentColour: '#112233',
+        filamentGrams: 2,
+      },
+    ])
+  })
+
+  it('lets defined project nozzle and slice grams, including zero, override', async () => {
+    const { metadata } = await metadataOf(
+      '3mf',
+      project({
+        'Metadata/project_settings.config': settings({
+          nozzle_diameter: ['0.8'],
+          filament_type: ['PLA'],
+        }),
+        'Metadata/slice_info.config': sliceInfo(
+          '<filament id="1" used_g="0"/>',
+        ),
+        'Metadata/plate_1.gcode': toolGcode,
+      }),
+    )
+    expect(metadata.tools).toEqual([
+      {
+        nozzleDiameter: 0.8,
+        filamentType: 'PLA',
+        filamentColour: '#aabbcc',
+        filamentGrams: 0,
+      },
+      {
+        nozzleDiameter: 0.6,
+        filamentType: 'TPU',
+        filamentColour: '#112233',
+        filamentGrams: 2,
+      },
+    ])
+  })
+
+  it('merges a nozzle-only project into the first G-code tool alone', async () => {
+    const { metadata } = await metadataOf(
+      '3mf',
+      project({
+        'Metadata/project_settings.config': settings({
+          nozzle_diameter: ['0.8'],
+        }),
+        'Metadata/plate_1.gcode': toolGcode,
+      }),
+    )
+    expect(metadata.tools?.map((tool) => tool.nozzleDiameter)).toEqual([
+      0.8, 0.6,
+    ])
+    expect(metadata.tools?.[0]).toMatchObject({
+      filamentType: 'ABS',
+      filamentGrams: 4.5,
+    })
+  })
+
+  it('keeps the object-count correction alongside the merged tools', async () => {
+    const { metadata } = await metadataOf(
+      '3mf',
+      project({
+        'Metadata/project_settings.config': settings({
+          filament_type: ['PLA'],
+        }),
+        'Metadata/slice_info.config': sliceInfo(
+          '<object name="a"/><object name="b" skipped="true"/>',
+        ),
+        'Metadata/plate_1.gcode': [
+          'EXCLUDE_OBJECT_DEFINE NAME=a',
+          'EXCLUDE_OBJECT_DEFINE NAME=b',
+          toolGcode,
+        ].join('\n'),
+      }),
+    )
+    expect(metadata.objectCount).toBe(1)
+    expect(metadata.tools).toHaveLength(2)
+  })
+})

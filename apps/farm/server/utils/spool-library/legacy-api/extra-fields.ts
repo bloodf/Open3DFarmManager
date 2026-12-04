@@ -19,6 +19,8 @@ const MAX_VALUE_LENGTH = 2 ** 16 - 1
 
 type Json = unknown
 const isInt = (v: Json) => typeof v === 'number' && Number.isInteger(v)
+/** Python reads `1.0` and `1e3` as floats; `JSON.parse` drops the spelling. */
+const hasFloatSyntax = (numbers: string) => /[.eE]/.test(numbers)
 const isNum = (v: Json) => typeof v === 'number'
 
 /** Python `json.loads` acceptance; `undefined` when it would raise. */
@@ -27,7 +29,8 @@ function parseJson(text: string): { value: Json } | undefined {
     return { value: JSON.parse(text) }
   } catch {
     // Python also accepts NaN / Infinity literals.
-    if (/^\s*-?(NaN|Infinity)\s*$/.test(text)) return { value: Number.NaN }
+    if (/^[ \t\n\r]*(NaN|-?Infinity)[ \t\n\r]*$/.test(text))
+      return { value: Number.NaN }
     return undefined
   }
 }
@@ -47,7 +50,7 @@ export function extraValueError(
     case 'datetime':
       return typeof data === 'string' ? null : 'Value is not a string.'
     case 'integer':
-      return isInt(data) && !Number.isNaN(data)
+      return isInt(data) && !hasFloatSyntax(value)
         ? null
         : 'Value is not an integer.'
     case 'float':
@@ -57,7 +60,11 @@ export function extraValueError(
       if (!Array.isArray(data)) return 'Value is not a list.'
       if (data.length !== 2) return 'Value list must have exactly two values.'
       const integer = field.fieldType === 'integer_range'
-      if (!data.every((v) => v === null || (integer ? isInt(v) : isNum(v))))
+      // An integer list holds only digits and `null`, so scan the whole text.
+      if (
+        !data.every((v) => v === null || (integer ? isInt(v) : isNum(v))) ||
+        (integer && hasFloatSyntax(value))
+      )
         return integer
           ? 'Value list must contain only integers or null.'
           : 'Value list must contain only floats or null.'
@@ -104,20 +111,27 @@ export function mergeExtra(
   current: Record<string, unknown>,
   patch: Record<string, string | null>,
 ): Record<string, string> {
-  const out: Record<string, string> = {}
+  const out: [string, string][] = []
+  // Keys such as `constructor` and `__proto__` are valid field keys.
   for (const [key, value] of Object.entries(current))
-    if (!(key in patch) && typeof value === 'string') out[key] = value
+    if (!Object.hasOwn(patch, key) && typeof value === 'string')
+      out.push([key, value])
   for (const [key, value] of Object.entries(patch))
-    if (value !== null) out[key] = value
-  return out
+    if (value !== null) out.push([key, value])
+  return Object.fromEntries(out)
 }
 
 /** SQLite `JSON_EXTRACT(value, path)` result, `undefined` for SQL NULL. */
 function extract(stored: string, index?: number): Json | undefined {
   const parsed = parseJson(stored)
   if (!parsed) return undefined
+  // `$[n]` of anything but an array is NULL, also for strings.
   const value =
-    index === undefined ? parsed.value : (parsed.value as Json[])?.[index]
+    index === undefined
+      ? parsed.value
+      : Array.isArray(parsed.value)
+        ? (parsed.value[index] as Json)
+        : undefined
   if (value === null || value === undefined) return undefined
   return typeof value === 'boolean' ? (value ? 1 : 0) : value
 }

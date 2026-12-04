@@ -18,3 +18,9 @@ export {
   pauses,
 } from './orca-embedder/embedder-pauses.ts'
 export type { PausePocket, PauseItem } from './orca-embedder/embedder-pauses.ts'
+export {
+  from_3mf,
+  to_3mf,
+  from_config,
+  to_config,
+} from './orca-embedder/embedder-transforms.ts'

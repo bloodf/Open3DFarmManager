@@ -143,7 +143,12 @@ export function createLibraryRelay(config: LibraryRelayConfig) {
       body.resume()
       return { ok: false, reason: 'failed' }
     }
-    const stored = await store.put(body, { maxBytes: op.max_bytes })
+    // A store that refuses before reading would leave the transfer open.
+    const stored = await store
+      .put(body, { maxBytes: op.max_bytes })
+      .finally(() => {
+        if (!body.readableEnded) body.destroy()
+      })
     return {
       ok: true,
       type: 'put',
@@ -227,6 +232,8 @@ export function createLibraryRelay(config: LibraryRelayConfig) {
 
   /** Runs until the signal aborts; one failed poll backs off, never ends the loop. */
   async function run(): Promise<void> {
+    // An abort that already happened fires no event: the ticker would never stop.
+    if (signal.aborted) return
     const limit = Math.max(1, config.concurrency ?? 4)
     const minMs = config.retryMinMs ?? 1000
     const maxMs = config.retryMaxMs ?? 30_000
@@ -248,6 +255,8 @@ export function createLibraryRelay(config: LibraryRelayConfig) {
       }
       try {
         const op = await poll()
+        // Stopped while the answer arrived: its result could never be reported.
+        if (signal.aborted) break
         backoff = minMs
         if (op) {
           const task: Promise<void> = execute(op).finally(() =>

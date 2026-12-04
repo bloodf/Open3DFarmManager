@@ -50,7 +50,8 @@ const Status = z
 const Snapshot = z.object({ eventtime: nonnegative, status: Status })
 export type ValidatedMoonrakerSnapshot = z.infer<typeof Snapshot>
 const Context = z.strictObject({
-  printerKey: z.string().min(1).max(128),
+  // The projected state's own rule, so its error cannot escape untyped.
+  printerKey: PrinterState.shape.printerKey,
   observedAt: z.number().int().nonnegative(),
 })
 export type ObservationContext = z.infer<typeof Context>

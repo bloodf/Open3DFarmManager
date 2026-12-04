@@ -39,7 +39,14 @@ export function createSpoolmanUseClient(options: {
   const timeoutMs = options.timeoutMs ?? 5000
   const request = options.fetch ?? fetch
   return async function use(spoolId: number, grams: number): Promise<boolean> {
-    if (!Number.isSafeInteger(spoolId) || spoolId <= 0 || !(grams > 0))
+    // A nonfinite amount would reach Spoolman as a null `use_weight`, and a
+    // nonpositive one as a nonsensical consumption. Neither is ever written.
+    if (
+      !Number.isSafeInteger(spoolId) ||
+      spoolId <= 0 ||
+      !Number.isFinite(grams) ||
+      grams <= 0
+    )
       return false
     try {
       const response = await request(

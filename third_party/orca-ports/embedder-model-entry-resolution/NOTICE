@@ -1,0 +1,15 @@
+Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
+Source: src/embedder/threemf.py, _main_name, _resolve, _parse_model (with _walk, _mesh and the
+model-loading loop at the top of _read); src/embedder/geometry.py, from_3mf
+Licensed under GNU GPL version 3; see LICENSE.
+
+Deviations: no ZIP or filesystem I/O. Callers pass an explicit snapshot of package entry names
+plus the decoded text of _rels/.rels and model documents; a needed document that is absent from
+the snapshot is refused as document_not_supplied. Whole documents are checked for well-formedness
+before walking (upstream streams in 16 KiB chunks, so refusal order can differ on larger inputs),
+bad_xml details omit expat line/column, DOCTYPE declarations are refused, resolved entries with
+traversal segments are refused (unsafe_entry), cyclic component references among loaded models are
+refused (cyclic_reference), and entry/element/depth/vertex/triangle limits apply (limit_exceeded).
+This is not a complete 3MF package loader: settings, plates, layers and package assembly are not
+ported. Parity is claimed only for the inputs covered by
+tests/unit/orca-ports/embedder-model-entry-resolution.test.ts.

@@ -1,0 +1,8 @@
+Portions derived from bloodf/embedder, src/embedder/settings.py, commit cd06ce1b4120f8e991b632108892edbef760eaee.
+Source: https://github.com/bloodf/embedder/blob/cd06ce1b4120f8e991b632108892edbef760eaee/src/embedder/settings.py
+Licensed under GPL-3.0-only; see LICENSE.
+
+Store file and callback I/O is replaced by supplied snapshots and returned state.
+Generated preset IDs are supplied explicitly; insufficient IDs refuse the operation.
+JavaScript object property enumeration determines pocket-shape order, including its ordering of integer-like keys.
+Inputs are bounded to JSON-compatible, acyclic snapshots; functions and host objects are outside the port contract.

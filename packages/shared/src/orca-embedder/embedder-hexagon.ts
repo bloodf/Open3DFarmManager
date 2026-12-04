@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
 
+import { cylinder_mesh } from './embedder-cylinder'
+
 export type HexagonVertex = [number, number, number]
 export type HexagonTriangle = [number, number, number]
 export type HexagonMesh = [HexagonVertex[], HexagonTriangle[]]
@@ -16,27 +18,7 @@ export function hexagon_mesh(
   height: number,
   turned = false,
 ): HexagonMesh {
-  const radius = flat / 2 / Math.cos(Math.PI / 6)
-  const ring: [number, number][] = Array.from({ length: 6 }, (_, i) => [
-    radius * Math.cos((2 * Math.PI * i) / 6),
-    radius * Math.sin((2 * Math.PI * i) / 6),
-  ])
-  let vertices: HexagonVertex[] = [
-    ...ring.map(([x, y]): HexagonVertex => [x, y, 0]),
-    ...ring.map(([x, y]): HexagonVertex => [x, y, height]),
-    [0, 0, 0],
-    [0, 0, height],
-  ]
-  const triangles: HexagonTriangle[] = []
-  for (let i = 0; i < 6; i++) {
-    const j = (i + 1) % 6
-    triangles.push(
-      [i, j, 6 + j],
-      [i, 6 + j, 6 + i],
-      [12, j, i],
-      [13, 6 + i, 6 + j],
-    )
-  }
+  let [vertices, triangles] = cylinder_mesh(flat, height, 6)
   if (turned) {
     const c = Math.cos((30 * Math.PI) / 180)
     const s = Math.sin((30 * Math.PI) / 180)

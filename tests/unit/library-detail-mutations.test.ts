@@ -23,7 +23,9 @@ describe('library detail deletion contexts', { timeout: 30_000 }, () => {
           globalThis.control = { item, farm, opened, changes, calls, deferred, reads, holdReads, failReads }
           globalThis.$fetch = (url, options = {}) => {
             calls.push({ url, options })
-            if (options.method === 'DELETE') return new Promise((resolve, reject) => deferred.push({ resolve, reject }))
+            if (options.method === 'DELETE') {
+              return new Promise((resolve, reject) => deferred.push({ resolve, reject }))
+            }
             if (url.endsWith('/versions')) {
               if (failReads.value) return Promise.reject(new Error('read failed'))
               if (holdReads.value) return new Promise((resolve, reject) => reads.push({ resolve, reject }))
@@ -126,7 +128,10 @@ describe('library detail deletion contexts', { timeout: 30_000 }, () => {
       ).toBe(1)
       expect(await page.getByRole('status').innerText()).toContain('Excluindo')
       await page.evaluate(() =>
-        (globalThis as any).control.deferred[0].resolve({ deleted: true, deletedAt: 2 }),
+        (globalThis as any).control.deferred[0].resolve({
+          deleted: true,
+          deletedAt: 2,
+        }),
       )
       await page.getByText(/Versão excluída/).waitFor()
       await expect
@@ -200,7 +205,9 @@ describe('library detail deletion contexts', { timeout: 30_000 }, () => {
           await page.evaluate(
             (outcome) =>
               (globalThis as any).control.deferred[0][outcome](
-                outcome === 'reject' ? new Error('late') : { deleted: true, deletedAt: 2 },
+                outcome === 'reject'
+                  ? new Error('late')
+                  : { deleted: true, deletedAt: 2 },
               ),
             outcome,
           )
@@ -216,7 +223,9 @@ describe('library detail deletion contexts', { timeout: 30_000 }, () => {
             ),
           ).toBe(outcome === 'resolve' && change !== 'farm' ? 1 : 0)
           if (change === 'item' || change === 'farm') {
-            expect(await page.getByText(/Excluindo|verificar a situação/).count()).toBe(0)
+            expect(
+              await page.getByText(/Excluindo|verificar a situação/).count(),
+            ).toBe(0)
           }
           expect(
             await page
@@ -240,38 +249,83 @@ describe('library detail deletion contexts', { timeout: 30_000 }, () => {
       })
       await page.getByRole('dialog', { name: 'Item B' }).waitFor()
       expect(await page.getByText('a.gcode').count()).toBe(0)
-      expect(await page.getByRole('button', { name: 'Confirmar exclusão' }).count()).toBe(0)
-      expect(await page.getByRole('button', { name: /Imprimir de novo/ }).count()).toBe(0)
-      await page.evaluate(() => (globalThis as any).control.reads[0].reject(new Error('read failed')))
+      expect(
+        await page.getByRole('button', { name: 'Confirmar exclusão' }).count(),
+      ).toBe(0)
+      expect(
+        await page.getByRole('button', { name: /Imprimir de novo/ }).count(),
+      ).toBe(0)
+      await page.evaluate(() =>
+        (globalThis as any).control.reads[0].reject(new Error('read failed')),
+      )
       await page.getByText('Histórico indisponível').waitFor()
       expect(await page.getByText('a.gcode').count()).toBe(0)
-      expect(await page.getByRole('button', { name: 'Excluir versão v1' }).count()).toBe(0)
-    } finally { await page.close() }
+      expect(
+        await page.getByRole('button', { name: 'Excluir versão v1' }).count(),
+      ).toBe(0)
+    } finally {
+      await page.close()
+    }
   })
   for (const outcome of ['resolve', 'reject'] as const) {
     it(`preserves pending operations on reopen and reconciles ${outcome}`, async () => {
       const page = await setup()
       try {
         await confirm(page)
-        await page.evaluate(() => { (globalThis as any).control.opened.value = false })
+        await page.evaluate(() => {
+          ;(globalThis as any).control.opened.value = false
+        })
         await page.getByRole('dialog').waitFor({ state: 'hidden' })
-        await page.evaluate(() => { (globalThis as any).control.opened.value = true })
+        await page.evaluate(() => {
+          ;(globalThis as any).control.opened.value = true
+        })
         await page.getByText('a.gcode').waitFor()
-        expect(await page.getByRole('button', { name: 'Excluir versão v1' }).isDisabled()).toBe(true)
+        expect(
+          await page
+            .getByRole('button', { name: 'Excluir versão v1' })
+            .isDisabled(),
+        ).toBe(true)
         expect(await page.getByRole('status').innerText()).toContain('Excluindo')
-        await page.evaluate((outcome) => (globalThis as any).control.deferred[0][outcome](
-          outcome === 'resolve' ? { deleted: true, deletedAt: 2 } : new Error('timeout'),
-        ), outcome)
+        await page.evaluate(
+          (outcome) =>
+            (globalThis as any).control.deferred[0][outcome](
+              outcome === 'resolve'
+                ? { deleted: true, deletedAt: 2 }
+                : new Error('timeout'),
+            ),
+          outcome,
+        )
         if (outcome === 'reject') {
           await page.getByText(/verificar a situação/).waitFor()
-          expect(await page.getByRole('button', { name: 'Excluir versão v1' }).isDisabled()).toBe(true)
-          await page.getByRole('button', { name: 'Atualizar histórico' }).click()
+          expect(
+            await page
+              .getByRole('button', { name: 'Excluir versão v1' })
+              .isDisabled(),
+          ).toBe(true)
+          await page
+            .getByRole('button', { name: 'Atualizar histórico' })
+            .click()
         }
-        await expect.poll(() => page.getByRole('button', { name: 'Excluir versão v1' }).isEnabled()).toBe(true)
-        expect(await page.evaluate(() => (globalThis as any).control.calls.filter((c: any) => c.options.method === 'DELETE').length)).toBe(1)
-        expect(await page.evaluate(() => (globalThis as any).control.changes.value)).toBe(outcome === 'resolve' ? 1 : 0)
+        await expect
+          .poll(() =>
+            page.getByRole('button', { name: 'Excluir versão v1' }).isEnabled(),
+          )
+          .toBe(true)
+        expect(
+          await page.evaluate(
+            () =>
+              (globalThis as any).control.calls.filter(
+                (c: any) => c.options.method === 'DELETE',
+              ).length,
+          ),
+        ).toBe(1)
+        expect(
+          await page.evaluate(() => (globalThis as any).control.changes.value),
+        ).toBe(outcome === 'resolve' ? 1 : 0)
         expect(await page.getByText(/Excluindo|Versão excluída/).count()).toBe(0)
-      } finally { await page.close() }
+      } finally {
+        await page.close()
+      }
     })
   }
   for (const code of [401, 403, 409]) {
@@ -279,34 +333,77 @@ describe('library detail deletion contexts', { timeout: 30_000 }, () => {
       const page = await setup()
       try {
         await confirm(page)
-        await page.evaluate((code) => (globalThis as any).control.deferred[0].reject({
-          response: { status: code }, data: { message: 'Recusa conhecida da API.' },
-        }), code)
+        await page.evaluate(
+          (code) =>
+            (globalThis as any).control.deferred[0].reject({
+              response: { status: code },
+              data: { message: 'Recusa conhecida da API.' },
+            }),
+          code,
+        )
         await page.getByText('Recusa conhecida da API.').waitFor()
-        expect(await page.getByRole('button', { name: 'Atualizar histórico' }).count()).toBe(0)
-        expect(await page.getByRole('button', { name: 'Excluir versão v1' }).isEnabled()).toBe(true)
-        expect(await page.evaluate(() => (globalThis as any).control.changes.value)).toBe(0)
-        expect(await page.evaluate(() => (globalThis as any).control.calls.filter((c: any) => c.options.method === 'DELETE').length)).toBe(1)
-      } finally { await page.close() }
+        expect(
+          await page
+            .getByRole('button', { name: 'Atualizar histórico' })
+            .count(),
+        ).toBe(0)
+        expect(
+          await page
+            .getByRole('button', { name: 'Excluir versão v1' })
+            .isEnabled(),
+        ).toBe(true)
+        expect(
+          await page.evaluate(() => (globalThis as any).control.changes.value),
+        ).toBe(0)
+        expect(
+          await page.evaluate(
+            () =>
+              (globalThis as any).control.calls.filter(
+                (c: any) => c.options.method === 'DELETE',
+              ).length,
+          ),
+        ).toBe(1)
+      } finally {
+        await page.close()
+      }
     })
   }
   it('requires reconciliation for malformed successful deletion responses', async () => {
     const page = await setup()
     try {
       await confirm(page)
-      await page.evaluate(() => (globalThis as any).control.deferred[0].resolve({}))
+      await page.evaluate(() =>
+        (globalThis as any).control.deferred[0].resolve({}),
+      )
       await page.getByText(/verificar a situação/).waitFor()
-      expect(await page.getByRole('button', { name: 'Excluir versão v1' }).isDisabled()).toBe(true)
-      expect(await page.evaluate(() => (globalThis as any).control.changes.value)).toBe(0)
-      expect(await page.evaluate(() => (globalThis as any).control.calls.filter((c: any) => c.options.method === 'DELETE').length)).toBe(1)
-    } finally { await page.close() }
+      expect(
+        await page
+          .getByRole('button', { name: 'Excluir versão v1' })
+          .isDisabled(),
+      ).toBe(true)
+      expect(
+        await page.evaluate(() => (globalThis as any).control.changes.value),
+      ).toBe(0)
+      expect(
+        await page.evaluate(
+          () =>
+            (globalThis as any).control.calls.filter(
+              (c: any) => c.options.method === 'DELETE',
+            ).length,
+        ),
+      ).toBe(1)
+    } finally {
+      await page.close()
+    }
   })
 
   it('keeps an uncertain operation through a failed reopen read until a successful reconciliation', async () => {
     const page = await setup()
     try {
       await confirm(page)
-      await page.evaluate(() => { (globalThis as any).control.opened.value = false })
+      await page.evaluate(() => {
+        ;(globalThis as any).control.opened.value = false
+      })
       await page.getByRole('dialog').waitFor({ state: 'hidden' })
       await page.evaluate(() => {
         const c = (globalThis as any).control
@@ -315,82 +412,213 @@ describe('library detail deletion contexts', { timeout: 30_000 }, () => {
         c.opened.value = true
       })
       await page.getByText('Histórico indisponível').waitFor()
-      expect(await page.getByRole('button', { name: 'Atualizar histórico' }).count()).toBe(1)
-      expect(await page.getByRole('button', { name: 'Excluir versão v1' }).count()).toBe(0)
-      await page.evaluate(() => { (globalThis as any).control.failReads.value = false })
+      expect(
+        await page.getByRole('button', { name: 'Atualizar histórico' }).count(),
+      ).toBe(1)
+      expect(
+        await page.getByRole('button', { name: 'Excluir versão v1' }).count(),
+      ).toBe(0)
+      await page.evaluate(() => {
+        ;(globalThis as any).control.failReads.value = false
+      })
       await page.getByRole('button', { name: 'Atualizar histórico' }).click()
       await page.getByText('a.gcode').waitFor()
-      expect(await page.getByRole('button', { name: 'Excluir versão v1' }).isEnabled()).toBe(true)
-      expect(await page.getByRole('button', { name: 'Atualizar histórico' }).count()).toBe(0)
-      expect(await page.evaluate(() => (globalThis as any).control.calls.filter((c: any) => c.options.method === 'DELETE').length)).toBe(1)
-      expect(await page.evaluate(() => (globalThis as any).control.changes.value)).toBe(0)
-    } finally { await page.close() }
+      expect(
+        await page
+          .getByRole('button', { name: 'Excluir versão v1' })
+          .isEnabled(),
+      ).toBe(true)
+      expect(
+        await page.getByRole('button', { name: 'Atualizar histórico' }).count(),
+      ).toBe(0)
+      expect(
+        await page.evaluate(
+          () =>
+            (globalThis as any).control.calls.filter(
+              (c: any) => c.options.method === 'DELETE',
+            ).length,
+        ),
+      ).toBe(1)
+      expect(
+        await page.evaluate(() => (globalThis as any).control.changes.value),
+      ).toBe(0)
+    } finally {
+      await page.close()
+    }
   })
   it('restores the keyed pending operation after switching away and back', async () => {
     const page = await setup()
     try {
       await confirm(page)
       await page.evaluate(() => {
-        ;(globalThis as any).control.item.value = { id: 'b', title: 'Item B', tags: [], archived: false }
+        ;(globalThis as any).control.item.value = {
+          id: 'b',
+          title: 'Item B',
+          tags: [],
+          archived: false,
+        }
       })
       await page.getByText('b.gcode').waitFor()
-      expect(await page.getByRole('button', { name: 'Excluir versão v1' }).isEnabled()).toBe(true)
-      expect(await page.getByText(/Excluindo|verificar a situação/).count()).toBe(0)
+      expect(
+        await page
+          .getByRole('button', { name: 'Excluir versão v1' })
+          .isEnabled(),
+      ).toBe(true)
+      expect(
+        await page.getByText(/Excluindo|verificar a situação/).count(),
+      ).toBe(0)
       await page.evaluate(() => {
-        ;(globalThis as any).control.item.value = { id: 'a', title: 'Item A', tags: [], archived: false }
+        ;(globalThis as any).control.item.value = {
+          id: 'a',
+          title: 'Item A',
+          tags: [],
+          archived: false,
+        }
       })
       await page.getByText('a.gcode').waitFor()
-      expect(await page.getByRole('button', { name: 'Excluir versão v1' }).isDisabled()).toBe(true)
-      await page.evaluate(() => (globalThis as any).control.deferred[0].resolve({ deleted: true, deletedAt: 2 }))
-      await expect.poll(() => page.getByRole('button', { name: 'Excluir versão v1' }).isEnabled()).toBe(true)
+      expect(
+        await page
+          .getByRole('button', { name: 'Excluir versão v1' })
+          .isDisabled(),
+      ).toBe(true)
+      await page.evaluate(() =>
+        (globalThis as any).control.deferred[0].resolve({
+          deleted: true,
+          deletedAt: 2,
+        }),
+      )
+      await expect
+        .poll(() =>
+          page.getByRole('button', { name: 'Excluir versão v1' }).isEnabled(),
+        )
+        .toBe(true)
       expect(await page.getByText(/Excluindo|Versão excluída/).count()).toBe(0)
-      expect(await page.evaluate(() => (globalThis as any).control.changes.value)).toBe(1)
-      expect(await page.evaluate(() => (globalThis as any).control.calls.filter((c: any) => c.options.method === 'DELETE').length)).toBe(1)
-    } finally { await page.close() }
+      expect(
+        await page.evaluate(() => (globalThis as any).control.changes.value),
+      ).toBe(1)
+      expect(
+        await page.evaluate(
+          () =>
+            (globalThis as any).control.calls.filter(
+              (c: any) => c.options.method === 'DELETE',
+            ).length,
+        ),
+      ).toBe(1)
+    } finally {
+      await page.close()
+    }
   })
 
   it('invalidates once when a successful deletion settles while closed', async () => {
     const page = await setup()
     try {
       await confirm(page)
-      await page.evaluate(() => { (globalThis as any).control.opened.value = false })
+      await page.evaluate(() => {
+        ;(globalThis as any).control.opened.value = false
+      })
       await page.getByRole('dialog').waitFor({ state: 'hidden' })
-      const before = await page.evaluate(() => (globalThis as any).control.calls.length)
-      await page.evaluate(() => (globalThis as any).control.deferred[0].resolve({ deleted: true, deletedAt: 2 }))
-      await expect.poll(() => page.evaluate(() => (globalThis as any).control.changes.value)).toBe(1)
-      expect(await page.evaluate(() => (globalThis as any).control.calls.length)).toBe(before)
+      const before = await page.evaluate(
+        () => (globalThis as any).control.calls.length,
+      )
+      await page.evaluate(() =>
+        (globalThis as any).control.deferred[0].resolve({
+          deleted: true,
+          deletedAt: 2,
+        }),
+      )
+      await expect
+        .poll(() =>
+          page.evaluate(() => (globalThis as any).control.changes.value),
+        )
+        .toBe(1)
+      expect(
+        await page.evaluate(() => (globalThis as any).control.calls.length),
+      ).toBe(before)
       expect(await page.getByRole('dialog').isVisible()).toBe(false)
-      await page.evaluate(() => { (globalThis as any).control.opened.value = true })
+      await page.evaluate(() => {
+        ;(globalThis as any).control.opened.value = true
+      })
       await page.getByText('a.gcode').waitFor()
-      expect(await page.getByRole('button', { name: 'Excluir versão v1' }).isEnabled()).toBe(true)
-      expect(await page.getByText(/Excluindo|Versão excluída|verificar a situação/).count()).toBe(0)
-      expect(await page.evaluate(() => (globalThis as any).control.changes.value)).toBe(1)
-    } finally { await page.close() }
+      expect(
+        await page
+          .getByRole('button', { name: 'Excluir versão v1' })
+          .isEnabled(),
+      ).toBe(true)
+      expect(
+        await page
+          .getByText(/Excluindo|Versão excluída|verificar a situação/)
+          .count(),
+      ).toBe(0)
+      expect(
+        await page.evaluate(() => (globalThis as any).control.changes.value),
+      ).toBe(1)
+    } finally {
+      await page.close()
+    }
   })
   it('does not reconcile uncertainty with a read started before deletion settled', async () => {
     const page = await setup()
     try {
       await confirm(page)
-      await page.evaluate(() => { (globalThis as any).control.opened.value = false })
+      await page.evaluate(() => {
+        ;(globalThis as any).control.opened.value = false
+      })
       await page.getByRole('dialog').waitFor({ state: 'hidden' })
       await page.evaluate(() => {
         const c = (globalThis as any).control
         c.holdReads.value = true
         c.opened.value = true
       })
-      await expect.poll(() => page.evaluate(() => (globalThis as any).control.reads.length)).toBe(1)
-      await page.evaluate(() => (globalThis as any).control.deferred[0].reject(new Error('timeout')))
-      await page.evaluate(() => (globalThis as any).control.reads[0].resolve({ versions: [{
-        id: 'a-version', itemId: 'a', versionNumber: 1, sizeBytes: 10,
-        storageLocation: 'server', originalName: 'a.gcode', kind: 'gcode',
-        plateCount: 1, metadata: {}, createdAt: 1, deletedAt: null, purgedAt: null,
-      }] }))
+      await expect
+        .poll(() =>
+          page.evaluate(() => (globalThis as any).control.reads.length),
+        )
+        .toBe(1)
+      await page.evaluate(() =>
+        (globalThis as any).control.deferred[0].reject(new Error('timeout')),
+      )
+      await page.evaluate(() =>
+        (globalThis as any).control.reads[0].resolve({
+          versions: [
+            {
+              id: 'a-version',
+              itemId: 'a',
+              versionNumber: 1,
+              sizeBytes: 10,
+              storageLocation: 'server',
+              originalName: 'a.gcode',
+              kind: 'gcode',
+              plateCount: 1,
+              metadata: {},
+              createdAt: 1,
+              deletedAt: null,
+              purgedAt: null,
+            },
+          ],
+        }),
+      )
       await page.getByText('a.gcode').waitFor()
-      expect(await page.getByRole('button', { name: 'Excluir versão v1' }).isDisabled()).toBe(true)
-      expect(await page.getByRole('button', { name: 'Atualizar histórico' }).count()).toBe(1)
-      expect(await page.evaluate(() => (globalThis as any).control.calls.filter((c: any) => c.options.method === 'DELETE').length)).toBe(1)
-      expect(await page.evaluate(() => (globalThis as any).control.changes.value)).toBe(0)
-    } finally { await page.close() }
+      expect(
+        await page
+          .getByRole('button', { name: 'Excluir versão v1' })
+          .isDisabled(),
+      ).toBe(true)
+      expect(
+        await page.getByRole('button', { name: 'Atualizar histórico' }).count(),
+      ).toBe(1)
+      expect(
+        await page.evaluate(
+          () =>
+            (globalThis as any).control.calls.filter(
+              (c: any) => c.options.method === 'DELETE',
+            ).length,
+        ),
+      ).toBe(1)
+      expect(
+        await page.evaluate(() => (globalThis as any).control.changes.value),
+      ).toBe(0)
+    } finally {
+      await page.close()
+    }
   })
-
 })

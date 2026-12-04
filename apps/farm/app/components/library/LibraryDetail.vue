@@ -295,7 +295,9 @@ async function remove(id: string) {
     status.value = ''
     pendingDelete.value = ''
     const data =
-      cause && typeof cause === 'object' && 'data' in cause ? cause.data : undefined
+      cause && typeof cause === 'object' && 'data' in cause
+        ? cause.data
+        : undefined
     const message =
       data &&
       typeof data === 'object' &&

@@ -7,6 +7,7 @@ import {
 } from './context.ts'
 import { kobraXGate } from './gate.ts'
 import { isKobraXActivePhase, kobraXPrintSlots } from './facts.ts'
+import { isKobraXJobAction } from './job-actions.ts'
 import {
   refusedLocally,
   reportRefusal,
@@ -297,8 +298,11 @@ export function createKobraXFiles(context: KobraXControlContext) {
     let startedReport: KobraXReport | undefined
     let ended: KobraXReport | undefined
     const stop = context.requests.onReport((report) => {
+      // Only a job action is evidence about the job (`getSliceParam`, for
+      // one, answers something else with the same fields).
       if (
         report.type !== 'print' ||
+        !isKobraXJobAction(report.action) ||
         (report.state !== 'stoped' && report.state !== 'finished') ||
         !startedReport
       )

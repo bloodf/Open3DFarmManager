@@ -10,6 +10,7 @@ import {
 import { kobraXGate } from './gate.ts'
 import { isKobraXActivePhase, kobraXPrintSlots } from './facts.ts'
 import { isKobraXJobAction } from './job-actions.ts'
+import { kobraXStartTaskSettings } from './start-readiness.ts'
 import {
   refusedLocally,
   reportRefusal,
@@ -261,26 +262,6 @@ export function createKobraXFiles(context: KobraXControlContext) {
       filaments.add(entry.filament)
     }
     if (!slotsAvailable(facts)) return refuse('unknown-slot')
-    const supported = (feature: string) => facts.features[feature] !== false
-    const settings = options.settings ?? {}
-    const flag = (value: boolean) => (value ? 1 : 0)
-    const taskSettings: Record<string, unknown> = {
-      auto_leveling: flag(settings.autoLeveling ?? true),
-      ...(settings.vibrationCompensation !== undefined &&
-      supported('vibration_compensation_support')
-        ? { vibration_compensation: flag(settings.vibrationCompensation) }
-        : {}),
-      ...(settings.flowCalibration !== undefined &&
-      supported('flow_calibration_support')
-        ? { flow_calibration: flag(settings.flowCalibration) }
-        : {}),
-      ...(settings.timelapse !== undefined &&
-      supported('camera_timelapse_support')
-        ? {
-            timelapse: { status: flag(settings.timelapse), count: 0, type: 64 },
-          }
-        : {}),
-    }
     // State is gated first so a busy printer is not even asked what it stores.
     const reason = kobraXGate({
       action: 'print-start',
@@ -295,7 +276,13 @@ export function createKobraXFiles(context: KobraXControlContext) {
     if (present.kind !== 'confirmed') return refuse('file-list-unavailable')
     if (!present.data.some((file) => file.filename === options.filename))
       return refuse('file-not-on-printer')
-    if (!slotsAvailable(context.facts.get())) return refuse('unknown-slot')
+    const currentFacts = context.facts.get()
+    if (!slotsAvailable(currentFacts)) return refuse('unknown-slot')
+    // jobs.print_job rechecks supported_task after the asynchronous file work.
+    const taskSettings = kobraXStartTaskSettings(
+      currentFacts.features,
+      options.settings,
+    )
     const watchMs = options.watchMs ?? 5000
     let startedReport: KobraXReport | undefined
     let ended: KobraXReport | undefined

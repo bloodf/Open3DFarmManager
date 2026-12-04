@@ -84,6 +84,44 @@ test('a nonfinite clock or timestamp is never current', () => {
   )
 })
 
+test('freshness ends after the bound and a future timestamp is never current', () => {
+  assert.equal(observationIsStale(now, now), false, 'equal time')
+  assert.equal(observationIsStale(now - 60_000, now), false, 'exactly 60000ms')
+  assert.equal(observationIsStale(now - 60_001, now), true, '60001ms')
+  assert.equal(observationIsStale(now + 1, now), true, 'now + 1')
+  assert.equal(observationIsStale(now + 60_000, now), true, 'now + 60000')
+  assert.equal(
+    observationIsStale(Number.MAX_SAFE_INTEGER, now),
+    true,
+    'far future',
+  )
+})
+
+test('a reading from the future yields unknown measurements without values', () => {
+  for (const observedAt of [now + 1, now + 60_000])
+    assert.deepEqual(
+      chamber({ ...reading, observedAt }),
+      unknownChamber('stale', observedAt),
+      `observedAt now + ${observedAt - now}`,
+    )
+  assert.deepEqual(chamber({ ...reading, observedAt: now }), [
+    {
+      kind: 'temperature',
+      state: 'known',
+      value: 30,
+      unit: 'celsius',
+      lastObservedAt: now,
+    },
+    {
+      kind: 'air',
+      state: 'known',
+      value: 40,
+      unit: 'percent',
+      lastObservedAt: now,
+    },
+  ])
+})
+
 test('a nonfinite clock yields unknown measurements without values', () => {
   for (const value of nonfinite)
     assert.deepEqual(

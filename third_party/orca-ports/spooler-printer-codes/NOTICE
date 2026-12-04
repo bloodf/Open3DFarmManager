@@ -1,0 +1,12 @@
+Printer-code reconciliation port
+
+Ported from bloodf/spooler@084e3da36b57d3cbe24fe173d6a4cb448cba7030:
+plugin/spooler/live_updates.py (read_codes, write_codes, save_printer_code, prune_codes)
+plugin/spooler/printers.py (NET_KINDS)
+
+Upstream license is GPL-3.0, reproduced in LICENSE. This port computes next state
+only; persistence and private file permissions remain the caller's responsibility.
+Source SHA-256:
+8a115513c6ec28d461e96fa46b1b50c15f9007be92cc0d09269c6815bfc6c4eb  plugin/spooler/live_updates.py
+dc99ceba3544d02c71f1b7a6909992d3bf530626d727d87587a3c10010b0b245  plugin/spooler/printers.py
+3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  LICENSE

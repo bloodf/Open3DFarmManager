@@ -74,6 +74,7 @@ const trays = computed(() =>
           >
             Dados da bobina selecionada indisponíveis.
           </p>
+          <slot name="selection" :slot-key="tray.key" :label="tray.label" />
         </FarmSlot>
       </li>
     </ul>

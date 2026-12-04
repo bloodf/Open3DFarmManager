@@ -1,6 +1,6 @@
 # Implementation queue
 
-This queue tracks the independent AGPL-3.0-or-later project without private deployment configuration, accounts, credentials or planning documents. The earlier MIT notice is retained in [LICENSE](../LICENSE), and third-party notices are kept in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). Phase 0 remains incomplete. Checkpoint evidence applies only to its named slice and recorded source; local test success is not product acceptance, publication or a merged release. The roadmap epics that own the remaining work are listed in [PLAN.md](PLAN.md).
+This queue tracks the independent AGPL-3.0-or-later project without private deployment configuration, accounts, credentials or planning documents. The earlier MIT notice is retained in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md#previous-project-notice), and third-party notices are kept in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). Phase 0 remains incomplete. Checkpoint evidence applies only to its named slice and recorded source; local test success is not product acceptance, publication or a merged release. The roadmap epics that own the remaining work are listed in [PLAN.md](PLAN.md).
 
 ## Current checkpoint
 
@@ -67,7 +67,7 @@ Print library storage, retention and replay rules are specified in [PRINT-LIBRAR
 - Unit tests run only as exact changed files, for example `npx vitest run <changed test file>` or `node --test <changed test file>`. Confirm the runner lists only those files. Do not run a whole directory, `npm run test`, `npm run test:node`, `npm run check:all` or `npx vitest related`.
 - Playwright, journey and e2e suites, and the PostgreSQL, Go, RTSP, security and other integration suites, stay on hold under the same condition. Final acceptance is deferred, not waived: when the owner makes the declaration, run the permitted suites once through their own commands on the final head, fix what they find, and state each pending check.
 - Keep diagnostic evidence bounded and outside committed reports; do not include private paths, host details, credentials or account identifiers.
-- Review publication diffs for private material, secrets and license obligations. The project is AGPL-3.0-or-later; keep the earlier MIT notice in [LICENSE](../LICENSE) and the third-party notices current. The existing local payload still requires its separate explicit publication authorization. Do not deploy, change DNS or credentials, start production services, or test physical printers without separate authorization.
+- Review publication diffs for private material, secrets and license obligations. The project is AGPL-3.0-or-later; keep the earlier MIT notice in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md#previous-project-notice) and the third-party notices current. The existing local payload still requires its separate explicit publication authorization. Do not deploy, change DNS or credentials, start production services, or test physical printers without separate authorization.
 - Preserve worktree outputs and other tasks' resources until ownership, active use and integration are verified. Report cleanup ownership at task completion.
 
 ## Historical checkpoint index

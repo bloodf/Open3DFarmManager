@@ -49,7 +49,17 @@ export function encodeConnectorHeartbeat(
     !Number.isSafeInteger(heartbeat.queueBacklog) ||
     heartbeat.queueBacklog < 0 ||
     (heartbeat.storage !== 'ok' && heartbeat.storage !== 'degraded') ||
-    (heartbeat.rtcScope !== 'loopback' && heartbeat.rtcScope !== 'lan')
+    (heartbeat.rtcScope !== 'loopback' && heartbeat.rtcScope !== 'lan') ||
+    // The observation time carries the evidence of the whole frame: a missing
+    // or unusable one must be refused, never serialised as null or dropped.
+    !Number.isFinite(heartbeat.observedAt) ||
+    heartbeat.observedAt < 0 ||
+    typeof heartbeat.connectorVersion !== 'string' ||
+    heartbeat.connectorVersion.length < 1 ||
+    (heartbeat.protocolRevision !== undefined &&
+      (!Number.isSafeInteger(heartbeat.protocolRevision) ||
+        heartbeat.protocolRevision < 0)) ||
+    !Array.isArray(heartbeat.printers)
   )
     throw new Error('Invalid connector heartbeat fields')
   // Reuse the link-health frame bound: printers must encode within it, then the
@@ -141,11 +151,19 @@ export function createConnectorHeartbeat(options: {
     if (!Number.isFinite(observedAt) || observedAt < 0)
       throw new Error('Invalid heartbeat time')
     const uptimeMs = Math.max(0, Math.floor(observedAt - options.startedAt))
+    // The frame encoder only accepts a safe-integer uptime, so the runtime must
+    // not hand out a snapshot it would later refuse to encode.
+    if (!Number.isSafeInteger(uptimeMs))
+      throw new Error('Invalid connector heartbeat fields')
     const backlog = queueBacklog()
     if (!Number.isSafeInteger(backlog) || backlog < 0)
       throw new Error('Invalid queue backlog')
     const storageState = storage()
+    if (storageState !== 'ok' && storageState !== 'degraded')
+      throw new Error('Invalid connector heartbeat fields')
     const scope = rtcScope()
+    if (scope !== 'loopback' && scope !== 'lan')
+      throw new Error('Invalid connector heartbeat fields')
     const links = options.links.snapshot(observedAt)
     return {
       t: 'connector-heartbeat',

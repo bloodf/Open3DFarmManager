@@ -34,7 +34,11 @@ function parseString(text: string, start: number): number {
       if (next === undefined)
         throw new Failure('Unterminated string starting at', start)
       if (next === 'u') {
-        if (!/^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6)))
+        // Python also rejects an escape that ends the document.
+        if (
+          i + 6 >= text.length ||
+          !/^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6))
+        )
           throw new Failure('Invalid \\uXXXX escape', i + 1)
         i += 6
         continue
@@ -48,11 +52,8 @@ function parseString(text: string, start: number): number {
   }
 }
 
-function parseValue(text: string, at: number): number {
-  const ch = text[at]
-  if (ch === '"') return parseString(text, at)
-  if (ch === '{') return parseObject(text, at)
-  if (ch === '[') return parseArray(text, at)
+function parseScalar(text: string, at: number): number {
+  if (text[at] === '"') return parseString(text, at)
   for (const literal of [
     'null',
     'true',
@@ -67,30 +68,53 @@ function parseValue(text: string, at: number): number {
   throw new Failure('Expecting value', at)
 }
 
-function parseObject(text: string, start: number): number {
-  let i = skip(text, start + 1)
-  if (text[i] === '}') return i + 1
-  for (;;) {
-    if (text[i] !== '"')
-      throw new Failure('Expecting property name enclosed in double quotes', i)
-    i = skip(text, parseString(text, i))
-    if (text[i] !== ':') throw new Failure("Expecting ':' delimiter", i)
-    i = skip(text, i + 1)
-    i = skip(text, parseValue(text, i))
-    if (text[i] === '}') return i + 1
-    if (text[i] !== ',') throw new Failure("Expecting ',' delimiter", i)
-    i = skip(text, i + 1)
-  }
+/** Reads `"key" :` and returns where the member's value starts. */
+function parseMemberKey(text: string, at: number): number {
+  if (text[at] !== '"')
+    throw new Failure('Expecting property name enclosed in double quotes', at)
+  const i = skip(text, parseString(text, at))
+  if (text[i] !== ':') throw new Failure("Expecting ':' delimiter", i)
+  return skip(text, i + 1)
 }
 
-function parseArray(text: string, start: number): number {
-  let i = skip(text, start + 1)
-  if (text[i] === ']') return i + 1
+/**
+ * Scans one value and returns the index after it. Open containers live on a
+ * heap stack instead of the call stack, so nesting depth is unbounded.
+ */
+function parseValue(text: string, at: number, maxDepth: number): number {
+  const open: Array<'{' | '['> = []
+  let i = at
   for (;;) {
-    i = skip(text, parseValue(text, i))
-    if (text[i] === ']') return i + 1
-    if (text[i] !== ',') throw new Failure("Expecting ',' delimiter", i)
-    i = skip(text, i + 1)
+    let end: number
+    const ch = text[i]
+    if (ch === '{' || ch === '[') {
+      const close = ch === '{' ? '}' : ']'
+      i = skip(text, i + 1)
+      if (text[i] === close) end = i + 1
+      else {
+        if (open.length >= maxDepth)
+          throw new RangeError('JSON nesting too deep')
+        open.push(ch)
+        if (ch === '{') i = parseMemberKey(text, i)
+        continue
+      }
+    } else end = parseScalar(text, i)
+
+    // Close every container this value completes, then find the next value.
+    for (;;) {
+      const top = open[open.length - 1]
+      if (top === undefined) return end
+      i = skip(text, end)
+      if (text[i] === (top === '{' ? '}' : ']')) {
+        open.pop()
+        end = i + 1
+        continue
+      }
+      if (text[i] !== ',') throw new Failure("Expecting ',' delimiter", i)
+      i = skip(text, i + 1)
+      if (top === '{') i = parseMemberKey(text, i)
+      break
+    }
   }
 }
 
@@ -101,21 +125,29 @@ export interface PyJsonError {
   text: string
 }
 
+/** Python indexes a string by code point, not by UTF-16 code unit. */
+const codePoints = (text: string): number =>
+  text.length - (text.match(/[\ud800-\udbff][\udc00-\udfff]/g)?.length ?? 0)
+
 /** What Python's `json.loads` raises for `text`, or null if it is valid. */
-export function pyJsonDecodeError(text: string): PyJsonError | null {
+export function pyJsonDecodeError(
+  text: string,
+  maxDepth = Infinity,
+): PyJsonError | null {
   try {
     const start = skip(text, 0)
-    const end = skip(text, parseValue(text, start))
+    const end = skip(text, parseValue(text, start, maxDepth))
     if (end !== text.length) throw new Failure('Extra data', end)
     return null
   } catch (error) {
     if (!(error instanceof Failure)) throw error
     const before = text.slice(0, error.position)
     const line = before.split('\n').length
-    const column = error.position - (before.lastIndexOf('\n') + 1) + 1
+    const column = codePoints(before.slice(before.lastIndexOf('\n') + 1)) + 1
+    const char = codePoints(before)
     return {
       msg: error.message,
-      text: `${error.message}: line ${line} column ${column} (char ${error.position})`,
+      text: `${error.message}: line ${line} column ${column} (char ${char})`,
     }
   }
 }

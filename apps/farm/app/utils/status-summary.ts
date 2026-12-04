@@ -18,7 +18,8 @@ const SummaryPrinter = z.object({
   displayName: z.string().nullable().optional(),
   groupName: z.string().nullable().optional(),
   location: z.string().nullable().optional(),
-  state: z.enum(PRINTER_STATES),
+  // A printer may report `unknown`; it is shown as such and counted nowhere.
+  state: z.enum([...PRINTER_STATES, 'unknown']),
   alarms: PrinterState.shape.alarms,
   progress: z.number().min(0).max(1).optional(),
   temperatures: z

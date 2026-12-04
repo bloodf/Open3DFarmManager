@@ -9,6 +9,7 @@ import {
 } from '../../../shared/src/print-file/compatibility.ts'
 import { readThreeMf } from '../../../shared/src/print-file/3mf-meta.ts'
 import {
+  mergeProjectTools,
   readLibraryGcodeMetadata,
   type PrintFileMetadata,
 } from '../../../shared/src/print-file/metadata.ts'
@@ -130,20 +131,18 @@ async function readMetadata(
         ok: false,
         reasons: [`A placa ${plate} não existe ou não foi fatiada.`],
       }
-    const nozzle = project.nozzleDiameter ?? chosen.nozzleDiameter
-    const tools = project.filaments.map((filament) => ({
-      ...(nozzle === undefined ? {} : { nozzleDiameter: nozzle }),
-      ...(filament.type ? { filamentType: filament.type } : {}),
-      ...(filament.colour ? { filamentColour: filament.colour } : {}),
-    }))
+    // Positional merge (#576): project slots refine the plate G-code tools.
+    const tools = mergeProjectTools(chosen.gcode?.tools, {
+      nozzleDiameter: project.nozzleDiameter ?? chosen.nozzleDiameter,
+      filaments: project.filaments.map((filament) => ({
+        filamentType: filament.type,
+        filamentColour: filament.colour,
+      })),
+    })
     const base: PrintFileMetadata = {
       ...chosen.gcode,
       ...(project.printerModel ? { printerModel: project.printerModel } : {}),
-      ...(tools.length
-        ? { tools }
-        : nozzle === undefined
-          ? {}
-          : { tools: [{ nozzleDiameter: nozzle }] }),
+      ...(tools ? { tools } : {}),
     }
     return {
       ok: true,

@@ -93,13 +93,14 @@ export default defineEventHandler(async (event) => {
     )
       throw failed()
     const hash = await hashPassword(newPassword)
-    if (!(await runtime.credentials.replacePassword(credentials, hash)))
-      throw failed()
-    await runtime.sessions.revokeOtherSessions(
-      auth.accountId,
-      sessionId,
-      Date.now(),
+    // Replacement and revocation of the other sessions commit together.
+    if (
+      !(await runtime.credentials.replacePassword(credentials, hash, {
+        keepSessionId: sessionId,
+        now: Date.now(),
+      }))
     )
+      throw failed()
     return { message: 'Senha alterada. As outras sessões foram encerradas.' }
   } catch (error) {
     if (error instanceof PasswordCapacityError)

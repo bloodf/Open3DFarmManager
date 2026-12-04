@@ -6,12 +6,25 @@ export const fields = (value: unknown): Fields =>
     : {}
 export const list = (value: unknown): unknown[] =>
   Array.isArray(value) ? value : []
-const number = (value: unknown) =>
-  typeof value === 'number' && Number.isFinite(value) ? value : 0
+const finite = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value)
+const number = (value: unknown) => (finite(value) ? value : 0)
 export const count = (value: unknown) =>
   Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(number(value))))
 export const fraction = (value: unknown) =>
   Math.max(0, Math.min(1, number(value)))
+/** The first `length` readings, or nothing when any of them is unread. */
+const readings = (value: unknown, length: number) => {
+  const items = list(value).slice(0, length)
+  return items.length === length && items.every(finite) ? items : undefined
+}
+/** Bed mesh points, or nothing when any of them is unread. */
+const matrix = (value: unknown) => {
+  const rows = list(value)
+    .slice(0, 64)
+    .map((row) => list(row).slice(0, 64))
+  return rows.every((row) => row.every(finite)) ? rows : undefined
+}
 export const string = (value: unknown, max = 128) =>
   typeof value === 'string'
     ? value.slice(0, max).replace(/[\uD800-\uDFFF]/gu, '�')
@@ -29,8 +42,9 @@ const fixedObjects = new Set([
   'idle_timeout',
   'webhooks',
 ])
+// `extruder_stepper <name>` is a motor, so the bare names are anchored.
 const heater =
-  /^(?:extruder\d*|heater_bed|heater_generic .|temperature_sensor .)/
+  /^(?:extruder\d*$|heater_bed$|heater_generic .|temperature_sensor .)/
 const fan =
   /^(?:fan$|(?:controller_fan|heater_fan|fan_generic|temperature_fan) .)/
 const light = /^(?:led|neopixel|dotstar|pca9533|pca9632) ./
@@ -59,36 +73,38 @@ export function normalizeDetail(status: ReadonlyMap<string, Fields>) {
     const entries = (detail[key] ??= []) as Fields[]
     if (entries.length < MAX_NAMED) entries.push(value)
   }
+  // An unread value stays absent: zero would claim cold, off or stopped.
   for (const [name, value] of status) {
-    if (heater.test(name))
-      add('heaters', 'heaters', {
-        name: label(name),
-        temperature: number(value.temperature),
-        target: number(value.target),
-        power: fraction(value.power),
-      })
-    else if (fan.test(name))
-      add('fans', 'fans', {
-        name: label(name),
-        speed: fraction(value.speed),
-        ...(typeof value.rpm === 'number' ? { rpm: count(value.rpm) } : {}),
-      })
-    else if (light.test(name)) {
-      const [red, green, blue, white] = list(list(value.color_data)[0])
-      if ([red, green, blue].every((item) => typeof item === 'number'))
+    if (heater.test(name)) {
+      if (finite(value.temperature))
+        add('heaters', 'heaters', {
+          name: label(name),
+          temperature: value.temperature,
+          ...(finite(value.target) ? { target: value.target } : {}),
+          ...(finite(value.power) ? { power: fraction(value.power) } : {}),
+        })
+    } else if (fan.test(name)) {
+      if (finite(value.speed))
+        add('fans', 'fans', {
+          name: label(name),
+          speed: fraction(value.speed),
+          ...(finite(value.rpm) ? { rpm: count(value.rpm) } : {}),
+        })
+    } else if (light.test(name)) {
+      const color = list(list(value.color_data)[0])
+      const [red, green, blue, white] = color
+      if (readings(color, 3))
         add('lights', 'lights', {
           name: label(name),
           red: fraction(red),
           green: fraction(green),
           blue: fraction(blue),
-          ...(typeof white === 'number' ? { white: fraction(white) } : {}),
+          ...(finite(white) ? { white: fraction(white) } : {}),
         })
-    } else if (output.test(name))
-      add('outputs', 'outputs', {
-        name: label(name),
-        value: number(value.value),
-      })
-    else normalizeFixed(name, value, detail, capabilities)
+    } else if (output.test(name)) {
+      if (finite(value.value))
+        add('outputs', 'outputs', { name: label(name), value: value.value })
+    } else normalizeFixed(name, value, detail, capabilities)
   }
   return { detail, capabilities: [...capabilities] }
 }
@@ -101,8 +117,8 @@ function normalizeFixed(
 ) {
   switch (name) {
     case 'toolhead': {
-      const position = list(value.position).slice(0, 4).map(number)
-      if (position.length !== 4) break
+      const position = readings(value.position, 4)
+      if (!position) break
       capabilities.add('motion')
       detail.toolhead = {
         position,
@@ -113,18 +129,18 @@ function normalizeFixed(
       break
     }
     case 'gcode_move': {
-      if (typeof value.speed_factor === 'number') {
+      if (finite(value.speed_factor)) {
         capabilities.add('speed')
         detail.speedFactor = Math.max(0, value.speed_factor)
       }
-      if (typeof value.extrude_factor === 'number') {
+      if (finite(value.extrude_factor)) {
         capabilities.add('flow')
         detail.flowFactor = Math.max(0, value.extrude_factor)
       }
-      const origin = list(value.homing_origin)
-      if (origin.length >= 3) {
+      const offsets = readings(value.homing_origin, 3)
+      if (offsets) {
         capabilities.add('offsets')
-        detail.offsets = origin.slice(0, 3).map(number)
+        detail.offsets = offsets
       }
       break
     }
@@ -137,8 +153,8 @@ function normalizeFixed(
           : {}),
         state: string(value.state) || 'unknown',
         message: string(value.message, 2048),
-        ...(typeof value.filament_used === 'number'
-          ? { filamentUsedMm: Math.max(0, number(value.filament_used)) }
+        ...(finite(value.filament_used)
+          ? { filamentUsedMm: Math.max(0, value.filament_used) }
           : {}),
         ...(number(value.estimated_time) > 0
           ? { estimatedSeconds: value.estimated_time }
@@ -146,11 +162,13 @@ function normalizeFixed(
         ...(number(value.filament_total) > 0
           ? { filamentTotalMm: value.filament_total }
           : {}),
-        elapsedSeconds: Math.max(0, number(value.print_duration)),
-        ...(typeof info.current_layer === 'number'
+        ...(finite(value.print_duration)
+          ? { elapsedSeconds: Math.max(0, value.print_duration) }
+          : {}),
+        ...(finite(info.current_layer)
           ? { currentLayer: count(info.current_layer) }
           : {}),
-        ...(typeof info.total_layer === 'number'
+        ...(finite(info.total_layer)
           ? { totalLayers: count(info.total_layer) }
           : {}),
       }
@@ -209,22 +227,19 @@ function normalizeFixed(
       break
     case 'bed_mesh': {
       capabilities.add('bed-mesh')
-      const rows = list(value.mesh_matrix)
-        .slice(0, 64)
-        .map((row) => list(row).slice(0, 64).map(number))
-      const min = list(value.mesh_min).slice(0, 2).map(number)
-      const max = list(value.mesh_max).slice(0, 2).map(number)
-      const probed = list(value.probed_matrix)
-        .slice(0, 64)
-        .map((row) => list(row).slice(0, 64).map(number))
+      const rows = matrix(value.mesh_matrix)
+      const min = readings(value.mesh_min, 2)
+      const max = readings(value.mesh_max, 2)
+      const probed = matrix(value.probed_matrix)
       const profiles = Object.keys(fields(value.profiles))
         .map((key) => string(key))
         .filter(Boolean)
         .slice(0, 64)
-      const width = rows[0]?.length
+      const width = rows?.[0]?.length
       if (
-        min.length === 2 &&
-        max.length === 2 &&
+        rows &&
+        min &&
+        max &&
         (rows.length === 0 ||
           (width && rows.every((row) => row.length === width)))
       )
@@ -233,7 +248,7 @@ function normalizeFixed(
           min,
           max,
           rows,
-          ...(probed[0]?.length &&
+          ...(probed?.[0]?.length &&
           probed.every((row) => row.length === probed[0]?.length)
             ? { probed }
             : {}),

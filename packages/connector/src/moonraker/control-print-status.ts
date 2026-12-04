@@ -29,8 +29,10 @@ export function excludeObjectWire(args: unknown, result: unknown) {
   const objects = fields(status.exclude_object)
   if (!list(objects.objects).some((object) => fields(object).name === name))
     throw new ExcludeObjectRefusal('Unknown print object')
+  // A list that is not all names cannot show whether this one is excluded.
   if (
     !Array.isArray(objects.excluded_objects) ||
+    !objects.excluded_objects.every((entry) => typeof entry === 'string') ||
     objects.excluded_objects.includes(name)
   )
     throw new ExcludeObjectRefusal('Print object unavailable')

@@ -32,9 +32,13 @@ export function canonicalize(value: unknown): string {
     ancestors.add(item)
     try {
       const descriptors = Object.getOwnPropertyDescriptors(item)
-      for (const descriptor of Object.values(descriptors)) {
+      const isArray = Array.isArray(item)
+      for (const [name, descriptor] of Object.entries(descriptors)) {
         if (descriptor.get || descriptor.set)
           throw new Error('Accessor JSON property')
+        // Object.keys would leave a hidden property out of the signed bytes.
+        if (!descriptor.enumerable && !(isArray && name === 'length'))
+          throw new Error('Hidden JSON property')
       }
       if (Array.isArray(item)) {
         if (Object.keys(item).length !== item.length)

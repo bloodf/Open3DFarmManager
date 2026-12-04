@@ -17,3 +17,15 @@ export {
   ORGANIZER_MAX_COPIES,
 } from './orca-organizer/organizer-params.ts'
 export type { OrganizerParams } from './orca-organizer/organizer-params.ts'
+export { vented_box_mesh } from './orca-embedder/embedder-vented-box.ts'
+export type {
+  VentedBoxMesh,
+  VentedBoxTriangle,
+  VentedBoxVertex,
+} from './orca-embedder/embedder-vented-box.ts'
+export {
+  from_3mf,
+  to_3mf,
+  from_config,
+  to_config,
+} from './orca-embedder/embedder-transforms.ts'

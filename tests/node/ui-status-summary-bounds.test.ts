@@ -57,6 +57,26 @@ test('a state the view does not know is not folded into a known count', () => {
   assert.deepEqual(summary.counts, { ...NO_PRINTERS, idle: 1 })
 })
 
+test('an unknown printer is listed beside known ones and counted nowhere', () => {
+  const summary = accepted(
+    answer({
+      total: 3,
+      counts: { idle: 1, printing: 1, unknown: 1 },
+      printers: [
+        printer(0),
+        printer(1, { state: 'unknown' }),
+        printer(2, { state: 'printing' }),
+      ],
+    }),
+  )
+  assert.equal(summary.total, 3)
+  assert.deepEqual(
+    summary.states.map((state) => state.state),
+    ['idle', 'unknown', 'printing'],
+  )
+  assert.deepEqual(summary.counts, { ...NO_PRINTERS, idle: 1, printing: 1 })
+})
+
 test('state counts that exceed the farm total are refused', () => {
   for (const counts of [
     { idle: 2 },

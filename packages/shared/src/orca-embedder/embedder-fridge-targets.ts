@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0
 // Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
 
+import { magnetShearHoldN, requiredHoldN } from './embedder-magnet-force.ts'
+
 export interface FridgeInsert {
   readonly shape: 'disc' | 'block'
   readonly l: number
@@ -51,40 +53,14 @@ export function requiredFridgeMagnets({
 }): readonly [number, number, number] {
   checkInsert(insert)
   finite(volumeMm3, zComMm, spanMm, coverMm, infillPct, densityGcm3)
-  const fill = Math.min(1, Math.max(0.15, infillPct / 100 + 0.2))
-  const massKg =
-    ((Math.max(0, volumeMm3) / 1000) * Math.max(0.2, densityGcm3) * fill) / 1000
-  const peel = 1 + (0.5 * Math.max(0, zComMm)) / Math.max(10, spanMm)
-  const required = 2.5 * (massKg * 9.81) * peel
-  const area =
-    insert.shape === 'disc'
-      ? Math.PI * (insert.l * 0.5) ** 2
-      : insert.l * insert.w
-  const radius = Math.sqrt(area / Math.PI)
-  const gap = Math.max(0, coverMm) + 0.15
-  const relative =
-    (gap + insert.t) / Math.hypot(gap + insert.t, radius) -
-    gap / Math.hypot(gap, radius)
-  const grades: Readonly<Record<string, number>> = {
-    N35: 1,
-    N42: 1.18,
-    N52: 1.42,
-    ferrite: 0.16,
-  }
-  const surfaces: Readonly<Record<string, number>> = {
-    steel: 1,
-    stainless: 0.45,
-    board: 0.3,
-  }
-  const hold = Math.max(
-    1e-6,
-    0.22 *
-      (0.58 *
-        area *
-        relative ** 2 *
-        (Object.hasOwn(grades, grade) ? (grades[grade] ?? 1) : 1) *
-        (Object.hasOwn(surfaces, surface) ? (surfaces[surface] ?? 1) : 1)),
+  const required = requiredHoldN(
+    volumeMm3,
+    zComMm,
+    spanMm,
+    infillPct,
+    densityGcm3,
   )
+  const hold = Math.max(1e-6, magnetShearHoldN(insert, coverMm, grade, surface))
   const count = Math.max(1, Math.ceil(required / hold))
   finite(count, hold, required)
   if (!Number.isSafeInteger(count))

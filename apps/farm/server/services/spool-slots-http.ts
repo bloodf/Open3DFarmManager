@@ -48,16 +48,22 @@ function listQuery(url: string) {
     return all[0] || undefined
   }
   const printerId = one('printerId')
-  const spoolId = one('spoolId')
+  const requested = one('spoolId')
   if (
     (printerId !== undefined &&
       !z.string().uuid().safeParse(printerId).success) ||
-    (spoolId !== undefined && !/^\d{1,16}$/.test(spoolId))
+    (requested !== undefined && !/^\d{1,16}$/.test(requested))
   )
+    throw invalid()
+  // A spool record id is a positive safe integer. A wider digit run passes the
+  // shape check, yet Number() rounds it onto a different spool and zero names
+  // none, so neither is converted into a filter that reads storage.
+  const spoolId = requested === undefined ? undefined : Number(requested)
+  if (spoolId !== undefined && (!Number.isSafeInteger(spoolId) || spoolId < 1))
     throw invalid()
   return {
     ...(printerId === undefined ? {} : { printerId }),
-    ...(spoolId === undefined ? {} : { spoolId: Number(spoolId) }),
+    ...(spoolId === undefined ? {} : { spoolId }),
   }
 }
 

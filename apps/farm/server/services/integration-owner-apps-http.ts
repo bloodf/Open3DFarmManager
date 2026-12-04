@@ -139,6 +139,14 @@ export async function createOwnerGrant(
   if (!idPattern.test(appId) || !body || typeof body !== 'object')
     throw createError({ status: 400, message: 'Dados de acesso inválidos.' })
   const input = body as Record<string, unknown>
+  // Absent or null means farm-wide; any other non-string must not silently widen scope.
+  const printerAssignmentId = input.printerAssignmentId
+  if (
+    printerAssignmentId !== undefined &&
+    printerAssignmentId !== null &&
+    typeof printerAssignmentId !== 'string'
+  )
+    throw createError({ status: 400, message: 'Dados de acesso inválidos.' })
   if (
     !Array.isArray(input.scopes) ||
     input.scopes.some((scope) => typeof scope !== 'string')
@@ -147,9 +155,7 @@ export async function createOwnerGrant(
   const result = await deps.apps.createGrant(actorId, {
     appId,
     farmId,
-    ...(typeof input.printerAssignmentId === 'string'
-      ? { printerAssignmentId: input.printerAssignmentId }
-      : {}),
+    ...(typeof printerAssignmentId === 'string' ? { printerAssignmentId } : {}),
     scopes: input.scopes as never[],
     requiresApproval: input.requiresApproval === true,
   })

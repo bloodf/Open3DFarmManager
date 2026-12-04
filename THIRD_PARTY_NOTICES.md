@@ -29,6 +29,31 @@ The lockfile pins `node-datachannel` and its nine optional platform packages to 
 
 The npm release metadata identifies [node-datachannel revision `6f5c0a2494c20ac9f1250d937856697843bde823`](https://github.com/murat-dogan/node-datachannel/tree/6f5c0a2494c20ac9f1250d937856697843bde823); its [manifest](https://github.com/murat-dogan/node-datachannel/blob/6f5c0a2494c20ac9f1250d937856697843bde823/package.json) lists all nine packages, and its [license](https://github.com/murat-dogan/node-datachannel/blob/6f5c0a2494c20ac9f1250d937856697843bde823/LICENSE) is MPL-2.0. The [build configuration](https://github.com/murat-dogan/node-datachannel/blob/6f5c0a2494c20ac9f1250d937856697843bde823/CMakeLists.txt) fetches [libdatachannel v0.24.6](https://github.com/paullouisageneau/libdatachannel/tree/v0.24.6) and links its static target; it also finds OpenSSL. The upstream package metadata is provenance information, not proof that the binaries were reproducibly built from that source. The platform tarballs do not contain license or source files, and their complete bundled dependency versions, notices and corresponding source have not been independently established. Preserve applicable upstream notices and satisfy source-availability obligations when distributing these binaries; do not treat this inventory as a complete binary license clearance.
 
+## Owner-authorized source ports (pinned, none ported yet)
+
+The owner authorizes direct ports from the seven bloodf repositories below. Each row pins a full commit. No file in this repository is ported from them yet. Provenance, constraints and planned targets are in [docs/architecture/orca-source-ports.md](docs/architecture/orca-source-ports.md). Full licence texts are in [LICENSES/orca-plugins-GPL-3.0.txt](LICENSES/orca-plugins-GPL-3.0.txt), which is the pinned GPL-3.0 text, and [LICENSES/orca-plugins-MIT.txt](LICENSES/orca-plugins-MIT.txt), which is the pinned MIT text.
+
+| Source                                                                                                                                                          | Declared grant                                                      |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| [kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570](https://github.com/bloodf/kobracontrol/tree/94c76fd64d3600c7a43801a0540c799c0d6f9570)                   | GPL-3.0-only                                                        |
+| [u1control@9a3e3e0f612c34488e9dee7792e705d7a7335bee](https://github.com/bloodf/u1control/tree/9a3e3e0f612c34488e9dee7792e705d7a7335bee)                         | GPL-3.0-only                                                        |
+| [spooler@084e3da36b57d3cbe24fe173d6a4cb448cba7030](https://github.com/bloodf/spooler/tree/084e3da36b57d3cbe24fe173d6a4cb448cba7030)                             | GPL-3.0-only                                                        |
+| [embedder@cd06ce1b4120f8e991b632108892edbef760eaee](https://github.com/bloodf/embedder/tree/cd06ce1b4120f8e991b632108892edbef760eaee)                           | GPL-3.0-only                                                        |
+| [orca_organizer@c22d4d34cf408bccfe095c7208592604d95680ac](https://github.com/bloodf/orca_organizer/tree/c22d4d34cf408bccfe095c7208592604d95680ac)               | GPL-3.0-or-later                                                    |
+| [orca_print_calculator@6c72bfbb161a3f6a34e0a970b5d88d45de6f44cc](https://github.com/bloodf/orca_print_calculator/tree/6c72bfbb161a3f6a34e0a970b5d88d45de6f44cc) | MIT, `Copyright (c) 2026 bloodf`                                    |
+| [orca-ui-foundation@f665bded26366b1ca5b23906f5d4b7ba83570723](https://github.com/bloodf/orca-ui-foundation/tree/f665bded26366b1ca5b23906f5d4b7ba83570723)       | MIT, `Copyright (c) 2026 bloodf`, with third-party components below |
+
+Copyright lines that the pinned sources state are kept in each port's header. kobracontrol, u1control, embedder and orca_organizer state no project copyright line, and no holder is inferred for them. spooler is `Copyright (C) 2026 Dan J Moore` and `Copyright (C) 2026 Heitor Ramon Ribeiro and Spooler contributors`.
+
+The orca-ui-foundation components keep their own licences, which are not covered by the MIT grant above:
+
+- Vue: MIT.
+- PrimeVue and `@primeuix/themes`: PrimeUI License (terms at `https://primeui.dev/licenses`). PrimeUIX is also PrimeUI License in the pinned foundation, despite the embedder NOTICE's MIT statement. No MIT grant is claimed for PrimeUI components.
+- Lucide icons: ISC.
+- Manrope and IBM Plex Mono: SIL Open Font License 1.1. Plex's Reserved Font Name must not be used for modified copies.
+
+Product photographs (Anycubic Kobra X in kobracontrol, Snapmaker U1 in u1control) and trademarks are not licensed by these sources and are not to be copied here. Certificate and private-key files in kobracontrol are excluded and were not read. kobracontrol's NOTICE also names code from KX-Bridge, Kobralink, OrcaCubic, anycubic-plugin, anycubic_ha_local and Rinkhals. Those upstreams are not pinned here, and this section does not authorize their code. Ports from kobracontrol that carry that lineage need an owner decision first.
+
 ## Previous project notice
 
 The following copyright and permission notice accompanies project code previously distributed under the MIT license.

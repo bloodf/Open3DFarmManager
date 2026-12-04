@@ -81,6 +81,8 @@ export type ConfigurationCapabilityResult =
 
 const denied = () => configurationFailure('denied')
 const invalid = () => configurationFailure('invalid-input')
+/** Rejects the transaction so a denial after a ledger write rolls it back. */
+class ChallengeRefused extends Error {}
 
 /**
  * Pins one operation ID to one account, device, Connector, revision and target.
@@ -158,7 +160,8 @@ export function createConfigurationAuthorityService(input: {
     active++
     try {
       return await action()
-    } catch {
+    } catch (error) {
+      if (error instanceof ChallengeRefused) return denied()
       // Unavailable is not proof that nothing was committed. Never retried here.
       return configurationFailure('storage-unavailable')
     } finally {
@@ -258,7 +261,9 @@ export function createConfigurationAuthorityService(input: {
             challenge,
             pins: configurationAuthorityPins(a),
           })
-          return stored ? { ok: true as const, challenge } : denied()
+          // A refused challenge must not keep the operation or commit pin above.
+          if (!stored) throw new ChallengeRefused()
+          return { ok: true as const, challenge }
         })
       })
     },

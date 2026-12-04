@@ -26,7 +26,10 @@ export function emptyPrintFileMetadata(): PrintFileMetadata {
   return { tools: [] }
 }
 
-/** Reads only the header and the last 256 KiB of the source; never throws. */
+/**
+ * Reads only the header and the last 256 KiB of the source; never throws.
+ * A short read ends inside a line, so that line is dropped.
+ */
 export async function readGcodeMetadata(
   source: GcodeByteSource,
 ): Promise<PrintFileMetadata> {
@@ -35,10 +38,13 @@ export async function readGcodeMetadata(
     if (!Number.isSafeInteger(size) || size <= 0)
       return emptyPrintFileMetadata()
     if (size <= GCODE_HEAD_BYTES + GCODE_TAIL_BYTES) {
-      return parseGcodeMetadata(clip(await source.read(0, size), size))
+      return parseGcodeMetadata(bounded(await source.read(0, size), size))
     }
-    const head = clip(await source.read(0, GCODE_HEAD_BYTES), GCODE_HEAD_BYTES)
-    const tail = clip(
+    const head = bounded(
+      await source.read(0, GCODE_HEAD_BYTES),
+      GCODE_HEAD_BYTES,
+    )
+    const tail = bounded(
       await source.read(size - GCODE_TAIL_BYTES, GCODE_TAIL_BYTES),
       GCODE_TAIL_BYTES,
     )
@@ -61,7 +67,8 @@ export function parseGcodeMetadata(
     const lines =
       tail === undefined
         ? headLines
-        : headLines.concat(splitLines(tail, false, true))
+        : // The blank line ends a thumbnail block cut off by the head window.
+          headLines.concat('', splitLines(tail, false, true))
     const parsed = PrintFileMetadata.safeParse(new Scan().run(lines))
     return parsed.success ? parsed.data : emptyPrintFileMetadata()
   } catch {
@@ -69,8 +76,12 @@ export function parseGcodeMetadata(
   }
 }
 
-function clip(bytes: Uint8Array, max: number): Uint8Array {
-  return bytes.length > max ? bytes.subarray(0, max) : bytes
+/** Bounds a read to `length`; a short one keeps only its complete lines. */
+function bounded(bytes: Uint8Array, length: number): Uint8Array {
+  return bytes.subarray(
+    0,
+    bytes.length < length ? bytes.lastIndexOf(0x0a) + 1 : length,
+  )
 }
 
 function splitLines(
@@ -120,18 +131,19 @@ function list(value: string, separators: RegExp): string[] {
     .map((item) => item.trim())
 }
 
+/** Plain seconds or `1d 2h 3m 4s`; anything else in the value rejects it. */
 function duration(value: string): number | undefined {
-  if (/^\d+(\.\d+)?$/.test(value.trim())) return num(value, 0, 31_536_000)
+  const trimmed = value.trim()
+  if (/^\d+(\.\d+)?$/.test(trimmed)) return num(trimmed, 0, 31_536_000)
+  if (!/^(?:\d+(?:\.\d+)?\s*[dhms]\s*)+$/i.test(trimmed)) return undefined
   let total = 0
-  let found = false
-  for (const m of value.matchAll(/(\d+(?:\.\d+)?)\s*([dhms])\b/gi)) {
-    found = true
+  for (const m of trimmed.matchAll(/(\d+(?:\.\d+)?)\s*([dhms])/gi)) {
     const unit = { d: 86400, h: 3600, m: 60, s: 1 }[
       m[2]!.toLowerCase() as 'd' | 'h' | 'm' | 's'
     ]
     total += Number.parseFloat(m[1]!) * unit
   }
-  return found && total <= 31_536_000 ? Math.round(total) : undefined
+  return total <= 31_536_000 ? Math.round(total) : undefined
 }
 
 function canonicalSlicer(raw: string): string | undefined {
@@ -434,7 +446,8 @@ function bedSize(
   if (!value) return undefined
   const xs: number[] = []
   const ys: number[] = []
-  for (const point of value.split(',').slice(0, 64)) {
+  // Every point counts (round beds list many); MAX_LINE bounds the work.
+  for (const point of value.split(',')) {
     const m = /^\s*(-?\d+(?:\.\d+)?)\s*x\s*(-?\d+(?:\.\d+)?)\s*$/i.exec(point)
     if (!m) return undefined
     xs.push(Number(m[1]))

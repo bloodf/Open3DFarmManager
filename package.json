@@ -48,7 +48,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.65.2",
     "@redocly/openapi-core": "2.87.0",
     "@types/node": "24.19.4",
     "@types/ws": "8.18.2",
@@ -57,7 +57,7 @@
     "node-datachannel": "0.33.7",
     "nuxt": "4.7.1",
     "openid-client": "6.9.1",
-    "playwright-core": "1.65.1",
+    "playwright-core": "1.65.2",
     "prettier": "3.10.1",
     "typescript": "6.0.3",
     "typescript-ast": "npm:typescript@7.0.2",

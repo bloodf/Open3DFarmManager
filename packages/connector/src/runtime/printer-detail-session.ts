@@ -285,11 +285,15 @@ async function answer(
 ) {
   const { path: _path, ...rest } = frame as Query & { path?: string }
   const base = { ...rest, t: 'query.response' as const }
-  if (source.query) {
-    const reply = await source.query(frame.kind, signal)
-    return PrinterDetailStreamQueryResponse.parse({ ...base, ...reply })
-  }
   try {
+    // A vendor source answers through its own query hook. It may fail before
+    // it answers (an unreadable credential file, an unreachable card), so it
+    // belongs under the same failure mapping as the Moonraker path: the
+    // browser gets a reply it can show instead of a silent timeout.
+    if (source.query) {
+      const reply = await source.query(frame.kind, signal)
+      return PrinterDetailStreamQueryResponse.parse({ ...base, ...reply })
+    }
     if (!source.request || !source.readConfig)
       return PrinterDetailStreamQueryResponse.parse({
         ...base,

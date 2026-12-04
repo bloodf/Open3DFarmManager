@@ -209,12 +209,29 @@ export function migrationDestination(
 /**
  * Splits the farm's versions into files to move (deduplicated by hash: one
  * transfer even when several versions share the bytes) and versions that are
- * already settled: purged, at the destination, or held on the other side.
+ * already settled: purged, at the destination, held on the other side, or
+ * refused because the request contradicts itself about their hash.
  */
 export function planMigration(
   direction: LibraryMigrationDirectionValue,
   versions: readonly LibraryMigrationVersionValue[],
 ): MigrationPlan {
+  // A version listed twice is one version: the first record says where it is,
+  // and a repeat means the request contradicts itself about that version.
+  const firstRecord = new Map<
+    string,
+    { location: LibraryMigrationVersionValue['location']; sha256: string }
+  >()
+  const repeated = new Set<string>()
+  for (const version of versions) {
+    if (firstRecord.has(version.version_id)) repeated.add(version.version_id)
+    else
+      firstRecord.set(version.version_id, {
+        location: version.location,
+        sha256: version.sha256,
+      })
+  }
+
   const byHash = new Map<string, MigrationPlan['moves'][number]>()
   const settled: LibraryMigrationOutcomeValue[] = []
   for (const version of versions) {
@@ -251,7 +268,38 @@ export function planMigration(
         })
     }
   }
-  return { moves: [...byHash.values()], settled }
+
+  // A hash the request contradicts is refused whole, before any move: the
+  // runner frees the source copy by hash, so moving part of it would take
+  // the bytes away from the versions left behind. No byte is checked here,
+  // so the refusal is never a hash mismatch.
+  const moves: MigrationPlan['moves'] = []
+  const refused = new Set<string>()
+  for (const move of byHash.values()) {
+    const sizes = new Set(move.versions.map((version) => version.size_bytes))
+    const contradicts =
+      sizes.size > 1 ||
+      move.versions.some((version) => repeated.has(version.version_id))
+    if (!contradicts) {
+      moves.push(move)
+      continue
+    }
+    for (const version of move.versions) {
+      // One line per version, at the place the request first recorded it.
+      if (refused.has(version.version_id)) continue
+      refused.add(version.version_id)
+      const first = firstRecord.get(version.version_id)
+      if (!first) continue
+      settled.push({
+        version_id: version.version_id,
+        sha256: first.sha256,
+        location: first.location,
+        outcome: 'stays',
+        reason: 'refused',
+      })
+    }
+  }
+  return { moves, settled }
 }
 
 export interface MigrationSummary {

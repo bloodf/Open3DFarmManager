@@ -53,9 +53,12 @@ export function parseServerInfoResult(result: unknown): MoonrakerServerInfo {
   }
 }
 
-/** Klipper extruder objects: `extruder`, `extruder1` ... `extruderN`. Tool index = N. */
+/**
+ * Klipper extruder objects: `extruder`, `extruder1` ... `extruderN`. Tool index = N.
+ * `extruder0` is not one: it would alias, and could shadow, `extruder`.
+ */
 export function extruderIndex(object: string): number | undefined {
-  const match = /^extruder(0|[1-9][0-9]{0,2})?$/.exec(object)
+  const match = /^extruder([1-9][0-9]{0,2})?$/.exec(object)
   if (!match) return undefined
   return match[1] === undefined ? 0 : Number(match[1])
 }
@@ -194,7 +197,8 @@ function webcamLocation(
 const Webcam = z.object({
   uid: z.string().max(128).optional().catch(undefined),
   name,
-  enabled: z.boolean().optional().catch(undefined),
+  // Absent means Moonraker's default (enabled); a malformed value fails closed.
+  enabled: z.boolean().optional().catch(false),
   service: z.string().max(64).optional().catch(undefined),
   stream_url: z.unknown().optional(),
   snapshot_url: z.unknown().optional(),
@@ -223,7 +227,7 @@ export function parseWebcamsResult(
     const stream = webcamLocation(d.stream_url, webcamOrigin)
     const snapshot = webcamLocation(d.snapshot_url, webcamOrigin)
     out.push({
-      uid: d.uid ?? null,
+      uid: d.uid || null,
       name: d.name,
       enabled: d.enabled ?? true,
       service: d.service ?? 'unknown',

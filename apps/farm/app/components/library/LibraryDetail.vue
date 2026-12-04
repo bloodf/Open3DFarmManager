@@ -63,10 +63,23 @@ const status = ref('')
 const selectedVersion = ref('')
 const plate = ref('1')
 const pendingDelete = ref('')
-const deleting = ref(false)
-const deleteOutcomeUnknown = ref(false)
+type DeleteOperation = { state: 'pending' } | { state: 'unknown' }
+const deleteOperations = ref(new Map<string, DeleteOperation>())
+const operationPrefix = () => JSON.stringify([props.farmId, props.item?.id])
+const currentOperations = computed(() =>
+  [...deleteOperations.value].filter(([key]) =>
+    key.startsWith(operationPrefix() + '/'),
+  ),
+)
+const deleting = computed(() =>
+  currentOperations.value.some(([, op]) => op.state === 'pending'),
+)
+const deleteOutcomeUnknown = computed(() =>
+  currentOperations.value.some(([, op]) => op.state === 'unknown'),
+)
+const uncertainDeleteMessage =
+  'Não foi possível confirmar a exclusão. Atualize o histórico para verificar a situação da versão.'
 const deleteStatus = ref<HTMLElement | null>(null)
-const activeDeletes = new Set<string>()
 let detailContext = 0
 const replaying = ref(false)
 type ReplayableVersion = LibraryVersion & { kind: 'gcode' | '3mf' }
@@ -150,6 +163,11 @@ async function load() {
   const request = ++loadRequest
   const item = props.item
   const farmId = props.farmId
+  const unknownAtStart = currentOperations.value.filter(
+    ([, op]) => op.state === 'unknown',
+  )
+  versions.value = []
+  selectedVersion.value = ''
   if (!item) {
     loading.value = false
     return
@@ -167,7 +185,12 @@ async function load() {
       props.farmId !== farmId
     )
       return
-    deleteOutcomeUnknown.value = false
+    if (!body || !Array.isArray(body.versions))
+      throw new Error('Invalid versions response')
+    for (const [key, op] of unknownAtStart) {
+      if (deleteOperations.value.get(key) === op)
+        deleteOperations.value.delete(key)
+    }
     versions.value = body.versions
     selectedVersion.value = body.versions[0]?.id ?? ''
     plate.value = '1'
@@ -189,9 +212,14 @@ watch(
     detailContext += 1
     status.value = ''
     error.value = ''
-    deleting.value = false
-    deleteOutcomeUnknown.value = false
+    versions.value = []
+    selectedVersion.value = ''
+    replaying.value = false
+    replayVersion.value = undefined
+    replayItemId.value = ''
     pendingDelete.value = ''
+    if (deleting.value) status.value = 'Excluindo versão…'
+    else if (deleteOutcomeUnknown.value) error.value = uncertainDeleteMessage
     if (isOpen) void load()
     else {
       loadRequest += 1
@@ -205,18 +233,20 @@ async function remove(id: string) {
   const itemId = props.item?.id
   const farmId = props.farmId
   const context = detailContext
-  const key = JSON.stringify([farmId, itemId, id])
+  const key = JSON.stringify([farmId, itemId]) + '/' + id
   if (
     !open.value ||
     !itemId ||
     !props.canManage ||
     deleteOutcomeUnknown.value ||
     pendingDelete.value !== id ||
-    activeDeletes.has(key)
+    deleting.value ||
+    !versions.value.some(
+      (version) => version.id === id && version.deletedAt === null,
+    )
   )
     return
-  activeDeletes.add(key)
-  deleting.value = true
+  deleteOperations.value.set(key, { state: 'pending' })
   error.value = ''
   status.value = 'Excluindo versão…'
   const isCurrent = () =>
@@ -225,31 +255,64 @@ async function remove(id: string) {
     props.farmId === farmId &&
     props.item?.id === itemId
   try {
-    await $fetch(`/api/farms/${farmId}/library/versions/${id}`, {
-      method: 'DELETE',
-      retry: 0,
-      timeout: 15_000,
-    })
-    if (!isCurrent()) return
+    const result = await $fetch<{ deleted: boolean; deletedAt: number }>(
+      `/api/farms/${farmId}/library/versions/${id}`,
+      { method: 'DELETE', retry: 0, timeout: 15_000 },
+    )
+    if (result?.deleted !== true || typeof result.deletedAt !== 'number')
+      throw new Error('Invalid deletion response')
+    deleteOperations.value.delete(key)
+    if (props.farmId === farmId) emit('changed')
+    if (!isCurrent()) {
+      if (open.value && props.farmId === farmId && props.item?.id === itemId) {
+        status.value = ''
+        await load()
+      }
+      return
+    }
     status.value =
       'Versão excluída. O arquivo é removido após o período de retenção.'
     pendingDelete.value = ''
-    emit('changed')
     await load()
     if (isCurrent()) {
       await nextTick()
       if (isCurrent()) deleteStatus.value?.focus()
     }
-  } catch {
-    if (!isCurrent()) return
+  } catch (cause: unknown) {
+    // ofetch exposes the HTTP response status and Nitro's JSON error payload.
+    const response =
+      cause && typeof cause === 'object' && 'response' in cause
+        ? cause.response
+        : undefined
+    const code =
+      response && typeof response === 'object' && 'status' in response
+        ? response.status
+        : undefined
+    const refused = code === 401 || code === 403 || code === 409
+    if (refused) deleteOperations.value.delete(key)
+    else deleteOperations.value.set(key, { state: 'unknown' })
+    if (!open.value || props.farmId !== farmId || props.item?.id !== itemId) return
     status.value = ''
-    deleteOutcomeUnknown.value = true
-    error.value =
-      'Não foi possível confirmar a exclusão. Atualize o histórico para verificar a situação da versão.'
     pendingDelete.value = ''
-  } finally {
-    activeDeletes.delete(key)
-    if (isCurrent()) deleting.value = false
+    const data =
+      cause && typeof cause === 'object' && 'data' in cause
+        ? cause.data
+        : undefined
+    const message =
+      data &&
+      typeof data === 'object' &&
+      'message' in data &&
+      typeof data.message === 'string'
+        ? data.message
+        : undefined
+    if (!refused) error.value = uncertainDeleteMessage
+    else if (message) error.value = message
+    else if (code === 401) error.value = 'Entre novamente para usar a biblioteca.'
+    else if (code === 403)
+      error.value = 'Seu papel nesta farm não permite esta ação.'
+    else
+      error.value =
+        'Esta versão está em uso por um trabalho de impressão ativo ou com resultado incerto. Tente novamente quando o trabalho terminar.'
   }
 }
 async function uploaded() {

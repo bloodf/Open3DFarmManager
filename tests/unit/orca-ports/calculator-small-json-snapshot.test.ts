@@ -68,6 +68,30 @@ describe('small JSON snapshot', () => {
         bytes: bytes('{"x":9007199254740992}'),
       }),
     ).toEqual({ kind: 'refused', reason: 'unsupported-value' })
+    expect(
+      readSmallJsonSnapshot({ kind: 'bytes', bytes: bytes('{"x":-0}') }),
+    ).toEqual({ kind: 'refused', reason: 'unsupported-value' })
+    expect(
+      readSmallJsonSnapshot({ kind: 'bytes', bytes: bytes('{"x":1e0}') }),
+    ).toEqual({ kind: 'refused', reason: 'unsupported-value' })
+    expect(
+      readSmallJsonSnapshot({
+        kind: 'bytes',
+        bytes: bytes('{"nested":{"\\u0031":"a"}}'),
+      }),
+    ).toEqual({ kind: 'refused', reason: 'unsupported-value' })
+    expect(
+      readSmallJsonSnapshot({
+        kind: 'bytes',
+        bytes: bytes('{"x":1.5,"x":2}'),
+      }),
+    ).toEqual({ kind: 'refused', reason: 'unsupported-value' })
+    expect(
+      readSmallJsonSnapshot({
+        kind: 'bytes',
+        bytes: bytes('{"4294967295":"a","01":"b"}'),
+      }),
+    ).toEqual({ kind: 'ok', snapshot: { '4294967295': 'a', '01': 'b' } })
   })
   it('enforces the source byte cap inclusively', () => {
     const exact = bytes('{"x":"' + 'a'.repeat(5 * 1024 * 1024 - 8) + '"}')

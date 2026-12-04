@@ -28,6 +28,23 @@ export type SmallJsonResult =
 
 const byteLimit = 5 * 1024 * 1024
 
+function isJsonObject(
+  value: unknown,
+): value is { [key: string]: SmallJsonValue } {
+  if (value === null || Array.isArray(value) || typeof value !== 'object')
+    return false
+  const pending: unknown[] = [value]
+  while (pending.length > 0) {
+    const item = pending.pop()
+    if (item === null || typeof item === 'string' || typeof item === 'boolean')
+      continue
+    if (typeof item === 'number' && Number.isFinite(item)) continue
+    if (typeof item !== 'object' || item === undefined) return false
+    for (const child of Object.values(item)) pending.push(child)
+  }
+  return true
+}
+
 /** Decode a complete observed file; callers supply I/O outcomes and truncation. */
 export function readSmallJsonSnapshot(
   observation: SmallJsonObservation,
@@ -88,6 +105,8 @@ export function readSmallJsonSnapshot(
         return { kind: 'refused', reason: 'unsupported-value' }
     }
   }
-  // JSON.parse establishes the recursive JSON shape; token checks preserve supported numbers and ordering.
-  return { kind: 'ok', snapshot: value as { [key: string]: SmallJsonValue } }
+  // Validate at the boundary rather than asserting the type of external data.
+  if (!isJsonObject(value))
+    return { kind: 'refused', reason: 'unsupported-value' }
+  return { kind: 'ok', snapshot: value }
 }

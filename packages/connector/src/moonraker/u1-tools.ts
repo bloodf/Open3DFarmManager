@@ -170,16 +170,7 @@ export function isDeclaredSnapmakerU1(printerKey: string): boolean {
 export const SNAPMAKER_U1_STATUS_OBJECTS: Readonly<Record<string, string[]>> =
   Object.freeze({
     ...Object.fromEntries(
-      U1_TOOL_OBJECTS.map((object) => [
-        object,
-        [
-          'temperature',
-          'target',
-          'state',
-          'nozzle_volume_type',
-          'pressure_advance',
-        ],
-      ]),
+      U1_TOOL_OBJECTS.map((object) => [object, ['temperature', 'target']]),
     ),
     toolhead: ['extruder'],
   })

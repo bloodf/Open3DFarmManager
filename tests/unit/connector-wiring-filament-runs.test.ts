@@ -171,20 +171,8 @@ test('a declared Snapmaker U1 attributes the run to its active tool', async () =
   })
   // The U1 subscription asks for every tool and the active tool.
   expect(moonraker.subscribed[0]).toMatchObject({
-    extruder1: [
-      'temperature',
-      'target',
-      'state',
-      'nozzle_volume_type',
-      'pressure_advance',
-    ],
-    extruder3: [
-      'temperature',
-      'target',
-      'state',
-      'nozzle_volume_type',
-      'pressure_advance',
-    ],
+    extruder1: ['temperature', 'target'],
+    extruder3: ['temperature', 'target'],
     toolhead: ['extruder'],
   })
   expect(spoolman.uses).toEqual([{ spoolId: 9, body: { use_length: 55 } }])

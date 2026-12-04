@@ -1,0 +1,3 @@
+Ported from bloodf/orca_print_calculator@6c72bfbb161a3f6a34e0a970b5d88d45de6f44cc,
+src/orca_print_calculator/core.py, _atomic_write and save_json.
+Copyright (c) 2026 bloodf. Licensed under the MIT License; see LICENSE.

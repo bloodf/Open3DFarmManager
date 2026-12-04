@@ -1,0 +1,3 @@
+Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
+Sources: src/kobracontrol/connection.py, src/kobracontrol/kobra.py
+Licensed under GPL-3.0-only; see LICENSE in this directory.

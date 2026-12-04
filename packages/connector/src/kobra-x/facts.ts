@@ -126,6 +126,28 @@ function parseBoxes(value: unknown): KobraXAceBoxFact[] | undefined {
   })
 }
 
+/**
+ * The `s` token of an announced upload address, or undefined when the address
+ * cannot be used. Only the token is kept: the announced host, port and path are
+ * never followed. Wire fact: bloodf/OrcaSlicer@d0a76d08d3493352c6c575ee242e2d71356e400e
+ * src/slic3r/Utils/KobraXSession.cpp, `Session::upload`.
+ */
+function parseUploadToken(announced: unknown): string | undefined {
+  // The URL parser drops tabs and newlines, so they are refused first.
+  if (
+    typeof announced !== 'string' ||
+    announced.length > 2048 ||
+    /[\x00-\x20\x7f]/.test(announced)
+  )
+    return undefined
+  const url = URL.parse(announced)
+  if (url?.protocol !== 'http:' && url?.protocol !== 'https:') return undefined
+  const [token, ...others] = url.searchParams.getAll('s')
+  return token && !others.length && /^[A-Za-z0-9_-]{1,256}$/.test(token)
+    ? token
+    : undefined
+}
+
 /** Live facts that gate control decisions. Reports are the only input; nothing is guessed. */
 export function createKobraXFacts() {
   let facts: KobraXFacts = {
@@ -138,6 +160,8 @@ export function createKobraXFacts() {
     boxes: [],
     skippedObjects: [],
   }
+  // Kept out of `facts`, which is handed to observers: this is a credential.
+  let uploadToken: string | undefined
   const listeners = new Set<
     (next: KobraXFacts, previous: KobraXFacts) => void
   >()
@@ -193,6 +217,15 @@ export function createKobraXFacts() {
         }
       }
     }
+    // A report without the field says nothing about the address. A field that
+    // is present and unusable withdraws the earlier token.
+    if (input.type === 'info' && Object.hasOwn(data, 'urls')) {
+      const { urls } = data
+      if (!urls || typeof urls !== 'object' || Array.isArray(urls))
+        uploadToken = undefined
+      else if (Object.hasOwn(urls, 'fileUploadurl'))
+        uploadToken = parseUploadToken(record(urls).fileUploadurl)
+    }
     if (input.type === 'multiColorBox') {
       const boxes = parseBoxes(data.multi_color_box)
       if (boxes) next.boxes = boxes
@@ -208,11 +241,14 @@ export function createKobraXFacts() {
   return {
     report,
     get: () => facts,
+    /** Token of this session's announced upload address. Never log it. */
+    uploadToken: () => uploadToken,
     subscribe(listener: (next: KobraXFacts, previous: KobraXFacts) => void) {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
     reset() {
+      uploadToken = undefined
       facts = { ...facts, infoState: undefined, jobActive: false }
     },
   }

@@ -24,6 +24,8 @@ import {
 } from './queue-collection.ts'
 
 const identifier = z.string().min(1).max(256)
+// The record schema silently omits `__proto__`, so its hold could not be saved.
+const printerIdentifier = identifier.refine((key) => key !== '__proto__')
 /** An uninitialized printer can be cleared after an explicit operator check. */
 export const INITIAL_COLLECTION_ATTEMPT = '0'
 /** Oldest attempts beyond this many collected ones are dropped from the file. */
@@ -61,16 +63,28 @@ const Document = z.strictObject({
     .refine((printers) => Object.keys(printers).length <= 1000),
 })
 
+/** Only a missing file is an empty journal; any other read failure throws. */
+function load(path: string) {
+  let text: string
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    return {
+      version: 1 as const,
+      printers: {} as Record<string, CollectionState>,
+    }
+  }
+  return Document.parse(JSON.parse(text))
+}
+
 /** Durable collection state. Failure to read or write must refuse queue starts. */
 export function openQueueCollectionJournal(
   path: string,
   onRelease?: (printerKey: string) => void,
 ) {
   mkdirSync(dirname(path), { recursive: true })
-  const data = existsSync(path)
-    ? Document.parse(JSON.parse(readFileSync(path, 'utf8')))
-    : { version: 1 as const, printers: {} as Record<string, CollectionState> }
-  let printers: Record<string, CollectionState> = data.printers
+  let printers: Record<string, CollectionState> = load(path).printers
   let failed = false
   function save(next: Record<string, CollectionState>) {
     if (failed) throw new Error('Collection journal unavailable')
@@ -101,7 +115,7 @@ export function openQueueCollectionJournal(
   }
   function read(printer: string): CollectionState {
     if (failed) throw new Error('Collection journal unavailable')
-    identifier.parse(printer)
+    printerIdentifier.parse(printer)
     return Object.hasOwn(printers, printer)
       ? printers[printer]!
       : { attempts: [] }

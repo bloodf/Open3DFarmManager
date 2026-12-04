@@ -73,11 +73,19 @@ function job(args: string[], env = {}) {
     child.once('error', reject)
     child.once('close', resolve)
   })
+  // Progress resets the watchdog; each test still bounds the total run.
+  const timer = setTimeout(() => child.kill('SIGKILL'), 10000)
+  child.stdout!.on('data', () => timer.refresh())
   let recorded = false
   void exited.catch(() => {})
   async function finish() {
-    const code = await exited
-    await reading
+    let code: number | null
+    try {
+      code = await exited
+      await reading
+    } finally {
+      clearTimeout(timer)
+    }
     if (!recorded) {
       resource({ kind: 'child', id: child.pid, state: 'reaped' })
       recorded = true
@@ -194,6 +202,8 @@ async function fixture(signalling = false) {
     throw new Error(certError)
   }
   const sockets = new Set<WsTestSocket>()
+  let sourceProgress = 0.25
+  let sourceTime = 10
   let moonRequests = 0
   const moon = await serveWsTestServer({
     http(request) {
@@ -224,16 +234,26 @@ async function fixture(signalling = false) {
         )
         return
       }
+      if (call.method === 'printer.objects.list') {
+        socket.send(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: call.id,
+            result: { objects: ['webhooks', 'print_stats', 'virtual_sdcard'] },
+          }),
+        )
+        return
+      }
       socket.send(
         JSON.stringify({
           jsonrpc: '2.0',
-          id: 1,
+          id: call.id,
           result: {
-            eventtime: 10,
+            eventtime: sourceTime,
             status: {
               webhooks: { state: 'ready' },
               print_stats: { state: 'printing' },
-              virtual_sdcard: { progress: 0.25 },
+              virtual_sdcard: { progress: sourceProgress },
             },
           },
         }),
@@ -447,6 +467,8 @@ async function fixture(signalling = false) {
       )
     },
     delta() {
+      sourceProgress = 0.75
+      sourceTime = 11
       for (const socket of sockets)
         socket.send(
           JSON.stringify({

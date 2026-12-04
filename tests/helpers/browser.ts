@@ -1,4 +1,30 @@
 import { chromium, type Browser, type LaunchOptions } from '@playwright/test'
+import { closeSync, openSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+
+export function socketSafeTemp(options: LaunchOptions) {
+  const directory = String(options.env?.TMPDIR ?? tmpdir())
+  if (process.platform !== 'linux' || Buffer.byteLength(directory) < 60)
+    return { options, close() {} }
+  // A short alias into the same task-owned directory, not a global /tmp fallback.
+  const fd = openSync(directory, 'r')
+  const path = `/proc/${process.pid}/fd/${fd}`
+  const env: NonNullable<LaunchOptions['env']> = {}
+  for (const [key, value] of Object.entries(process.env))
+    if (value !== undefined) env[key] = value
+  let closed = false
+  return {
+    options: {
+      ...options,
+      env: { ...env, ...options.env, TMPDIR: path, TMP: path, TEMP: path },
+    },
+    close() {
+      if (closed) return
+      closed = true
+      closeSync(fd)
+    },
+  }
+}
 
 export type BrowserOptions = LaunchOptions & {
   browserName?: 'chromium'
@@ -39,7 +65,22 @@ export async function launchBrowser(options?: LaunchOptions): Promise<Browser> {
   const resolved = browserOptions(options)
   const launchOpts: LaunchOptions = { ...resolved }
   delete (launchOpts as { browserName?: unknown }).browserName
-  return chromium.launch(launchOpts)
+  const temp = socketSafeTemp(launchOpts)
+  try {
+    const browser = await chromium.launch(temp.options)
+    const close = browser.close.bind(browser)
+    browser.close = async (options) => {
+      try {
+        await close(options)
+      } finally {
+        temp.close()
+      }
+    }
+    return browser
+  } catch (error) {
+    temp.close()
+    throw error
+  }
 }
 
 /**
@@ -57,7 +98,14 @@ export async function withBrowser<T>(
 ): Promise<T> {
   const launchOpts: LaunchOptions = { ...browserOptions(options) }
   delete (launchOpts as { browserName?: unknown }).browserName
-  const server = await chromium.launchServer(launchOpts)
+  const temp = socketSafeTemp(launchOpts)
+  let server: Awaited<ReturnType<typeof chromium.launchServer>>
+  try {
+    server = await chromium.launchServer(temp.options)
+  } catch (error) {
+    temp.close()
+    throw error
+  }
   try {
     const browser = await chromium.connect(server.wsEndpoint())
     try {
@@ -66,7 +114,11 @@ export async function withBrowser<T>(
       await browser.close()
     }
   } finally {
-    await server.kill()
+    try {
+      await server.kill()
+    } finally {
+      temp.close()
+    }
   }
 }
 

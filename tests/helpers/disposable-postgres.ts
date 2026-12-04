@@ -362,6 +362,8 @@ export function disposablePostgres(
         }
         tempDir = await mkdtemp(join(tmpdir(), 'o3dfm-pg-'))
         dataDir = join(tempDir, 'data')
+        const socketDir = join(tempDir, 's')
+        await mkdir(socketDir, { recursive: true, mode: 0o700 })
         const logDir = join(dataDir, 'log')
         logPath = join(logDir, 'postgresql.log')
         const pgCtlLog = join(tempDir, 'pg_ctl.log')
@@ -433,9 +435,14 @@ unix_socket_directories = ''
             }
           }
 
-          const pgOpts = [`-p ${port}`, `-h 127.0.0.1`, ...remainingOpts].join(
-            ' ',
-          )
+          const pgOpts = [
+            `-p ${port}`,
+            `-h 127.0.0.1`,
+            `-k ${socketDir}`,
+            // TCP fixtures do not need a pathname-limited Unix socket.
+            "-c unix_socket_directories=''",
+            ...remainingOpts,
+          ].join(' ')
 
           await exec(bins.pg_ctl, [
             '-D',

@@ -57,6 +57,10 @@ import {
   findPostgresBin,
 } from '../helpers/disposable-postgres.ts'
 import { vitestPostgresOptions } from '../helpers/vitest-postgres.ts'
+import {
+  loadMigrationCatalog,
+  runMigrations,
+} from '../../scripts/db/migrations.ts'
 
 let postgresReady = false
 try {
@@ -371,6 +375,24 @@ describe.skipIf(!postgresReady)('with PostgreSQL', () => {
     expect(puts).toEqual([f.first, f.second])
 
     // Once the version is gone the copy is an ordinary orphan.
+    await expect(f.remove(version)).rejects.toThrow(
+      'Library version is used by an unresolved print job',
+    )
+    // The relay double records delivery only; persist known terminal outcomes
+    // before testing deletion and retention under the current use guards.
+    await root`INSERT INTO farm.integration_envelopes
+      (cmd_id, app_id, grant_id, farm_id, agent_id, printer_assignment_id,
+       kind, resource_id, required_scope, nonce, wire, issued_at, expires_at, created_at, updated_at)
+      SELECT gen_random_uuid(), j.app_id, j.grant_id, j.farm_id, p.agent_id,
+        j.printer_assignment_id, 'job', j.id, 'jobs:start',
+        translate(substr(encode(uuid_send(j.id), 'base64'), 1, 22), '+/', '-_'),
+        'synthetic completed legacy job fixture', 1, 60001, 1, 1
+      FROM farm.integration_jobs j
+      JOIN farm.printer_assignments p ON p.id = j.printer_assignment_id
+      WHERE j.library_version_id = ${version}`
+    for (const status of ['sending', 'completed'])
+      await root`UPDATE farm.integration_envelopes SET status = ${status}
+        WHERE resource_id IN (SELECT id FROM farm.integration_jobs WHERE library_version_id = ${version})`
     await f.remove(version)
     await f.retention(2 * 3_600_000)
     expect(await f.blobRows(bytes)).toContainEqual({
@@ -442,27 +464,42 @@ describe.skipIf(!postgresReady)('with PostgreSQL', () => {
   })
 
   it('#917: approval refuses a version removed while the job was held', async () => {
-    const f = await farmFixture()
-    const version = await f.uploaded(gcode(`held ${f.farm}`))
-    const submitted = await f.submit(f.near.id, version)
-    if (!submitted.ok) throw new Error(submitted.problem)
-    expect(submitted.job.status).toBe('held')
-    await f.remove(version)
+    // Historical pre-0134 data can contain this race; current guards forbid it.
+    const catalog = await loadMigrationCatalog()
+    const legacy = catalog.findIndex(
+      ({ id }) => id === '0134_library_version_use_guards',
+    )
+    expect(legacy).toBeGreaterThan(0)
+    for (const migration of catalog.slice(legacy).reverse())
+      await runMigrations(root, catalog, {
+        kind: 'down',
+        expectedLastId: migration.id,
+      })
+    try {
+      const f = await farmFixture()
+      const version = await f.uploaded(gcode(`held ${f.farm}`))
+      const submitted = await f.submit(f.near.id, version)
+      if (!submitted.ok) throw new Error(submitted.problem)
+      expect(submitted.job.status).toBe('held')
+      await f.remove(version)
 
-    const approvals = new IntegrationApprovalService({
-      store: new PostgresIntegrationApprovals(api),
-      envelopes: f.sent.envelopes,
-    })
-    expect(
-      await approvals.decide(f.owner, f.farm, submitted.job.id, 'approve'),
-    ).toEqual({ ok: false, problem: 'version-unavailable' })
-    expect(f.sent.issued).toEqual([])
-    const [job] = await root<{ status: string }[]>`
+      const approvals = new IntegrationApprovalService({
+        store: new PostgresIntegrationApprovals(api),
+        envelopes: f.sent.envelopes,
+      })
+      expect(
+        await approvals.decide(f.owner, f.farm, submitted.job.id, 'approve'),
+      ).toEqual({ ok: false, problem: 'version-unavailable' })
+      expect(f.sent.issued).toEqual([])
+      const [job] = await root<{ status: string }[]>`
       SELECT status FROM farm.integration_jobs WHERE id = ${submitted.job.id}`
-    expect(job?.status).toBe('rejected')
-    const [audit] = await root<{ decision: string }[]>`
+      expect(job?.status).toBe('rejected')
+      const [audit] = await root<{ decision: string }[]>`
       SELECT details->>'approvalDecision' AS decision FROM farm.integration_audit
       WHERE resource_id = ${submitted.job.id} AND action = 'approval.decided'`
-    expect(audit?.decision).toBe('version-unavailable')
+      expect(audit?.decision).toBe('version-unavailable')
+    } finally {
+      await runMigrations(root, catalog, { kind: 'up' })
+    }
   })
 })

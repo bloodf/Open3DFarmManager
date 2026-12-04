@@ -18,6 +18,13 @@ export type {
   VentedBoxVertex,
 } from './orca-embedder/embedder-vented-box.ts'
 export {
+  checkPause,
+  pauseText,
+  pauseItems,
+  pauses,
+} from './orca-embedder/embedder-pauses.ts'
+export type { PausePocket, PauseItem } from './orca-embedder/embedder-pauses.ts'
+export {
   from_3mf,
   to_3mf,
   from_config,

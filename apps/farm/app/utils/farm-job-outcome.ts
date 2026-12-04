@@ -2,14 +2,20 @@ import { formatDateTime } from './ui-format.ts'
 import type { PrinterState } from '../../../../packages/farm-protocol/src/state.ts'
 import { formatJobTime } from './farm-job-view.ts'
 
+const outcomeLabels = {
+  completed: 'Concluído',
+  cancelled: 'Cancelado',
+  failed: 'Falhou',
+} as const
+
 export function farmJobOutcome(state: PrinterState) {
   const job = state.lastJob
   if (!job || state.state === 'printing' || state.state === 'paused')
     return undefined
   return {
-    label: { completed: 'Concluído', cancelled: 'Cancelado', failed: 'Falhou' }[
-      job.outcome
-    ],
+    label: Object.hasOwn(outcomeLabels, job.outcome)
+      ? outcomeLabels[job.outcome]
+      : 'Resultado não confirmado',
     filename: job.filename || undefined,
     endedAt:
       job.endedAt <= 8_640_000_000_000_000

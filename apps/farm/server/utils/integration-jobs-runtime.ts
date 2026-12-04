@@ -22,6 +22,8 @@ import { PostgresIntegrationActions } from '../storage/integration-actions-postg
 import { PostgresIntegrationApprovals } from '../storage/integration-approval-postgres.ts'
 import { IntegrationLibraryService } from '../services/integration-library.ts'
 import { PostgresIntegrationLibrary } from '../storage/integration-library-postgres.ts'
+import { IntegrationLibraryDeletionService } from '../services/integration-library-deletion.ts'
+import { PostgresIntegrationLibraryDeletion } from '../storage/integration-library-deletion-postgres.ts'
 
 /** Until the Connector inbox registers itself, envelopes stay queued for `deliverPending`. */
 const noInbox: EnvelopeInbox = { sendToAgentInbox: () => 'no-inbox' }
@@ -183,6 +185,26 @@ export async function integrationJobsRuntime() {
 export async function integrationLibraryRuntime() {
   const runtime = await integrationJobsRuntime()
   return { service: runtime.library }
+}
+
+let deletion:
+  | {
+      pool: ReturnType<typeof postgres>
+      service: IntegrationLibraryDeletionService
+    }
+  | undefined
+
+/** Library version deletion on the integration pool (login of farm_integration_jobs). */
+export async function integrationLibraryDeletionRuntime() {
+  const { pool } = await integrationJobsRuntime()
+  if (deletion?.pool !== pool)
+    deletion = {
+      pool,
+      service: new IntegrationLibraryDeletionService(
+        new PostgresIntegrationLibraryDeletion(pool),
+      ),
+    }
+  return { service: deletion.service }
 }
 
 export async function closeIntegrationJobsRuntime() {

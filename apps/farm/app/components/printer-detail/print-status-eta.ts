@@ -20,6 +20,14 @@ export function printStatusEta(input: {
     Number.isFinite(value) && value <= 365 * 86400
       ? Math.max(0, Math.ceil(value))
       : null
+  const factor = positive(speed) ? speed : 1
+  const slicerLeft = (total: number) => {
+    if (progress !== undefined && progress >= 0 && progress <= 1)
+      return remaining((total * (1 - progress)) / factor)
+    // Without file progress, an exceeded estimate says nothing about the end.
+    const left = total - elapsed * factor
+    return left > 0 ? remaining(left / factor) : null
+  }
   return {
     file:
       positive(elapsed) && positive(progress) && progress <= 1
@@ -27,12 +35,7 @@ export function printStatusEta(input: {
         : null,
     slicer:
       Number.isFinite(elapsed) && elapsed >= 0 && positive(estimatedSeconds)
-        ? remaining(
-            (progress !== undefined && progress >= 0 && progress <= 1
-              ? estimatedSeconds * (1 - progress)
-              : estimatedSeconds - elapsed * (positive(speed) ? speed : 1)) /
-              (positive(speed) ? speed : 1),
-          )
+        ? slicerLeft(estimatedSeconds)
         : null,
     filament:
       positive(elapsed) &&

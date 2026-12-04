@@ -442,6 +442,7 @@ for (const backend of ['moonraker', 'bambu'] as const) {
       let received = Buffer.alloc(0)
       let bytes: () => Buffer
       if (backend === 'moonraker') {
+        let origin = ''
         const server = createServer((req, res) => {
           assert.equal(req.method, 'POST')
           assert.equal(req.url, '/server/files/upload')
@@ -449,7 +450,55 @@ for (const backend of ['moonraker', 'bambu'] as const) {
           req.on('data', (b) => {
             received = Buffer.concat([received, b])
           })
-          req.on('end', () => res.end('{}'))
+          req.on('end', () => {
+            void (async () => {
+              // Moonraker answers a stored upload with 201 and the bare
+              // result, plus a Location header for the stored file.
+              const form = await new Response(new Uint8Array(received), {
+                headers: { 'content-type': req.headers['content-type'] ?? '' },
+              }).formData()
+              const file = form.get('file')
+              if (!(file instanceof File)) {
+                res.writeHead(400).end()
+                return
+              }
+              const content = Buffer.from(await file.arrayBuffer())
+              const checksum = form.get('checksum')
+              if (typeof checksum === 'string' && checksum) {
+                const digest = createHash('sha256')
+                  .update(content)
+                  .digest('hex')
+                if (checksum.toLowerCase() !== digest) {
+                  res.writeHead(422, { 'content-type': 'application/json' })
+                  res.end(
+                    JSON.stringify({
+                      code: 422,
+                      message: 'File checksum mismatch',
+                    }),
+                  )
+                  return
+                }
+              }
+              res.writeHead(201, {
+                'content-type': 'application/json; charset=UTF-8',
+                location: `${origin}/server/files/gcodes/${encodeURIComponent(file.name)}`,
+              })
+              res.end(
+                JSON.stringify({
+                  item: {
+                    root: 'gcodes',
+                    path: file.name,
+                    size: content.byteLength,
+                  },
+                  action: 'create_file',
+                  print_started: false,
+                  print_queued: false,
+                }),
+              )
+            })().catch(() => {
+              if (!res.headersSent) res.writeHead(400).end()
+            })
+          })
         })
         await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
         t.after(
@@ -461,9 +510,10 @@ for (const backend of ['moonraker', 'bambu'] as const) {
         )
         const address = server.address()
         assert.ok(address && typeof address !== 'string')
+        origin = `http://127.0.0.1:${address.port}`
         target = {
           backend,
-          origin: `http://127.0.0.1:${address.port}`,
+          origin,
           apiKey: 'fixture-secret',
         }
         bytes = () => received

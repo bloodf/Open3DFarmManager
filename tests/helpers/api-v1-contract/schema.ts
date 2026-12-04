@@ -158,3 +158,19 @@ export function validateValue(
       if (!evaluated.has(key)) out.push(`${path}.${key}: undocumented field`)
   return out
 }
+
+/**
+ * Violations of a response body against its media type's schema. A body that is
+ * not JSON passes only a schema that declares `type: string, format: binary`,
+ * and its text must then satisfy that schema.
+ */
+export function validateContent(
+  schema: Schema,
+  body: { text: string; json: unknown },
+): string[] {
+  if (body.json !== undefined) return validateValue(schema, body.json)
+  const { type, format } = deref(schema)
+  if (type !== 'string' || format !== 'binary' || body.text === '')
+    return ['body is not JSON']
+  return validateValue(schema, body.text)
+}

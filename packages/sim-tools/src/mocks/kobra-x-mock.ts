@@ -861,6 +861,9 @@ export async function startKobraXMock(
       },
       urls: {
         ...(announcedFlvUrl() ? { rtspUrl: announcedFlvUrl() } : {}),
+        // The address of this mock's own upload endpoint, as the printer
+        // announces it: its current HTTP port and the upload token.
+        fileUploadurl: `http://127.0.0.1:${httpPort}/gcode_upload?s=${token}`,
       },
       temp: { ...tempState },
       ...(accessories.fan ? { fan_speed_pct: fanSpeedPct } : {}),

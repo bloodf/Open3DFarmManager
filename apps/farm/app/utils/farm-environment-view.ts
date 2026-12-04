@@ -19,41 +19,52 @@ export interface FarmEnvironmentView {
   light?: FarmLightItem
 }
 
+// Same limits as PrinterState. Anything else is an unknown reading and is left
+// out, so it is never shown as a percentage or as a switched-off light.
+function isFanPercent(value: number | undefined): value is number {
+  return (
+    value !== undefined && Number.isInteger(value) && value >= 0 && value <= 100
+  )
+}
+
 export function farmEnvironmentView(
   fans: PrinterState['fans'],
   light: PrinterState['light'],
 ): FarmEnvironmentView | undefined {
   const fanItems: FarmFanItem[] = []
 
-  if (fans?.part !== undefined) {
+  const part = fans?.part
+  if (isFanPercent(part)) {
     fanItems.push({
       id: 'part',
       label: 'Ventilador da peça',
-      percent: fans.part,
-      percentLabel: `${fans.part}%`,
+      percent: part,
+      percentLabel: `${part}%`,
     })
   }
 
-  if (fans?.aux !== undefined) {
+  const aux = fans?.aux
+  if (isFanPercent(aux)) {
     fanItems.push({
       id: 'aux',
       label: 'Ventilador auxiliar',
-      percent: fans.aux,
-      percentLabel: `${fans.aux}%`,
+      percent: aux,
+      percentLabel: `${aux}%`,
     })
   }
 
-  if (fans?.chamber !== undefined) {
+  const chamber = fans?.chamber
+  if (isFanPercent(chamber)) {
     fanItems.push({
       id: 'chamber',
       label: 'Ventilador da câmara',
-      percent: fans.chamber,
-      percentLabel: `${fans.chamber}%`,
+      percent: chamber,
+      percentLabel: `${chamber}%`,
     })
   }
 
   let lightItem: FarmLightItem | undefined
-  if (light?.chamber !== undefined) {
+  if (typeof light?.chamber === 'boolean') {
     lightItem = {
       id: 'chamber',
       label: 'Luz da câmara',

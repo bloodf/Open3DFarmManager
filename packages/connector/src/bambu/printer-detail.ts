@@ -252,6 +252,9 @@ export function buildBambuExtrude(
   if (!parsed.success || parsed.data.action !== 'extrude')
     throw new BambuDetailRefused('invalid-command')
   const { tool, length_mm, feed } = parsed.data.args
+  // The wire keeps three decimals: a length that prints as E0 is no move.
+  const length = trim(length_mm)
+  if (Number(length) === 0) throw new BambuDetailRefused('invalid-command')
   if (tool !== 0) throw new BambuDetailRefused('unsupported-action')
   const temperature = typeof nozzleC === 'number' ? nozzleC : undefined
   if (
@@ -261,10 +264,7 @@ export function buildBambuExtrude(
     temperature > BAMBU_MAX_EXTRUDE_C
   )
     throw new BambuDetailRefused('state')
-  return gcodeLine(
-    `M83\nG1 E${trim(length_mm)} F${Math.round(feed)}\nM82`,
-    sequenceId,
-  )
+  return gcodeLine(`M83\nG1 E${length} F${Math.round(feed)}\nM82`, sequenceId)
 }
 
 const TUNING_ONLY =

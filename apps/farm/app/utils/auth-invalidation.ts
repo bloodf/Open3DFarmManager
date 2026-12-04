@@ -26,7 +26,10 @@ export function notifyAuthInvalidation() {
 
 export function listenForAuthInvalidation(invalidate: () => void) {
   if (typeof window === 'undefined') return () => {}
-  window.addEventListener(eventName, invalidate)
+  // A listener per subscription: EventTarget merges repeated callbacks, which
+  // would let one disposer silence the others. Callers get no event data.
+  const onInvalidated = () => invalidate()
+  window.addEventListener(eventName, onInvalidated)
   let channel: BroadcastChannel | undefined
   try {
     channel = new BroadcastChannel(channelName)
@@ -37,7 +40,7 @@ export function listenForAuthInvalidation(invalidate: () => void) {
     // Same-window events and focus revalidation remain available.
   }
   return () => {
-    window.removeEventListener(eventName, invalidate)
+    window.removeEventListener(eventName, onInvalidated)
     if (channel) {
       channel.onmessage = null
       closeChannel(channel)

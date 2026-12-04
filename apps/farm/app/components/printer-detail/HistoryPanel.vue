@@ -74,17 +74,15 @@ const totalRows = computed(() => [
             <dd>{{ value }}</dd>
           </div>
         </dl>
-        <p v-if="!rows.length" role="status">
-          Nenhum trabalho finalizado registrado.
-        </p>
+        <p v-if="!rows.length" role="status">Nenhum trabalho registrado.</p>
         <template v-else>
           <div
             class="history-scroll"
             role="region"
-            aria-label="Tabela de trabalhos finalizados"
+            aria-label="Tabela de trabalhos da impressora"
             tabindex="0"
           >
-            <table aria-label="Trabalhos finalizados desta impressora">
+            <table aria-label="Trabalhos da impressora">
               <thead>
                 <tr>
                   <th scope="col">Arquivo</th>

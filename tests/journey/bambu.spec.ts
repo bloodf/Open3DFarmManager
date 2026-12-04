@@ -12,6 +12,7 @@ import {
   expectCameraFrames,
   expectRtspsCameraFrames,
 } from './discovery-page.ts'
+import { recordJourneyDiagnostics } from './journey-diagnostics.ts'
 
 type BambuSim = Awaited<ReturnType<typeof startBambuSimulator>>
 const FILE = 'jornada-bambu.gcode'
@@ -300,45 +301,93 @@ if (journeyEnabled())
       harness = undefined
     })
 
-    test('exibe e limpa alertas Bambu LAN simulados no navegador', async () => {
+    test('exibe e limpa alertas Bambu LAN simulados no navegador', async ({}, testInfo) => {
       const journey = started()
       const page = journey.ownerPage
+      const diagnostics = recordJourneyDiagnostics()
+      diagnostics.watch('owner', page)
+      const navigation: { event: string; pathname: string }[] = []
+      let requestFailures = 0
+      const recordNavigation = (event: string) => {
+        let pathname = ''
+        try {
+          pathname = new URL(page.url()).pathname
+        } catch {
+          // Keep the event while omitting an unavailable pathname.
+        }
+        navigation.push({ event, pathname })
+        if (navigation.length > 20) navigation.shift()
+      }
+      const onFrameNavigated = (frame: import('@playwright/test').Frame) => {
+        if (frame === page.mainFrame()) recordNavigation('mainframe-navigation')
+      }
+      const onRequestFailed = () => {
+        requestFailures++
+      }
+      page.on('framenavigated', onFrameNavigated)
+      page.on('requestfailed', onRequestFailed)
+      const attachNavigation = async () => {
+        try {
+          await testInfo.attach('bambu-navigation.json', {
+            body: JSON.stringify({ navigation, requestFailures }, null, 2),
+            contentType: 'application/json',
+          })
+        } catch {
+          // Diagnostic failure must not mask the journey failure.
+        }
+      }
       journey.setTelemetryUpload(false)
-      await page.goto(
-        journey.origin +
-          '/impressoras/' +
-          encodeURIComponent(journey.printerKey),
-        { waitUntil: 'domcontentloaded' },
-      )
-      const alerts = page.getByRole('status', { name: 'Alertas Bambu Lab' })
-      await expect(alerts).toBeAttached({ timeout: 60_000 })
-      await expect(
-        page.getByRole('heading', { name: 'Alertas da impressora' }),
-      ).toBeVisible()
-      await expect(alerts).toHaveText('Nenhum alerta informado.')
-      await page.getByRole('tab', { name: 'Arquivos' }).click()
-      await expect(alerts).toBeVisible()
-      const commandCount = simulator().requests.length
-      const running = page.getByText('Imprimindo', { exact: true }).first()
-      await expect(running).toBeVisible()
+      try {
+        recordNavigation('start')
+        await page.goto(
+          journey.origin +
+            '/impressoras/' +
+            encodeURIComponent(journey.printerKey),
+          { waitUntil: 'domcontentloaded' },
+        )
+        const alerts = page.getByRole('status', { name: 'Alertas Bambu Lab' })
+        await expect(alerts).toBeAttached({ timeout: 60_000 })
+        simulator().control.setAlarmReport({ print_error: 0, hms: [] })
+        await expect(
+          page.getByRole('heading', { name: 'Alertas da impressora' }),
+        ).toBeVisible()
+        await expect(alerts).toHaveText('Nenhum alerta informado.')
+        recordNavigation('before-timelapse-tab-click')
+        await page.getByRole('tab', { name: 'Timelapse' }).click()
+        await expect(alerts).toBeVisible()
+        const commandCount = simulator().requests.length
+        const running = page.getByText(/^Imprimindo(?: — .+)?$/).first()
+        await expect(running).toBeVisible()
 
-      simulator().control.setAlarmReport({
-        print_error: 0x03008005,
-        hms: [{ attr: 0x07002100, code: 0x00020004 }],
-      })
-      await expect(alerts).toHaveText(
-        'Erro de impressão: 0300-8005. Códigos HMS informados: 0700-2100-0002-0004.',
-      )
-      await expect(running).toBeVisible()
+        simulator().control.setAlarmReport({
+          print_error: 0x03008005,
+          hms: [{ attr: 0x07002100, code: 0x00020004 }],
+        })
+        await expect(alerts).toHaveText(
+          'Erro de impressão: 0300-8005. Códigos HMS informados: 0700-2100-0002-0004.',
+        )
+        await expect(running).toBeVisible()
 
-      simulator().control.setAlarmReport({ print_error: 0 })
-      await expect(alerts).toHaveText(
-        'Códigos HMS informados: 0700-2100-0002-0004.',
-      )
-      simulator().control.setAlarmReport({ hms: [] })
-      await expect(alerts).toHaveText('Nenhum alerta informado.')
-      await expect(running).toBeVisible()
-      expect(simulator().requests).toHaveLength(commandCount)
+        simulator().control.setAlarmReport({ print_error: 0 })
+        await expect(alerts).toHaveText(
+          'Códigos HMS informados: 0700-2100-0002-0004.',
+        )
+        simulator().control.setAlarmReport({ hms: [] })
+        await expect(alerts).toHaveText('Nenhum alerta informado.')
+        await expect(running).toBeVisible()
+        expect(simulator().requests).toHaveLength(commandCount)
+      } catch (error) {
+        await attachNavigation()
+        try {
+          await diagnostics.attach(testInfo)
+        } catch {
+          // Diagnostic failure must not mask the journey failure.
+        }
+        throw error
+      } finally {
+        page.off('framenavigated', onFrameNavigated)
+        page.off('requestfailed', onRequestFailed)
+      }
     })
 
     test('AMS telemetry across reconnect', async () => {

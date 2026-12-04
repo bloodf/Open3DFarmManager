@@ -59,3 +59,24 @@ export function farmLocation(
 ) {
   return { path, query: { ...query, ...(farmId ? { farm: farmId } : {}) } }
 }
+
+/** Location for a shell navigation link. Only an absent farm query takes the
+ * implicit farm. An explicit one stays explicit, so the destination cannot
+ * select the sole membership: text is kept as requested, and any other value
+ * (bare or repeated key) becomes empty. The current route decides the farm,
+ * never the caller's query. */
+export function farmNavigationLocation(
+  path: string,
+  requested: unknown,
+  implicitFarmId: string | undefined,
+  query: Record<string, string> = {},
+) {
+  const { farm: _ignored, ...rest } = query
+  const farm =
+    requested === undefined
+      ? implicitFarmId
+      : typeof requested === 'string'
+        ? requested
+        : ''
+  return { path, query: farm === undefined ? rest : { ...rest, farm } }
+}

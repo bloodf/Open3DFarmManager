@@ -1,4 +1,29 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
+import { Configuration, discovery } from 'openid-client'
+import {
+  oidcConfiguration,
+  resetOidcConfiguration,
+} from '../../apps/farm/server/utils/oidc-client.ts'
+import { signInProvidersGooglePut } from '../../apps/farm/server/services/sign-in-providers.ts'
+import type { RequestEvent } from 'nuxt/server'
+
+const settingsBoundary = vi.hoisted(() => ({ runtime: vi.fn() }))
+vi.mock('nuxt/server', () => ({
+  createError: (input: { status: number; message: string }) =>
+    Object.assign(new Error(input.message), input),
+}))
+vi.mock('../../apps/farm/server/utils/auth/runtime.ts', () => ({
+  authRuntime: settingsBoundary.runtime,
+}))
+vi.mock('../../apps/farm/server/services/authenticated-session.ts', () => ({
+  authenticatedSession: async () => ({ accountId: 'owner-1' }),
+  mutation: () => {},
+  limit: async () => {},
+}))
+vi.mock('openid-client', async (original) => {
+  const actual = await original<typeof import('openid-client')>()
+  return { ...actual, discovery: vi.fn<typeof actual.discovery>() }
+})
 import { redact } from '../../packages/shared/src/log.ts'
 import {
   GOOGLE_PROVIDER_PRESET,
@@ -167,4 +192,94 @@ test('admin cannot enable Google without a stored secret', async () => {
     enabled: false,
     reason: 'disabled',
   })
+})
+
+test('OIDC configuration changes when the actual secret rotates', async () => {
+  resetOidcConfiguration()
+  const config = new Configuration(
+    { issuer: GOOGLE_PROVIDER_PRESET.issuer },
+    'client',
+  )
+  const discover = vi.mocked(discovery)
+  discover.mockReset().mockResolvedValue(config)
+  const settings = {
+    issuer: GOOGLE_PROVIDER_PRESET.issuer,
+    clientId: 'client',
+    clientSecret: 'first-secret',
+    redirectUri: ORIGIN + GOOGLE_PROVIDER_PRESET.redirectPath,
+    origin: ORIGIN,
+  }
+  const first = oidcConfiguration(settings)
+  expect(oidcConfiguration({ ...settings })).toBe(first)
+  await first
+  const rotated = oidcConfiguration({
+    ...settings,
+    clientSecret: 'rotated-secret',
+  })
+  expect(rotated).not.toBe(first)
+  await rotated
+  expect(discover).toHaveBeenCalledTimes(2)
+  expect(discover.mock.calls[0]?.[2]).toBe('first-secret')
+  expect(discover.mock.calls[1]?.[2]).toBe('rotated-secret')
+  resetOidcConfiguration()
+})
+
+test('only a successful admin settings write resets discovered configuration', async () => {
+  resetOidcConfiguration()
+  const discover = vi.mocked(discovery)
+  discover
+    .mockReset()
+    .mockResolvedValue(
+      new Configuration({ issuer: GOOGLE_PROVIDER_PRESET.issuer }, 'client'),
+    )
+  const settings = {
+    issuer: GOOGLE_PROVIDER_PRESET.issuer,
+    clientId: 'client',
+    clientSecret: 'stored-secret',
+    redirectUri: ORIGIN + GOOGLE_PROVIDER_PRESET.redirectPath,
+    origin: ORIGIN,
+  }
+  const cached = oidcConfiguration(settings)
+  await cached
+  const provider = googlePublicView({
+    origin: ORIGIN,
+    enabled: true,
+    clientId: 'client',
+    hasClientSecret: true,
+  })
+  const adminPut = vi.fn(async (): Promise<typeof provider | null> => provider)
+  settingsBoundary.runtime.mockReturnValue({
+    origin: ORIGIN,
+    signInProviders: { adminGet: async () => provider, adminPut },
+  })
+  const event = () =>
+    ({
+      req: new Request(ORIGIN + '/api/settings/sign-in-providers/google', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', origin: ORIGIN },
+        body: JSON.stringify({
+          enabled: true,
+          clientId: 'client.apps.googleusercontent.com',
+        }),
+      }),
+      res: { headers: new Headers() },
+    }) as RequestEvent
+  adminPut.mockRejectedValueOnce(new Error('storage unavailable'))
+  await expect(signInProvidersGooglePut(event())).rejects.toThrow(
+    'storage unavailable',
+  )
+  expect(oidcConfiguration(settings)).toBe(cached)
+  adminPut.mockResolvedValueOnce(null)
+  await expect(signInProvidersGooglePut(event())).rejects.toMatchObject({
+    status: 400,
+  })
+  expect(oidcConfiguration(settings)).toBe(cached)
+  await expect(signInProvidersGooglePut(event())).resolves.toEqual({
+    provider,
+  })
+  const refreshed = oidcConfiguration(settings)
+  expect(refreshed).not.toBe(cached)
+  await refreshed
+  expect(discover).toHaveBeenCalledTimes(2)
+  resetOidcConfiguration()
 })

@@ -186,6 +186,14 @@ const problems = {
   unsupported: [422, 'Ação não suportada por esta impressora.'],
   'device-stale': [409, 'Leitura do dispositivo desatualizada.'],
   'device-not-ready': [409, 'Dispositivo não está pronto.'],
+  'library-version-in-use': [
+    409,
+    'A versão está em uso por um trabalho de impressão ativo ou com resultado incerto.',
+  ],
+  'metadata-revision-stale': [
+    409,
+    'Os metadados do item mudaram. Leia o item novamente.',
+  ],
   'idempotency-key-reused': [
     409,
     'Chave de idempotência já usada com outra solicitação.',
@@ -342,6 +350,31 @@ const policies: RoutePolicy[] = [
     scopes: ['library:write'],
   },
   { method: 'GET', path: /^\/library\/[^/]+$/, scopes: ['library:read'] },
+  {
+    method: 'GET',
+    path: /^\/library\/[^/]+\/metadata$/,
+    scopes: ['library:read'],
+  },
+  {
+    method: 'GET',
+    path: /^\/library\/[^/]+\/versions$/,
+    scopes: ['library:read'],
+  },
+  {
+    method: 'PATCH',
+    path: /^\/library\/[^/]+\/metadata$/,
+    scopes: ['library:write'],
+  },
+  {
+    method: 'GET',
+    path: /^\/library\/versions\/[^/]+\/thumbnail$/,
+    scopes: ['library:read'],
+  },
+  {
+    method: 'DELETE',
+    path: /^\/library\/items\/[^/]+\/versions\/[^/]+$/,
+    scopes: ['library:write'],
+  },
   {
     method: 'GET',
     path: /^\/jobs\/[^/]+\/(eligibility|plate)$/,

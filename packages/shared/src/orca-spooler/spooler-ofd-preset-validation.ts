@@ -27,10 +27,20 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-// Python float accepts decimal/exponent syntax and surrounding whitespace, but not JS hex or empty strings.
+// Python float accepts Unicode decimal digits and single underscores between digits.
 function finite(text: string): boolean {
-  const number = text.replace(/%+$/, '').trim()
-  return /^[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)$/.test(number) && Number.isFinite(Number(number))
+  const trimmed = text.replace(/%+$/, '').replace(/^[\p{White_Space}\x1c-\x1f]+|[\p{White_Space}\x1c-\x1f]+$/gu, '')
+  const normalized = Array.from(trimmed, (char) => {
+    if (!/\p{Decimal_Number}/u.test(char)) return char
+    const point = char.codePointAt(0)
+    if (point === undefined) return char
+    let start = point
+    while (start > 0 && /\p{Decimal_Number}/u.test(String.fromCodePoint(start - 1))) start--
+    return String((point - start) % 10)
+  }).join('')
+  const digits = '[0-9](?:_?[0-9])*'
+  const decimal = new RegExp(`^[+-]?(?:${digits}(?:\\.(?:${digits})?)?|\\.${digits})(?:[eE][+-]?${digits})?$`)
+  return decimal.test(normalized) && Number.isFinite(Number(normalized.replace(/_/g, '')))
 }
 
 /** Validate a supplied OFD preset and return only supported values, without converting units. */
@@ -40,7 +50,7 @@ export function prepareOfdPreset(input: { profile: unknown, preset: unknown, par
     return { kind: 'refused', reason: 'Perfil OFD inválido: informe nome e perfil pai.' }
   if (!record(preset)) return { kind: 'refused', reason: 'O arquivo OFD não contém um preset.' }
   const name = preset.name
-  if (typeof name !== 'string' || name !== profile.profile_name || !name.endsWith(' (OFD)') || /[\x00-\x1f\\/:*?"<>|;@]/.test(name) || name.length > 120 || /^[ .]|[ .]$/.test(name))
+  if (typeof name !== 'string' || name !== profile.profile_name || !name.endsWith(' (OFD)') || /[\x00-\x1f\\/:*?"<>|;@]/.test(name) || Array.from(name).length > 120 || /^[ .]|[ .]$/.test(name))
     return { kind: 'refused', reason: 'Nome do preset OFD inválido ou diferente do índice.' }
   if (preset.inherits !== profile.inherits) return { kind: 'refused', reason: 'O perfil pai é diferente do índice OFD.' }
   if (parents !== undefined) {

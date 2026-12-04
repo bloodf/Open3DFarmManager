@@ -19,6 +19,16 @@ describe('OFD preset preparation', () => {
     expect(prepareOfdPreset({ profile, preset: { ...preset, inherits: 'Other' } }).kind).toBe('refused')
     expect(prepareOfdPreset({ profile, preset: { ...preset, name: '../bad (OFD)' } }).kind).toBe('refused')
   })
+  it('matches Python finite numeric syntax including Unicode digits and separators', () => {
+    expect(prepareOfdPreset({ profile, preset: { name: profile.profile_name, inherits: profile.inherits, filament_cost: ['1_000', '١٢.٣', '１２.５', '+１e２', '1%%', ' 1_2 '] } })).toEqual({ kind: 'prepared', values: { filament_cost: ['1_000', '١٢.٣', '１２.５', '+１e２', '1%%', ' 1_2 '] } })
+    for (const value of ['1__0', '1%  ', '1e999', '0x10', '\ufeff1']) {
+      expect(prepareOfdPreset({ profile, preset: { name: profile.profile_name, inherits: profile.inherits, filament_cost: [value] } }).kind).toBe('refused')
+    }
+  })
+  it('counts Unicode characters in preset names as Python does', () => {
+    const name = `${'😀'.repeat(114)} (OFD)`
+    expect(prepareOfdPreset({ profile: { ...profile, profile_name: name }, preset: { name, inherits: profile.inherits } })).toEqual({ kind: 'prepared', values: {} })
+  })
   it('selects exact IDs rather than colliding sanitized filenames and refuses duplicates', () => {
     expect(prepareCachedOfdPreset({ profile, snapshots: [{ id: 'pla_1', preset: null }, { id: 'pla/1', preset }] }).kind).toBe('prepared')
     expect(prepareCachedOfdPreset({ profile, snapshots: [] })).toEqual({ kind: 'refused', reason: 'O preset ainda não foi fornecido.' })

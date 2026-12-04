@@ -47,8 +47,14 @@ export function describeLegacyBody(
   try {
     if (JSON.parse(raw) === null) out.jsonNull = true
   } catch {
-    const failure = pyJsonDecodeError(raw)
-    if (failure) out.error = failure.msg
+    try {
+      const failure = pyJsonDecodeError(raw)
+      if (failure) out.error = failure.msg
+    } catch (error) {
+      // The decoder recurses, so very deep nesting overflows the stack. The
+      // body is still invalid JSON; it just has no decode message.
+      if (!(error instanceof RangeError)) throw error
+    }
   }
   return out
 }

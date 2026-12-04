@@ -33,7 +33,6 @@ Tests use synthetic source-derived values, not hardware captures.
 Subscription compatibility: declared U1 printers request `state`,
 `nozzle_volume_type`, and `pressure_advance` for each of the four extruder
 objects, in addition to the existing `temperature` and `target` fields.
-These explicit fields are required for the read-only toolhead projection;
-an assertion that requires the old two-field list must account for this
-extension. Generic Moonraker printers do not opt into these U1 objects.
+These explicit fields are required for the read-only toolhead projection.
+Generic Moonraker printers do not opt into these U1 objects.
 The extra fields do not authorize uploads, commands, or firmware changes.

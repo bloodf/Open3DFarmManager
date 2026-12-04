@@ -9,7 +9,11 @@ export interface IntegrationRateLimitConfig {
 
 function configuredLimit(value: unknown, fallback: number) {
   if (value === undefined || value === null || value === '') return fallback
-  const limit = typeof value === 'number' ? value : Number(value)
+  // Env overrides can arrive as booleans or arrays, which Number() would coerce.
+  const limit =
+    typeof value === 'number' || typeof value === 'string'
+      ? Number(value)
+      : Number.NaN
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000_000)
     throw new Error(
       'Integration rate limits must be integers from 1 to 1000000.',

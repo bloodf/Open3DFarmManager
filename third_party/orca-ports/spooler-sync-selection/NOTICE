@@ -1,0 +1,7 @@
+Spooler
+Copyright (C) 2026 Dan J Moore
+Copyright (C) 2026 Heitor Ramon Ribeiro and Spooler contributors
+Source: plugin/spooler/spoolman_sync.py and plugin/spooler/filament_profiles.py
+Repository: https://github.com/bloodf/spooler
+Commit: 084e3da36b57d3cbe24fe173d6a4cb448cba7030
+License: GPL-3.0-only. See LICENSE in this directory.

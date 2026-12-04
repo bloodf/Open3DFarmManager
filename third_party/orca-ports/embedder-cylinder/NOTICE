@@ -1,0 +1,3 @@
+Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
+Source: src/embedder/geometry.py (cylinder_mesh and triangle_normal)
+Licensed under GPL-3.0; see LICENSE in this directory.

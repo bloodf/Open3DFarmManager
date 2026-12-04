@@ -39,6 +39,12 @@ const invalid = (input: unknown) => ({
 const LAST_MS = 253_402_300_799_999
 /** Largest instant a JS `Date` can hold. */
 const DATE_MAX_MS = 8_640_000_000_000_000
+const NON_FINITE = [
+  Number.POSITIVE_INFINITY,
+  Number.NEGATIVE_INFINITY,
+  Number.NaN,
+  '9'.repeat(400),
+]
 
 describe('Spoolman legacy numeric coercion', () => {
   it.each([
@@ -132,14 +138,12 @@ describe('Spoolman legacy datetime coercion', () => {
     })
   })
 
-  it.each([
-    Number.POSITIVE_INFINITY,
-    Number.NEGATIVE_INFINITY,
-    Number.NaN,
-    '9'.repeat(400),
-  ])('rejects the non-finite timestamp %j', (input) => {
-    expect(asDateTime(loc, input)).toEqual(tooLate(input))
-  })
+  it.each(NON_FINITE)(
+    'rejects the non-finite timestamp %s with the after-9999 message',
+    (input) => {
+      expect(asDateTime(loc, input)).toEqual(tooLate(input))
+    },
+  )
 
   it.each([
     [LAST_MS + 1, LAST_MS + 1],
@@ -149,8 +153,7 @@ describe('Spoolman legacy datetime coercion', () => {
   ])('accepts %j, which a Date can still format', (input, expected) => {
     const checked = asDateTime(loc, input)
     expect(checked).toEqual({ ok: true, value: expected })
-    if (checked.ok)
-      expect(() => spoolmanDateTime(checked.value)).not.toThrow()
+    if (checked.ok) expect(() => spoolmanDateTime(checked.value)).not.toThrow()
   })
 
   it.each([

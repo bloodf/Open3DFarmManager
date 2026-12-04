@@ -1,0 +1,44 @@
+Spooler - Spoolman inventory for OrcaSlicer, a fork of Spoolio
+Copyright (C) 2026 Dan J Moore
+Copyright (C) 2026 Heitor Ramon Ribeiro and Spooler contributors
+SPDX-License-Identifier: GPL-3.0-only
+Ported from bloodf/spooler@084e3da36b57d3cbe24fe173d6a4cb448cba7030
+Source: plugin/spooler/sources.py (list_key, listed_put, listed_get)
+
+Pure adapter: listKey, listedPut and listedGet take source identity, archived
+boolean, prior memory, persisted JSON snapshot, epoch read time and persisted
+mtime explicitly. No settings, clocks, file access, network or mutable module
+state. SHA-256 uses the Node standard library's deterministic createHash;
+browser/runtime integration remains pending. A persist plan is data only;
+callers own durability and error handling. A plan does not assert a write.
+
+The exact upstream digest excludes farm. A required farm namespace wraps both
+memory and persistence so equal source digests cannot cross farms. The origin
+is not copied to returned snapshots. No normalization is applied to the origin.
+Memory wins over persistence. A persisted hydration filters non-object entries
+and clears sig, so the next put requests persistence even for identical rows.
+Refused updates and cache misses preserve validated last-good prior memory.
+Malformed prior memory is refused rather than used as a fallback. A mismatch
+never replaces prior memory. There is no spool-ID merge or automatic retry.
+
+Canonical spool JSON sorts Unicode code points and escapes non-ASCII UTF-16
+units, matching Python json.dumps(sort_keys=True, separators=(',', ':')) for
+the supported JSON numeric domain. JS cannot represent Python int/float type
+identity: integral JS numbers serialize as Python integers, negative zero as
+-0.0. Nonfinite numbers and unsafe integers are refused. Python-only arbitrary
+precision integers and distinctions such as 1 versus 1.0 are outside this
+adapter's JSON domain; no full Python-object parity is claimed.
+
+Bounds: origin 4096 UTF-16 units, farm 256; snapshot 20000 visited nodes,
+16 nesting levels, 1000 entries per array/object, and 1048576 total string/key
+UTF-16 units. Plain JSON objects/arrays only; cycles, accessors, sparse arrays,
+functions and non-JSON values are refused. This API accepts inert JSON data,
+not hostile Proxy objects. Snapshots are cloned before use. No host callbacks.
+
+Tests contain literal SHA-256 vectors derived independently with Python's
+hashlib and json.dumps from the pinned formulas. Tests cover identity, archived
+mode, canonical signatures, memory-first decisions, hydration, persistence
+suppression, farm/source separation, malformed and bounded inputs. They do not
+claim UI/runtime, I/O or full Python object parity. Existing equivalents were
+searched before implementation; no cache-state equivalent was present. Gortex
+query was blocked by the unbound linked-worktree view; bounded rg was used.

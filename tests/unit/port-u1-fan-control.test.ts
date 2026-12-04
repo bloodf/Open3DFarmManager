@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Tests for the U1 fan port (packages/connector/src/moonraker/orca-u1-fans.ts,
 // ported from bloodf/u1control@9a3e3e0f612c34488e9dee7792e705d7a7335bee).
-// Every fixture here is made up and in-process (loopback port 0); nothing was
-// captured from, or reaches, a physical printer.
+// Every fixture here is made up and in-process: the real driver, the real
+// object detection and the real router run against a fake `ws` transport, so
+// nothing listens, nothing is simulated and no printer, service or network is
+// reached.
 import { afterEach, describe, expect, it } from 'vitest'
-import { pauseFixture } from '../../packages/connector/test/moonraker-pause-fixture.ts'
+import { beforeEach, vi } from 'vitest'
+import { DriverRefusalError } from '../../packages/connector/src/control/driver-refusal.ts'
 import { createPrinterBindingRegistry } from '../../packages/connector/src/control/printer-binding.ts'
 import { buildMoonrakerCommand } from '../../packages/connector/src/moonraker/commands.ts'
 import {
@@ -28,7 +31,90 @@ import { declareSnapmakerU1Printers } from '../../packages/connector/src/moonrak
 import { createPauseDriverRouter } from '../../packages/connector/src/runtime/pause-driver-router.ts'
 import type { ExtendedControlAction } from '../../packages/farm-protocol/src/control-actions.ts'
 
+interface FakeRequest {
+  id: number
+  method: string
+  params?: { objects?: Record<string, string[]>; script?: string }
+}
+
+interface FakeSocket {
+  readonly frames: string[]
+  readonly requests: FakeRequest[]
+  readyState: number
+  terminated: boolean
+  reply(result: unknown, id: number): void
+}
+
+type Responder = (request: FakeRequest, socket: FakeSocket) => void
+
+const harness = vi.hoisted(() => ({
+  sockets: [] as FakeSocket[],
+  onRequest: null as Responder | null,
+}))
+
+/**
+ * A fake transport that records every frame the driver, the object detection
+ * and the router write, and never opens a socket. The modules under test build
+ * their own `ws` client, so the mock replaces that module for this file only.
+ */
+vi.mock('ws', async () => {
+  const { EventEmitter } = await import('node:events')
+  class FakeWebSocket extends EventEmitter {
+    static readonly CONNECTING = 0
+    static readonly OPEN = 1
+    static readonly CLOSING = 2
+    static readonly CLOSED = 3
+    readyState = FakeWebSocket.CONNECTING
+    bufferedAmount = 0
+    terminated = false
+    readonly frames: string[] = []
+    readonly requests: FakeRequest[] = []
+    constructor(_url?: unknown, _options?: unknown) {
+      super()
+      harness.sockets.push(this as unknown as FakeSocket)
+      queueMicrotask(() => {
+        if (this.terminated) return
+        this.readyState = FakeWebSocket.OPEN
+        this.emit('open')
+      })
+    }
+    send(data: unknown, _options: unknown, callback?: (error?: Error) => void) {
+      const frame = String(data)
+      if (this.terminated) {
+        callback?.(new Error('Transport closed'))
+        return
+      }
+      this.frames.push(frame)
+      const request = JSON.parse(frame) as FakeRequest
+      this.requests.push(request)
+      queueMicrotask(() => {
+        if (this.terminated) return
+        callback?.()
+        harness.onRequest?.(request, this as unknown as FakeSocket)
+      })
+    }
+    reply(result: unknown, id: number) {
+      this.emit(
+        'message',
+        Buffer.from(JSON.stringify({ jsonrpc: '2.0', id, result }), 'utf8'),
+        false,
+      )
+    }
+    terminate() {
+      if (this.terminated) return
+      this.terminated = true
+      this.readyState = FakeWebSocket.CLOSED
+      queueMicrotask(() => this.emit('close'))
+    }
+  }
+  return { default: FakeWebSocket, WebSocket: FakeWebSocket }
+})
+
 const withdrawals: (() => void)[] = []
+beforeEach(() => {
+  harness.sockets.length = 0
+  harness.onRequest = null
+})
 afterEach(() => {
   for (const withdraw of withdrawals.splice(0)) withdraw()
 })
@@ -307,6 +393,69 @@ describe('U1 set_fan through the Moonraker driver', () => {
   let monotonic = 0
   const clock = { monotonicNow: () => (monotonic += 0.001) }
 
+  // No listener exists on this origin: the fake transport above answers it.
+  const origin = 'http://127.0.0.1:7125'
+  let eventtime = 0
+  // A scenario may override the print state the fixture starts in.
+  let override: string | undefined
+
+  /**
+   * In-process stand-in for the former loopback fixture, with the same call
+   * shape: it opens no listener and no socket, and the fake `ws` transport
+   * above answers every frame. `gcodeScripts` records what reached the printer.
+   */
+  async function pauseFixture(
+    input: { initialState?: string; objects?: readonly string[] } = {},
+  ) {
+    const objects = input.objects ?? U1_OBJECTS
+    const gcodeScripts: string[] = []
+    harness.onRequest = (request, socket) => {
+      if (request.method === 'printer.objects.list') {
+        socket.reply({ objects }, request.id)
+        return
+      }
+      if (request.method === 'server.info') {
+        socket.reply({ components: [] }, request.id)
+        return
+      }
+      if (request.method === 'printer.objects.query') {
+        const asked = request.params?.objects ?? {}
+        const status: Record<string, unknown> = {}
+        if (asked.webhooks) status.webhooks = { state: 'ready' }
+        if (asked.print_stats)
+          status.print_stats = {
+            state: override ?? input.initialState ?? 'standby',
+          }
+        socket.reply({ eventtime: ++eventtime, status }, request.id)
+        return
+      }
+      if (request.method === 'printer.gcode.script') {
+        const script = request.params?.script
+        if (typeof script === 'string') gcodeScripts.push(script)
+        socket.reply('ok', request.id)
+        return
+      }
+      socket.reply('ok', request.id)
+    }
+    return {
+      origin,
+      gcodeScripts,
+      async close() {
+        harness.onRequest = null
+      },
+    }
+  }
+
+  /** The same attempt against a printer already in `state`. */
+  async function attemptIn(args: Record<string, unknown>, state: string) {
+    override = state
+    try {
+      return await attempt(args)
+    } finally {
+      override = undefined
+    }
+  }
+
   async function u1Driver() {
     const remote = await pauseFixture({
       initialState: 'paused',
@@ -369,13 +518,15 @@ describe('U1 set_fan through the Moonraker driver', () => {
   }
 
   it('detects the U1 marker and sends the exact ported line once', async () => {
-    const aux = await attempt({ fan: 'aux', percent: 30 })
+    // An explicit idle printer: the U1 fan port writes only on fresh idle
+    // evidence, and the fixture's own initial state is a paused job.
+    const aux = await attemptIn({ fan: 'aux', percent: 30 }, 'standby')
     expect(aux.objects).toContain(SNAPMAKER_U1_MARKER)
     expect(aux.outcome.ok).toBe(true)
     expect(aux.sends).toBe(1)
     expect(aux.scripts).toEqual(['SET_FAN_SPEED FAN=cavity_fan SPEED=0.30'])
 
-    const part = await attempt({ fan: 'part', percent: 70 })
+    const part = await attemptIn({ fan: 'part', percent: 70 }, 'standby')
     expect(part.outcome.ok).toBe(true)
     expect(part.scripts).toEqual(['M106 S178'])
   })
@@ -390,6 +541,22 @@ describe('U1 set_fan through the Moonraker driver', () => {
       expect(result.outcome.ok, JSON.stringify(args)).toBe(false)
       if (!result.outcome.ok)
         expect(result.outcome.error).toBeInstanceOf(SnapmakerU1CommandRefused)
+      expect(result.sends).toBe(0)
+      expect(result.scripts).toEqual([])
+    }
+  })
+
+  it('refuses a paused U1 fan write, writing nothing', async () => {
+    for (const args of [
+      { fan: 'aux', percent: 30 },
+      { fan: 'part', percent: 70 },
+    ]) {
+      const result = await attempt(args)
+      expect(result.outcome.ok, JSON.stringify(args)).toBe(false)
+      if (!result.outcome.ok) {
+        expect(result.outcome.error).toBeInstanceOf(DriverRefusalError)
+        expect(result.outcome.error).toMatchObject({ refusal: 'state' })
+      }
       expect(result.sends).toBe(0)
       expect(result.scripts).toEqual([])
     }

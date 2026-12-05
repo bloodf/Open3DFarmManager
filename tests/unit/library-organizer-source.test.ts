@@ -11,6 +11,7 @@ type FsPromises = typeof import('node:fs/promises')
 // optional per-test wrapper (partial writes, failures, read-size probes).
 const hooks = vi.hoisted(() => ({
   handles: [] as FileHandle[],
+  failUnlink: false,
   wrap: null as null | ((handle: FileHandle, flags: string) => void),
 }))
 
@@ -18,6 +19,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<FsPromises>()
   return {
     ...actual,
+    unlink: (async (...args: Parameters<FsPromises['unlink']>) => {
+      if (hooks.failUnlink)
+        throw Object.assign(new Error('busy snapshot'), { code: 'EBUSY' })
+      return actual.unlink(...args)
+    }) as FsPromises['unlink'],
     open: (async (...args: Parameters<FsPromises['open']>) => {
       const handle = await actual.open(...args)
       hooks.handles.push(handle)
@@ -34,6 +40,8 @@ const {
   ORGANIZER_SOURCE_CHUNK_BYTES,
   ORGANIZER_SOURCE_MAX_BYTES,
   disposeVerifiedSource,
+  retryOrganizerSourceCleanup,
+  ORGANIZER_SOURCE_MAX_OWNED_SNAPSHOTS,
   openVerifiedLibrarySource,
   readVerifiedRange,
   rehashVerifiedSource,
@@ -59,6 +67,7 @@ let snapshotRoot = ''
 beforeEach(async () => {
   hooks.handles.length = 0
   hooks.wrap = null
+  hooks.failUnlink = false
   root = await fs.mkdtemp(join(tmpdir(), 'organizer-source-test-'))
   snapshotRoot = join(root, 'snapshots')
   await fs.mkdir(snapshotRoot)
@@ -71,6 +80,8 @@ afterEach(async () => {
   process.env.TMPDIR = originalTmp
   if (originalTmp === undefined) delete process.env.TMPDIR
   vi.restoreAllMocks()
+  hooks.failUnlink = false
+  expect(await retryOrganizerSourceCleanup()).toEqual({ pending: 0 })
   // Remove only the known task-owned layout; never a broad recursive delete.
   for (const name of await fs.readdir(snapshotRoot).catch(() => [])) {
     await fs.unlink(join(snapshotRoot, name, 'snapshot')).catch(() => {})
@@ -554,4 +565,127 @@ describe('cancellation, failure and disposal', () => {
     expect(allHandlesClosed()).toBe(true)
     expect(await ownedEntries()).toEqual([])
   })
+})
+
+describe('retained snapshot cleanup', () => {
+  test('disposal stays closed while failed unlink is retained and retried', async () => {
+    hooks.failUnlink = true
+    const blobs = streamStore([Buffer.from('abc')])
+    const source = await mustOpen(blobs, version(ABC_SHA, 3))
+    const [directory] = await ownedEntries()
+    if (!directory) throw new Error('missing snapshot directory')
+    const snapshot = join(snapshotRoot, directory, 'snapshot')
+    await expect(disposeVerifiedSource(source)).rejects.toMatchObject({
+      code: 'storage-unavailable',
+    })
+    expect(allHandlesClosed()).toBe(true)
+    expect(await fs.readFile(snapshot, 'utf8')).toBe('abc')
+    expect(await retryOrganizerSourceCleanup()).toEqual({ pending: 1 })
+    await expect(disposeVerifiedSource(source)).rejects.toMatchObject({
+      code: 'storage-unavailable',
+    })
+    await expect(readVerifiedRange(source, 0, 3)).rejects.toMatchObject({
+      code: 'cancelled',
+    })
+    expect(() => verifiedSourceFacts(source)).toThrow(
+      'A operação foi cancelada.',
+    )
+    expect(await rehashVerifiedSource(source)).toMatchObject({
+      ok: false,
+      code: 'cancelled',
+    })
+    expect(blobs.calls).toEqual([ABC_SHA])
+    hooks.failUnlink = false
+    await disposeVerifiedSource(source)
+    expect(await ownedEntries()).toEqual([])
+    expect(await retryOrganizerSourceCleanup()).toEqual({ pending: 0 })
+    await disposeVerifiedSource(source)
+    expect(allHandlesClosed()).toBe(true)
+  })
+
+  test('constructor refusal retains bounded cleanup until unlink recovers', async () => {
+    hooks.failUnlink = true
+    const blobs = streamStore([Buffer.from('abd')])
+    for (let i = 0; i < ORGANIZER_SOURCE_MAX_OWNED_SNAPSHOTS; i++) {
+      expect(await open(blobs, version(ABC_SHA, 3))).toMatchObject({
+        ok: false,
+        code: 'source-changed',
+      })
+    }
+    expect(allHandlesClosed()).toBe(true)
+    const directories = await ownedEntries()
+    expect(directories).toHaveLength(ORGANIZER_SOURCE_MAX_OWNED_SNAPSHOTS)
+    for (const directory of directories)
+      expect(
+        await fs.readFile(join(snapshotRoot, directory, 'snapshot'), 'utf8'),
+      ).toBe('abd')
+    expect(await retryOrganizerSourceCleanup()).toEqual({
+      pending: ORGANIZER_SOURCE_MAX_OWNED_SNAPSHOTS,
+    })
+    const blocked = streamStore([Buffer.from('abc')])
+    expect(await open(blocked, version(ABC_SHA, 3))).toMatchObject({
+      ok: false,
+      code: 'storage-unavailable',
+    })
+    expect(blocked.calls).toEqual([])
+    expect(await ownedEntries()).toHaveLength(
+      ORGANIZER_SOURCE_MAX_OWNED_SNAPSHOTS,
+    )
+    hooks.failUnlink = false
+    expect(await retryOrganizerSourceCleanup()).toEqual({ pending: 0 })
+    expect(await ownedEntries()).toEqual([])
+    expect(allHandlesClosed()).toBe(true)
+    const source = await mustOpen(blocked, version(ABC_SHA, 3))
+    await disposeVerifiedSource(source)
+    expect(allHandlesClosed()).toBe(true)
+  })
+
+  test('unknown directory contents stay retained and observable', async () => {
+    hooks.failUnlink = true
+    expect(
+      await open(streamStore([Buffer.from('abd')]), version(ABC_SHA, 3)),
+    ).toMatchObject({ ok: false })
+    const [directory] = await ownedEntries()
+    if (!directory) throw new Error('missing snapshot directory')
+    const unknown = join(snapshotRoot, directory, 'unknown')
+    await fs.writeFile(unknown, 'keep')
+    hooks.failUnlink = false
+    expect(await retryOrganizerSourceCleanup()).toEqual({ pending: 1 })
+    expect(await fs.readFile(unknown, 'utf8')).toBe('keep')
+    await fs.unlink(unknown)
+    expect(await retryOrganizerSourceCleanup()).toEqual({ pending: 0 })
+    expect(await ownedEntries()).toEqual([])
+  })
+})
+
+test('replacement snapshot identity is retained until the owned file returns', async () => {
+  hooks.failUnlink = true
+  const source = await mustOpen(
+    streamStore([Buffer.from('abc')]),
+    version(ABC_SHA, 3),
+  )
+  await expect(disposeVerifiedSource(source)).rejects.toMatchObject({
+    code: 'storage-unavailable',
+  })
+  const [directory] = await ownedEntries()
+  if (!directory) throw new Error('missing snapshot directory')
+  const snapshot = join(snapshotRoot, directory, 'snapshot')
+  const saved = join(snapshotRoot, directory, 'saved')
+  await fs.rename(snapshot, saved)
+  await fs.writeFile(snapshot, 'unknown')
+  hooks.failUnlink = false
+  expect(await retryOrganizerSourceCleanup()).toEqual({ pending: 1 })
+  expect(await fs.readFile(snapshot, 'utf8')).toBe('unknown')
+  expect(await fs.readFile(saved, 'utf8')).toBe('abc')
+  await fs.unlink(snapshot)
+  await fs.rename(saved, snapshot)
+  const first = retryOrganizerSourceCleanup()
+  expect(retryOrganizerSourceCleanup()).toBe(first)
+  expect(await first).toEqual({ pending: 0 })
+  await disposeVerifiedSource(source)
+  await expect(readVerifiedRange(source, 0, 3)).rejects.toMatchObject({
+    code: 'cancelled',
+  })
+  expect(await ownedEntries()).toEqual([])
+  expect(allHandlesClosed()).toBe(true)
 })

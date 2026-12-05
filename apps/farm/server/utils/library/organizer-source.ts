@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto'
 import type { Readable } from 'node:stream'
-import { mkdtemp, open, rmdir, unlink, type FileHandle } from 'node:fs/promises'
+import {
+  lstat,
+  mkdtemp,
+  open,
+  rmdir,
+  unlink,
+  type FileHandle,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BlobStore } from './blob-store.ts'
@@ -95,7 +102,7 @@ interface SnapshotState {
   readonly size: number
   handle: FileHandle | null
   /** Pathnames still owned; null once unlinked after the read handle opened. */
-  paths: { readonly dir: string; readonly file: string | null } | null
+  paths: OwnedPaths | null
   status: 'open' | 'invalid' | 'closed'
   tail: Promise<unknown>
   disposal: Promise<void> | null
@@ -159,20 +166,87 @@ async function writeAll(
   }
 }
 
-/** Best-effort removal of exactly the known snapshot paths; never recursive. */
-async function removeOwnedPaths(
-  paths: { readonly dir: string; readonly file: string | null } | null,
-): Promise<boolean> {
-  if (!paths) return true
-  let clean = true
-  if (paths.file)
-    await unlink(paths.file).catch((error: NodeJS.ErrnoException) => {
-      if (error?.code !== 'ENOENT') clean = false
-    })
-  await rmdir(paths.dir).catch((error: NodeJS.ErrnoException) => {
-    if (error?.code !== 'ENOENT') clean = false
+interface OwnedPaths {
+  readonly dir: string
+  file: string | null
+  directoryIdentity: { dev: number; ino: number } | null
+  fileIdentity: { dev: number; ino: number } | null
+  pending: boolean
+  removal: Promise<boolean> | null
+}
+
+/**
+ * At most 16 private directories and 8 GiB of snapshot bytes, including copies
+ * in progress. Failed cleanup holds its slot until explicit recovery succeeds.
+ */
+export const ORGANIZER_SOURCE_MAX_OWNED_SNAPSHOTS = 16
+const ownedPaths = new Set<OwnedPaths>()
+let constructors = 0
+
+async function sameIdentity(
+  path: string,
+  identity: { dev: number; ino: number } | null,
+): Promise<'same' | 'missing' | 'unknown'> {
+  try {
+    const stat = await lstat(path)
+    return identity && stat.dev === identity.dev && stat.ino === identity.ino
+      ? 'same'
+      : 'unknown'
+  } catch (error) {
+    return error instanceof Error && 'code' in error && error.code === 'ENOENT'
+      ? 'missing'
+      : 'unknown'
+  }
+}
+
+/** Removes only recorded identities; unknown contents remain owned and visible. */
+function removeOwnedPaths(paths: OwnedPaths | null): Promise<boolean> {
+  if (!paths) return Promise.resolve(true)
+  if (paths.removal) return paths.removal
+  paths.removal = removeRecordedPaths(paths).finally(() => {
+    paths.removal = null
   })
-  return clean
+  return paths.removal
+}
+
+async function removeRecordedPaths(paths: OwnedPaths): Promise<boolean> {
+  if (!ownedPaths.has(paths)) return true
+  paths.pending = true
+  const directory = await sameIdentity(paths.dir, paths.directoryIdentity)
+  if (directory === 'unknown') return false
+  try {
+    if (directory === 'same') {
+      if (paths.file) {
+        const file = await sameIdentity(paths.file, paths.fileIdentity)
+        if (file === 'unknown') return false
+        if (file === 'same') await unlink(paths.file)
+        paths.file = null
+      }
+      await rmdir(paths.dir)
+    }
+    ownedPaths.delete(paths)
+    return true
+  } catch {
+    // The caller retains ownership and exposes failure; never forget a path.
+    return false
+  }
+}
+
+let cleanup: Promise<{ readonly pending: number }> | null = null
+/** Explicit server-owned recovery; never reopens a source or retries commands. */
+export function retryOrganizerSourceCleanup(): Promise<{
+  readonly pending: number
+}> {
+  if (cleanup) return cleanup
+  cleanup = (async () => {
+    for (const paths of ownedPaths) {
+      if (paths.pending) await removeOwnedPaths(paths)
+    }
+    return { pending: [...ownedPaths].filter((paths) => paths.pending).length }
+  })().finally(() => {
+    cleanup = null
+  })
+  return cleanup
 }
 
 interface CopyOutcome {
@@ -226,7 +300,11 @@ export async function openVerifiedLibrarySource(
   const rejected = precheck(version, requestSha256, limit)
   if (rejected) return rejected
 
-  let paths: { dir: string; file: string | null } | null = null
+  if (ownedPaths.size + constructors >= ORGANIZER_SOURCE_MAX_OWNED_SNAPSHOTS)
+    return refusal('storage-unavailable')
+  constructors++
+  let paths: OwnedPaths | null = null
+  let reserved = true
   let writer: FileHandle | null = null
   let reader: FileHandle | null = null
   let stream: Readable | null = null
@@ -235,10 +313,22 @@ export async function openVerifiedLibrarySource(
   try {
     // mkdtemp creates the directory with mode 0700.
     const dir = await mkdtemp(join(tmpdir(), 'o3dfm-organizer-'))
-    paths = { dir, file: null }
+    paths = {
+      dir,
+      file: null,
+      directoryIdentity: null,
+      fileIdentity: null,
+      pending: false,
+      removal: null,
+    }
+    ownedPaths.add(paths)
+    constructors--
+    reserved = false
+    paths.directoryIdentity = await lstat(dir)
     const file = join(dir, 'snapshot')
     writer = await open(file, 'wx', 0o600)
-    paths = { dir, file }
+    paths.file = file
+    paths.fileIdentity = await writer.stat()
     checkSignal(signal)
 
     const read = await blobs.read(version.sha256, null)
@@ -270,6 +360,7 @@ export async function openVerifiedLibrarySource(
     // Drop the pathname once the read handle is held; keep it when the
     // platform refuses, so disposal still removes it.
     if (await removeOwnedPaths(paths)) paths = null
+    else paths.pending = false
     checkSignal(signal)
 
     const token = Object.freeze(Object.create(null)) as VerifiedSource
@@ -291,6 +382,7 @@ export async function openVerifiedLibrarySource(
     if (signal?.aborted) return refusal('cancelled')
     return refusal('storage-unavailable')
   } finally {
+    if (reserved) constructors--
     signal?.removeEventListener('abort', onAbort)
     stream?.destroy()
     await writer?.close().catch(() => {})
@@ -460,6 +552,8 @@ export async function rehashVerifiedSource(
 /**
  * Idempotent: marks authority closed before awaiting, lets an in-flight read
  * settle, then closes the handle and removes only this snapshot's own paths.
+ * Removal failure rejects and retains ownership for another disposal or
+ * retryOrganizerSourceCleanup(). Authority stays closed even after recovery.
  * Unknown objects own nothing and are ignored.
  */
 export function disposeVerifiedSource(source: VerifiedSource): Promise<void> {
@@ -473,11 +567,14 @@ export function disposeVerifiedSource(source: VerifiedSource): Promise<void> {
   state.disposal = (async () => {
     await state.tail
     const handle = state.handle
+    await handle?.close()
     state.handle = null
-    await handle?.close().catch(() => {})
-    const paths = state.paths
+    if (!(await removeOwnedPaths(state.paths)))
+      throw new OrganizerSourceError('storage-unavailable')
     state.paths = null
-    await removeOwnedPaths(paths)
-  })()
+  })().catch((error: unknown) => {
+    state.disposal = null
+    throw error
+  })
   return state.disposal
 }

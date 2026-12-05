@@ -919,12 +919,25 @@ function openJournal(
           )
           .all()
           .map((row) => row.sql)
-        const expected = [...(version === 20 ? v20Schema : v21Schema)].sort()
+        const hasInspection = definitions.includes(inspectionSchema)
+        const expected = [
+          ...(version === 20 ? v20Schema : v21Schema),
+          ...(hasInspection ? [inspectionSchema] : []),
+        ].sort()
         if (
           definitions.length !== expected.length ||
           definitions.some((sql, index) => sql !== expected[index])
         )
           throw new Error('Invalid command journal schema')
+        // Historical versions cannot have issued inspection receipts. Permit
+        // only the exact empty additive extension; imported rows could release
+        // unknown-outcome holds without a guarded inspection.
+        if (
+          hasInspection &&
+          database.prepare('SELECT 1 FROM replay_inspections LIMIT 1').get()
+        )
+          throw new Error('Invalid command journal inspection history')
+        if (!hasInspection) database.exec(inspectionSchema)
         database.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
       } else if (version !== SCHEMA_VERSION || app !== APPLICATION_ID)
         throw new Error('Unknown command journal version')
@@ -945,7 +958,12 @@ function openJournal(
       }
       if (!created && version !== 21 && version !== SCHEMA_VERSION)
         database.exec(provenanceSchema)
-      if (!created && version !== SCHEMA_VERSION)
+      if (
+        !created &&
+        version !== 20 &&
+        version !== 21 &&
+        version !== SCHEMA_VERSION
+      )
         database.exec(inspectionSchema)
       const definitions = database
         .prepare(

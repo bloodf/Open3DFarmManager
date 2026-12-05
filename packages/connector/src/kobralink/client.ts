@@ -116,14 +116,20 @@ export type KobraLinkFetch = (
   url: string,
   init: RequestInit,
 ) => Promise<Response>
+export type KobraLinkOwnedFetch = KobraLinkFetch & { close?(): Promise<void> }
 export interface KobraLinkOptions {
   origin: string
   allowedOrigins: readonly string[]
   timeoutMs?: number
   staleAfterMs?: number
   signal?: AbortSignal
-  fetch?: KobraLinkFetch
+  fetch?: KobraLinkOwnedFetch
+  beforeRequest?(path: string, method: 'GET' | 'POST' | 'DELETE'): void
 }
+type GuardedControl =
+  | { kind: 'lifecycle'; action: KobraLinkControlAction }
+  | { kind: 'extended'; command: KobraLinkExtendedCommand }
+  | { kind: 'library'; fileId: string }
 function originOnly(value: string): string {
   try {
     const url = new URL(value)
@@ -168,56 +174,99 @@ export function createKobraLinkClient(options: KobraLinkOptions) {
     options.staleAfterMs ?? 15_000,
   )
   const transport = options.fetch ?? fetch
+  const closeTransport = options.fetch?.close?.bind(options.fetch)
   let cookie = ''
   let generation = 0
   let creating = false
   const identities = new Map<string, string>()
-  async function request(
+  const pending = new Set<Promise<void>>()
+  let cleanupFailure: { error: unknown } | undefined
+  function retain(work: Promise<unknown>) {
+    const settled = work.then(
+      () => {
+        pending.delete(settled)
+      },
+      () => {
+        pending.delete(settled)
+      },
+    )
+    pending.add(settled)
+  }
+  function retainCleanup(start: () => Promise<void>) {
+    const work = Promise.withResolvers<void>()
+    retain(
+      work.promise.catch((error: unknown) => {
+        cleanupFailure ??= { error }
+      }),
+    )
+    try {
+      work.resolve(start())
+    } catch (error) {
+      work.reject(error)
+    }
+  }
+  async function drainRequests() {
+    while (pending.size) await Promise.all(pending)
+    if (cleanupFailure) throw cleanupFailure.error
+  }
+  function prepareRequest(
     path: string,
     method: 'GET' | 'POST' | 'DELETE',
     body?: unknown,
     auth = false,
     expectedGeneration = generation,
     deadlineMs = timeoutMs,
-  ): Promise<unknown> {
+    signal = options.signal,
+  ) {
     if (expectedGeneration !== generation) fail('unauthorized')
-    if (options.signal?.aborted) fail('unavailable')
+    if (signal?.aborted) fail('unavailable')
     if (!auth && path !== '/api/v1/setup/status' && !cookie)
       fail('unauthorized')
     const controller = new AbortController()
+    const url = origin + path
+    const init: RequestInit = Object.freeze({
+      method,
+      redirect: 'error',
+      credentials: 'omit',
+      cache: 'no-store',
+      signal: controller.signal,
+      headers: Object.freeze({
+        accept: 'application/json',
+        Origin: origin,
+        ...(body === undefined || body instanceof FormData
+          ? {}
+          : { 'content-type': 'application/json' }),
+        ...(cookie ? { Cookie: cookie } : {}),
+      }),
+      ...(body === undefined
+        ? {}
+        : { body: body instanceof FormData ? body : JSON.stringify(body) }),
+    })
+    const responseReady = Promise.withResolvers<Response>()
+    let started = false
+    function send(): undefined {
+      started = true
+      try {
+        responseReady.resolve(transport(url, init))
+      } catch (error) {
+        responseReady.reject(error)
+      }
+      return undefined
+    }
     let timer: ReturnType<typeof setTimeout> | undefined
     let cancel: () => void = () => {}
     const deadline = new Promise<never>((_, reject) => {
-      cancel = () => {
+      const abort = (code: 'unavailable' | 'timeout') => {
+        const error = new KobraLinkError(code)
+        if (!started) responseReady.reject(error)
         controller.abort()
-        reject(new KobraLinkError('unavailable'))
+        reject(error)
       }
-      options.signal?.addEventListener('abort', cancel, { once: true })
-      if (options.signal?.aborted) cancel()
-      timer = setTimeout(() => {
-        controller.abort()
-        reject(new KobraLinkError('timeout'))
-      }, deadlineMs)
+      cancel = () => abort('unavailable')
+      signal?.addEventListener('abort', cancel, { once: true })
+      timer = setTimeout(() => abort('timeout'), deadlineMs)
     })
-    const operation = async () => {
-      const response = await transport(origin + path, {
-        method,
-        redirect: 'error',
-        credentials: 'omit',
-        cache: 'no-store',
-        signal: controller.signal,
-        headers: {
-          accept: 'application/json',
-          Origin: origin,
-          ...(body === undefined || body instanceof FormData
-            ? {}
-            : { 'content-type': 'application/json' }),
-          ...(cookie ? { Cookie: cookie } : {}),
-        },
-        ...(body === undefined
-          ? {}
-          : { body: body instanceof FormData ? body : JSON.stringify(body) }),
-      })
+    async function readResponse(response: Response) {
       if (controller.signal.aborted) fail('timeout')
       if (expectedGeneration !== generation) fail('unauthorized')
       if (
@@ -233,7 +282,6 @@ export function createKobraLinkClient(options: KobraLinkOptions) {
       if (!response.ok)
         fail(response.status === 400 ? 'invalid' : 'unavailable')
       if (auth) {
-        void response.body?.cancel().catch(() => {})
         const cookies = response.headers.getSetCookie()
         const secure = origin.startsWith('https:')
         const name = `${secure ? '__Secure-' : ''}better-auth.session_token`
@@ -272,8 +320,12 @@ export function createKobraLinkClient(options: KobraLinkOptions) {
       const stream = response.body
       if (!stream) return fail('invalid')
       const reader = stream.getReader()
+      let cancelling = false
       const cancel = () => {
-        void reader.cancel().catch(() => {})
+        if (!cancelling) {
+          cancelling = true
+          retainCleanup(() => reader.cancel())
+        }
       }
       controller.signal.addEventListener('abort', cancel, { once: true })
       const chunks: Uint8Array[] = []
@@ -303,16 +355,54 @@ export function createKobraLinkClient(options: KobraLinkOptions) {
         return fail('invalid')
       }
     }
+    const operation = responseReady.promise.then(async (response) => {
+      try {
+        return await readResponse(response)
+      } finally {
+        const body = response.body
+        if (body && !response.bodyUsed) retainCleanup(() => body.cancel())
+      }
+    })
+    // The caller deadline can settle before fetch or a response body stops.
+    // Close must join those operations even on timeout or abort.
+    retain(operation)
+    const result = Promise.race([operation, deadline])
+      .catch((error: unknown) => {
+        if (error instanceof KobraLinkError) throw error
+        return fail('unavailable')
+      })
+      .finally(() => {
+        signal?.removeEventListener('abort', cancel)
+        clearTimeout(timer)
+        controller.abort()
+      })
+    return { send, result, reject: responseReady.reject }
+  }
+  async function request(
+    path: string,
+    method: 'GET' | 'POST' | 'DELETE',
+    body?: unknown,
+    auth = false,
+    expectedGeneration = generation,
+    deadlineMs = timeoutMs,
+    signal = options.signal,
+  ): Promise<unknown> {
+    const prepared = prepareRequest(
+      path,
+      method,
+      body,
+      auth,
+      expectedGeneration,
+      deadlineMs,
+      signal,
+    )
     try {
-      return await Promise.race([operation(), deadline])
+      options.beforeRequest?.(path, method)
+      prepared.send()
     } catch (error) {
-      if (error instanceof KobraLinkError) throw error
-      return fail('unavailable')
-    } finally {
-      options.signal?.removeEventListener('abort', cancel)
-      clearTimeout(timer)
-      controller.abort()
+      prepared.reject(error)
     }
+    return prepared.result
   }
   function observe(
     value: unknown,
@@ -414,10 +504,19 @@ export function createKobraLinkClient(options: KobraLinkOptions) {
   }
   async function getPrinterObservation(
     binding: PrinterBinding,
+    signal?: AbortSignal,
   ): Promise<PrinterObservation> {
     const b = parse(bindingSchema, binding)
     return observe(
-      await request(`/api/v1/printers/${encodeURIComponent(b.id)}`, 'GET'),
+      await request(
+        `/api/v1/printers/${encodeURIComponent(b.id)}`,
+        'GET',
+        undefined,
+        false,
+        generation,
+        timeoutMs,
+        signal,
+      ),
       b,
     )
   }
@@ -446,6 +545,98 @@ export function createKobraLinkClient(options: KobraLinkOptions) {
       b,
     )
   }
+  async function preflightPrinter(
+    id: string,
+    sessionGeneration: number,
+    signal?: AbortSignal,
+    binding?: PrinterBinding,
+  ) {
+    const current = sanitize(
+      await request(
+        `/api/v1/printers/${id}`,
+        'GET',
+        undefined,
+        false,
+        sessionGeneration,
+        timeoutMs,
+        signal,
+      ),
+      binding,
+    )
+    if (current.id !== id) fail('identity_changed')
+    if (current.availability !== 'available') fail('unavailable')
+    return current.printState
+  }
+  function requireExtendedState(
+    state: PrinterStatus['printState'],
+    requiresIdle: boolean,
+  ) {
+    if (
+      state === 'unknown' ||
+      state === 'error' ||
+      (requiresIdle && state !== 'standby' && state !== 'complete')
+    )
+      fail('unsupported_state')
+  }
+  function requireLifecycleState(
+    state: PrinterStatus['printState'],
+    command: KobraLinkControlAction,
+  ) {
+    if (
+      !(command === 'resume'
+        ? state === 'paused'
+        : command === 'pause'
+          ? state === 'printing'
+          : state === 'printing' || state === 'paused' || state === 'pausing')
+    )
+      fail('unsupported_state')
+  }
+  function libraryBody(fileId: string) {
+    return { fileId, excludedObjects: [] }
+  }
+  async function prepareGuardedControl(
+    binding: PrinterBinding,
+    command: GuardedControl,
+    signal: AbortSignal,
+  ) {
+    const b = parse(bindingSchema, binding)
+    const sessionGeneration = generation
+    const printerPath = `/api/v1/printers/${b.id}`
+    const lifecycle = command.kind === 'lifecycle' ? command.action : undefined
+    const acceptsJson = command.kind === 'library'
+    const requiresIdle =
+      command.kind === 'library' ||
+      (command.kind === 'extended' &&
+        (command.command.action === 'home' ||
+          command.command.action === 'start_print'))
+    const [wire, extra] =
+      command.kind === 'lifecycle'
+        ? [{ path: `print/${command.action}`, body: undefined }]
+        : command.kind === 'library'
+          ? [{ path: 'print', body: libraryBody(command.fileId) }]
+          : kobraLinkRequests(command.command)
+    if (!wire || extra) return fail('invalid')
+    const state = await preflightPrinter(b.id, sessionGeneration, signal, b)
+    if (lifecycle) requireLifecycleState(state, lifecycle)
+    else requireExtendedState(state, requiresIdle)
+    const prepared = prepareRequest(
+      `${printerPath}/${wire.path}`,
+      'POST',
+      wire.body,
+      false,
+      sessionGeneration,
+      timeoutMs,
+      signal,
+    )
+    const acknowledgement = prepared.result.then(
+      (response) => ({ acknowledged: acceptsJson || response === null }),
+      () => ({ acknowledged: false }),
+    )
+    return Object.freeze({
+      send: prepared.send,
+      waitForAcknowledgement: () => acknowledgement,
+    })
+  }
   async function sendExtended(
     printerId: string,
     wires: { path: string; body: unknown }[],
@@ -456,25 +647,10 @@ export function createKobraLinkClient(options: KobraLinkOptions) {
     // Recheck identity, freshness and session before every write, including
     // each axis of a partial home. Never retry a potentially accepted write.
     for (const wire of wires) {
-      const current = sanitize(
-        await request(
-          `/api/v1/printers/${id}`,
-          'GET',
-          undefined,
-          false,
-          sessionGeneration,
-        ),
+      requireExtendedState(
+        await preflightPrinter(id, sessionGeneration),
+        requiresIdle,
       )
-      if (current.id !== id) fail('identity_changed')
-      if (current.availability !== 'available') fail('unavailable')
-      if (
-        current.printState === 'unknown' ||
-        current.printState === 'error' ||
-        (requiresIdle &&
-          current.printState !== 'standby' &&
-          current.printState !== 'complete')
-      )
-        fail('unsupported_state')
       const response = await request(
         `/api/v1/printers/${id}/${wire.path}`,
         'POST',
@@ -492,6 +668,9 @@ export function createKobraLinkClient(options: KobraLinkOptions) {
       generation++
       cookie = ''
     },
+    prepareGuardedControl,
+    drainRequests,
+    closeTransport,
     async setupStatus() {
       return parse(
         z.object({ needsSetup: z.boolean() }),
@@ -573,7 +752,7 @@ export function createKobraLinkClient(options: KobraLinkOptions) {
       await request(
         `/api/v1/printers/${b.id}/print`,
         'POST',
-        { fileId: id, excludedObjects: [] },
+        libraryBody(id),
         false,
         sessionGeneration,
       )
@@ -634,19 +813,10 @@ export function createKobraLinkClient(options: KobraLinkOptions) {
       const id = parse(bindingSchema.shape.id, printerId)
       const command = parse(z.enum(['pause', 'resume', 'cancel']), action)
       const sessionGeneration = generation
-      const current = sanitize(await request(`/api/v1/printers/${id}`, 'GET'))
-      if (current.id !== id) fail('identity_changed')
-      if (current.availability !== 'available') fail('unavailable')
-      if (
-        !(command === 'resume'
-          ? current.printState === 'paused'
-          : command === 'pause'
-            ? current.printState === 'printing'
-            : current.printState === 'printing' ||
-              current.printState === 'paused' ||
-              current.printState === 'pausing')
+      requireLifecycleState(
+        await preflightPrinter(id, sessionGeneration),
+        command,
       )
-        fail('unsupported_state')
       const response = await request(
         `/api/v1/printers/${id}/print/${command}`,
         'POST',

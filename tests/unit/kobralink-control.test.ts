@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createKobraLinkClient } from '../../packages/connector/src/kobralink/client.ts'
+import { KobraLinkExtendedCommand } from '../../packages/connector/src/kobralink/extended-control.ts'
 import { createControlFixture } from '../fixtures/kobralink-integration/control.ts'
 
 async function ready() {
@@ -138,4 +139,66 @@ describe('KobraLink print control', () => {
       f.client.controlPrinter('printer-1', 'pause'),
     ).rejects.toMatchObject({ code: 'invalid' })
   })
+  it.each([
+    [
+      {
+        action: 'set_temperature',
+        args: { heater: 'extruder', target_c: 215 },
+      },
+      'temperature',
+      { nozzle: 215 },
+    ],
+    [
+      { action: 'set_temperature', args: { heater: 'bed', target_c: 60 } },
+      'temperature',
+      { bed: 60 },
+    ],
+    [
+      { action: 'set_fan', args: { fan: 'part', percent: 45 } },
+      'fan',
+      { speed: 45 },
+    ],
+    [{ action: 'set_light', args: { on: true } }, 'light', { on: true }],
+    [{ action: 'set_speed', args: { level: 'silent' } }, 'speed', { mode: 1 }],
+    [
+      { action: 'set_speed', args: { level: 'standard' } },
+      'speed',
+      { mode: 2 },
+    ],
+    [{ action: 'set_speed', args: { level: 'sport' } }, 'speed', { mode: 3 }],
+    [
+      { action: 'home', args: { axes: ['y'] } },
+      'axis',
+      { axis: 2, moveType: 2, distance: 0 },
+    ],
+    [
+      { action: 'home', args: { axes: ['x', 'y', 'z'] } },
+      'axis',
+      { axis: 4, moveType: 2, distance: 0 },
+    ],
+    [
+      { action: 'start_print', args: { file: 'job.gcode' } },
+      'printer-files/print',
+      { filename: 'job.gcode', sizeBytes: 0 },
+    ],
+  ] as const)(
+    'prepares one guarded %j request',
+    async (command, path, body) => {
+      const f = await ready()
+      f.state.printState = 'standby'
+      const prepared = await f.client.prepareGuardedControl(
+        { id: 'printer-1', deviceId: 'synthetic-device' },
+        { kind: 'extended', command: KobraLinkExtendedCommand.parse(command) },
+        new AbortController().signal,
+      )
+      expect(f.extended).toEqual([])
+      expect(prepared.send()).toBeUndefined()
+      expect(f.extended).toEqual([
+        { path: `/api/v1/printers/printer-1/${path}`, body },
+      ])
+      expect(await prepared.waitForAcknowledgement()).toEqual({
+        acknowledged: true,
+      })
+    },
+  )
 })

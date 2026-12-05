@@ -27,7 +27,11 @@ import {
   type HalotQualification,
   type HalotWrite,
 } from './qualification.ts'
-import { openHalotSession, type HalotSession } from './session.ts'
+import {
+  HalotCloseError,
+  openHalotSession,
+  type HalotSession,
+} from './session.ts'
 import { halotStatus } from './status.ts'
 
 const NOT_SENT =
@@ -88,12 +92,31 @@ export function openFixedHalotControl(input: {
   let preparedFile = ''
   let sequence = 0
   let prepared = false
+  let preparationStarted = false
   let attempted = false
   let stopped = false
   let confirmed: HalotWrite | undefined
   let sentMono = 0
   let poll: ReturnType<typeof setTimeout> | undefined
   const failure = () => new Error('HALOT control unavailable')
+  const children = new Set<Promise<unknown>>()
+  let transportClose: Promise<void> | undefined
+  function retain<T>(work: () => Promise<T>): Promise<T> {
+    // Register before invoking work, including synchronous reentry from callbacks.
+    const child = Promise.resolve().then(work)
+    children.add(child)
+    void child.then(
+      () => children.delete(child),
+      () => children.delete(child),
+    )
+    return child
+  }
+  function closeTransport() {
+    if (!session || transportClose) return
+    transportClose = session.closeAndDrain()
+    // The public close barrier below preserves and rethrows this failure.
+    void transportClose.catch(() => {})
+  }
 
   function stop() {
     if (stopped) return
@@ -102,7 +125,7 @@ export function openFixedHalotControl(input: {
     clearTimeout(poll)
     input.signal.removeEventListener('abort', stop)
     controller.abort()
-    session?.close()
+    closeTransport()
     latest = undefined
     input.publish(null)
   }
@@ -112,7 +135,8 @@ export function openFixedHalotControl(input: {
   // One read at a time: the protocol pairs no reply with its request.
   let reading: Promise<unknown> = Promise.resolve()
   function refresh() {
-    const next = reading.then(read)
+    const readingBefore = reading
+    const next = retain(() => readingBefore.then(read))
     reading = next.catch(() => undefined)
     return next
   }
@@ -144,6 +168,7 @@ export function openFixedHalotControl(input: {
   }
 
   function schedule() {
+    if (stopped) return
     poll = setTimeout(() => {
       // A failed read withdraws the observation: nothing is sent after it.
       void refresh().then(schedule, stop)
@@ -233,6 +258,10 @@ export function openFixedHalotControl(input: {
       if (permitted === false) throw failure()
       throw refuse('state', 'HALOT command was not sent')
     }
+    return acknowledge(name, reached)
+  }
+
+  async function acknowledge(name: HalotWrite, reached: readonly string[]) {
     const deadline =
       performance.now() + (input.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS)
     // Reads only. A command is never sent again.
@@ -255,9 +284,90 @@ export function openFixedHalotControl(input: {
     return { acknowledged: true }
   }
 
+  function prepareCancel(
+    action: ExtendedControlAction,
+    request: Parameters<NonNullable<PauseDriver['guardedExecute']>>[2],
+  ) {
+    // Capture caller-controlled references and qualification words before await.
+    const binding = request.binding
+    const signal = request.signal
+    const model = local!.expect.model
+    const qualified = (
+      input.halotQualifiedWrites ?? HALOT_QUALIFIED_WRITES
+    ).some((entry) => entry.model === model && entry.operation === 'cancel')
+    const reached = Object.freeze(
+      [
+        ...((input.halotQualifiedWrites ?? HALOT_QUALIFIED_WRITES).find(
+          (entry) => entry.model === model && entry.operation === 'cancel',
+        )?.cancelReached ?? []),
+      ].filter(
+        (word) =>
+          word !== 'PRINT_END' &&
+          word !== 'PRINT_GENERAL' &&
+          word !== 'PRINT_COMPLETE',
+      ),
+    )
+    return retain(async () => {
+      if (action !== 'cancel' || !qualified)
+        throw new DriverRefusalError(
+          'unsupported-action',
+          'HALOT guarded action is not qualified',
+          {
+            userMessage: halotUnqualifiedMessage(model),
+          },
+        )
+      if (!local!.simulated)
+        throw new DriverRefusalError(
+          'state',
+          'HALOT printer identity cannot be verified',
+        )
+      if (
+        attempted ||
+        stopped ||
+        !prepared ||
+        binding !== input.binding ||
+        signal.aborted ||
+        readHalotPrinterBinding(input.binding) !== local
+      )
+        throw new DriverRefusalError('state', 'HALOT control unavailable')
+      attempted = true
+      await refresh()
+      if (
+        stopped ||
+        signal.aborted ||
+        !halotJobIdentity(preparedFile) ||
+        filename !== preparedFile ||
+        !OPERATIONS.cancel.from.includes(wire)
+      )
+        throw new DriverRefusalError('state', 'HALOT cancel does not apply')
+      const finalSend = session!.prepareWrite('PRINT_STOP')
+      let sent = false
+      let acknowledgement: Promise<{ acknowledged: boolean }> | undefined
+      return Object.freeze({
+        send(): undefined {
+          if (sent || stopped || signal.aborted) throw failure()
+          sent = true
+          sentMono = input.clock.monotonicNow()
+          finalSend()
+          return undefined
+        },
+        waitForAcknowledgement() {
+          if (!sent) return Promise.reject(failure())
+          acknowledgement ??= retain(() => acknowledge('cancel', reached))
+          return acknowledgement
+        },
+      })
+    })
+  }
+
   const driver: PauseDriver = {
-    execute: (action, _values, request) => send(action, request),
-    pauseOnce: (request) => send(request.action ?? 'pause', request),
+    execute: (action, _values, request) => retain(() => send(action, request)),
+    pauseOnce: (request) =>
+      retain(() => send(request.action ?? 'pause', request)),
+    guardedExecute: (action, _values, request) =>
+      prepareCancel(action, request),
+    guardedPauseOnce: (request) =>
+      prepareCancel(request.action ?? 'pause', request),
     async waitForPaused(request) {
       if (
         stopped ||
@@ -279,23 +389,42 @@ export function openFixedHalotControl(input: {
   }
   return {
     driver,
-    async prepare() {
-      if (stopped || prepared) throw failure()
-      const origin = new URL(local.origin)
-      session = await openHalotSession({
-        host: origin.hostname,
-        port: Number(origin.port || 80),
-        password: readHalotPassword(local),
-        timeoutMs: 2500,
-        signal: controller.signal,
+    prepare() {
+      if (preparationStarted || stopped) return Promise.reject(failure())
+      preparationStarted = true
+      return retain(async () => {
+        if (stopped || prepared) throw failure()
+        const origin = new URL(local.origin)
+        try {
+          session = await openHalotSession({
+            host: origin.hostname,
+            port: Number(origin.port || 80),
+            password: readHalotPassword(local),
+            timeoutMs: 2500,
+            signal: controller.signal,
+          })
+        } catch (error) {
+          if (error instanceof HalotCloseError) {
+            transportClose = Promise.reject(error)
+            void transportClose.catch(() => {})
+          }
+          throw error
+        }
+        if (stopped) {
+          closeTransport()
+          throw failure()
+        }
+        await refresh()
+        preparedFile = filename
+        prepared = true
+        schedule()
       })
-      await refresh()
-      preparedFile = filename
-      prepared = true
-      schedule()
     },
     async close() {
       stop()
+      while (children.size) await Promise.allSettled([...children])
+      closeTransport()
+      await transportClose
     },
   }
 }

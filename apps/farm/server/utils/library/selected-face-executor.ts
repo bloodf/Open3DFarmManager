@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { Buffer } from 'node:buffer'
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -205,6 +206,53 @@ function findInstance(
   return { instance: found, geometry }
 }
 
+/**
+ * Walk the trusted reader's immutable bound model, including unselected data.
+ * Records/arrays shared by reference are one allocation; equal copied arrays
+ * remain separate. Strings are charged as UTF-8 contents at each field, as in
+ * the reader's logical contract. Numeric arrays need only their length here.
+ */
+async function chargeRetainedModel(
+  mesh: BoundLibraryMesh,
+  selection: SelectedFaceSelection,
+  ledger: LogicalLedger,
+  check: () => SelectedFaceRefusalCode | null,
+): Promise<void> {
+  const seen = new WeakSet<object>()
+  let containers = 0
+  async function visit(value: unknown): Promise<void> {
+    if (typeof value === 'number') {
+      ledger.charge(8)
+      return
+    }
+    if (typeof value === 'string') {
+      ledger.charge(Buffer.byteLength(value, 'utf8'))
+      return
+    }
+    if (typeof value !== 'object' || value === null || seen.has(value)) return
+    // The model is server-produced, not a wire object or an arbitrary graph.
+    if (++containers % YIELD_EVERY === 0) {
+      await yieldTurn()
+      const stop = check()
+      if (stop !== null) throw new SelectedFaceRefusal(stop)
+    }
+    if (Array.isArray(value) && typeof value[0] === 'number') {
+      ledger.charge(numbersBytes(value.length))
+      seen.add(value)
+      return
+    }
+    ledger.charge(64)
+    seen.add(value)
+    for (const key in value) {
+      if (Object.hasOwn(value, key)) await visit(Reflect.get(value, key))
+    }
+  }
+  await visit(mesh)
+  // The borrowed selection can share identity records with the model. The
+  // later copied binding selection is a distinct allocation charged below.
+  await visit(selection)
+}
+
 export function createSelectedFaceExecutor(
   options: SelectedFaceExecutorOptions,
 ): SelectedFaceExecutor {
@@ -265,26 +313,45 @@ export function createSelectedFaceExecutor(
     )
     if (selection.triangleIndex >= triangles) return 'stale-selection'
 
-    const binding: SelectedFaceBinding = Object.freeze({
+    const ledger = new LogicalLedger(limits.maxLogicalBytes)
+    await chargeRetainedModel(mesh, selection, ledger, check)
+    // Reserve this record before creating it. Its borrowed selection is only
+    // a sizing view until the complete copied binding has been reserved.
+    ledger.charge(64)
+    const binding = {
       protocol: SELECTED_FACE_PROTOCOL,
       jobId,
       contextGeneration,
-      selection: copySelection(selection),
-    })
-    const ledger = new LogicalLedger(limits.maxLogicalBytes)
+      selection,
+    } satisfies SelectedFaceBinding
+    const envelope = bindingBytes(binding)
+    ledger.charge(envelope - 64) // copied parent binding selection and fields
     const pos = numbersBytes(positions.length)
     const idx = numbersBytes(indices.length)
-    ledger.charge(pos) // retained source positions
-    ledger.charge(idx) // retained source indices
-    ledger.charge(pos) // fresh transferable positions
-    ledger.charge(idx) // fresh transferable indices
+    ledger.charge(pos) // fresh transferable positions, transferred once
+    ledger.charge(idx) // fresh transferable indices, transferred once
     ledger.charge(pos) // worker ordinary-array copy
     ledger.charge(idx) // worker ordinary-array copy
-    ledger.charge(bindingBytes(binding)) // parent envelope
-    ledger.charge(bindingBytes(binding)) // worker-received envelope
-    ledger.charge(replyReserveBytes(binding)) // worker reply
+    // Execute shares the parent's binding selection, but has its own record.
+    const header =
+      64 + Buffer.byteLength(binding.protocol) + Buffer.byteLength(jobId) + 8
+    ledger.charge(header + Buffer.byteLength('execute'))
+    ledger.charge(envelope + Buffer.byteLength('execute')) // receiving envelope
+    ledger.charge(envelope) // worker echo copies the selection
+    ledger.charge(replyReserveBytes(binding) - (envelope - header)) // reply shares echo selection
     ledger.charge(replyReserveBytes(binding)) // parent-received reply
-
+    // Public result shares the saved binding, copies both result vectors.
+    ledger.charge(64 + numbersBytes(3) * 2 + Buffer.byteLength('oktilted'))
+    binding.selection = copySelection(selection)
+    const copiedBinding = Object.freeze(binding)
+    // Worst-case helper output: every triangle belongs to the flat face.
+    // A flat entry holds its numeric key, triangle array and three xyz arrays
+    // (400 bytes); face membership and the worklist add 72 + 8 per triangle.
+    // Four container headers cover flat/byEdge/face/todo. These are distinct
+    // from the transferred geometry and the worker's ordinary-array copies.
+    ledger.charge(numbersBytes(triangles * 60) + 3 * 64)
+    // Fixed live vector scratch and the worker's helper normal/centre.
+    ledger.charge(16 * numbersBytes(3))
     // Every vertex, including unused ones, is finite.
     for (let i = 0; i < positions.length; i++) {
       if (i % (3 * YIELD_EVERY) === 0 && i > 0) {
@@ -312,6 +379,13 @@ export function createSelectedFaceExecutor(
       }
       countTriangleEdges(budget, checkedTriangle(positions, indices, k))
     }
+    // Parent and worker incidence maps are cleared before the helper graph
+    // is built, so reserve the largest live edge storage once. The charged
+    // entry already covers its key and record. Helper adjacency additionally
+    // holds one array header per key and all 3*T numeric incidences, replacing
+    // the counter already reserved per key. Old/new arrays can overlap during
+    // one update, so reserve another full incidence list conservatively.
+    ledger.charge(numbersBytes(budget.entries * 7 + triangles * 6) - 64)
     budget.release()
     const ready = check()
     if (ready !== null) return ready
@@ -336,9 +410,9 @@ export function createSelectedFaceExecutor(
       outIndices[i] = indices[i]!
     }
     return {
-      binding,
+      binding: copiedBinding,
       message: {
-        ...binding,
+        ...copiedBinding,
         kind: 'execute',
         positions: outPositions,
         indices: outIndices,

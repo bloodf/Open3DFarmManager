@@ -52,6 +52,8 @@ export function headers(reply: Uint8Array): Record<string, string> {
 
 export function isPrinterReply(reply: Uint8Array): boolean {
   if (reply.length === 0) return true
-  const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(reply).toLowerCase()
+  const text = new TextDecoder('utf-8', { ignoreBOM: true })
+    .decode(reply)
+    .toLowerCase()
   return text.includes('ac:3dprinter') || text.includes(':18910/')
 }

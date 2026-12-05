@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { parseBoundedJson } from '@open3dfarmmanager/farm-protocol'
 import { SpoolmanConfig } from '../spoolman/config.ts'
@@ -103,6 +104,12 @@ export function createSpoolmanProvider(input: {
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
   let heartbeat: ReturnType<typeof setInterval> | undefined
   let active: Promise<void> | undefined
+  const epoch = randomUUID()
+  const service = Object.freeze({
+    farmId: config.farmId,
+    serviceId: config.serviceId,
+    epoch,
+  })
   const lifecycle = Object.freeze({})
   let observation: {
     startedAt: number
@@ -401,5 +408,13 @@ export function createSpoolmanProvider(input: {
   input.signal.addEventListener('abort', close, { once: true })
   if (input.signal.aborted) close()
   else connect()
-  return { snapshot, consumeCurrent, close, done }
+  return Object.freeze({
+    epoch,
+    /** Configuration identity only. Inventory still requires consumeCurrent. */
+    currentService: () => (closed || signal.aborted ? null : service),
+    snapshot,
+    consumeCurrent,
+    close,
+    done,
+  })
 }

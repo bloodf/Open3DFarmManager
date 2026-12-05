@@ -158,7 +158,9 @@ import { EventEmitter } from 'node:events'
 vi.mock('ws', () => ({
   default: class extends EventEmitter {
     terminate() {}
-    ping() {}
+    ping() {
+      this.emit('pong')
+    }
   },
 }))
 import { createSpoolmanProvider } from '../../packages/connector/src/runtime/spoolman-provider.ts'
@@ -172,23 +174,31 @@ const { default: WebSocket } = await vi.importMock<{
   default: new (url: string) => ReturnType<SocketFactory>
 }>('ws')
 afterEach(() => vi.useRealTimers())
-async function setup() {
+async function setup(initialProviderTime = 1000) {
   vi.useFakeTimers()
   vi.setSystemTime(1000)
   const f = await fixture()
   const local = f.current()!
   const scope = local.context.scope
+  vi.setSystemTime(initialProviderTime)
   const socket = new WebSocket('ws://unused')
-  const fetcher = vi
-    .fn<typeof fetch>()
-    .mockResolvedValue(
+  let ids = [1, 2, 3]
+  let location = 'original shelf'
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(
+    async () =>
       new Response(
         JSON.stringify(
-          [1, 2, 3].map((id) => ({ id, filament: { id: 1 }, archived: false })),
+          ids.map((id) => ({
+            id,
+            filament: { id: 1 },
+            archived: false,
+            location,
+          })),
         ),
         { headers: { 'content-type': 'application/json' } },
       ),
-    )
+  )
+  const upstreamAbort = new AbortController()
   const provider = createSpoolmanProvider({
     config: {
       origin: 'http://spoolman.local:8000',
@@ -196,7 +206,7 @@ async function setup() {
       serviceId: scope.serviceId,
       limit: 200,
     },
-    signal: new AbortController().signal,
+    signal: upstreamAbort.signal,
     transport: { fetch: fetcher, socket: () => socket, now: () => Date.now() },
   })
   // Bind the authenticated challenge to the real provider epoch before signing.
@@ -214,7 +224,9 @@ async function setup() {
   f.setState(state)
   socket.emit('open')
   await vi.advanceTimersByTimeAsync(0)
+  vi.setSystemTime(1000)
   let deferred: Promise<boolean> | null = null
+  let beforeCurrentService: (() => Promise<void>) | null = null
   let valid = true
   const service = Object.freeze({
     ...scope,
@@ -224,14 +236,17 @@ async function setup() {
   })
   const emit = vi.fn(),
     close = vi.fn()
-  const peer = {}
+  let peer: object | null = {}
   const adapter = await createInventoryReadDispatcher({
     attestation: f.wire,
     localCurrent: f.current,
     clock: f.clock,
     provider,
     service,
-    currentService: async () => (valid ? service : null),
+    currentService: async () => {
+      await beforeCurrentService?.()
+      return valid ? service : null
+    },
     port: { emit, close },
     currentPeer: () => peer,
   })
@@ -252,10 +267,21 @@ async function setup() {
     provider,
     socket,
     fetcher,
+    upstreamAbort,
+    onCurrentService: (callback: () => Promise<void>) => {
+      beforeCurrentService = callback
+    },
+    rotatePeer: () => {
+      peer = {}
+    },
     adapter,
     emit,
     close,
     request,
+    setRows: (value: number[]) => {
+      ids = value
+      location = 'refreshed shelf'
+    },
     defer: (value: Promise<boolean>) => {
       deferred = value
     },
@@ -281,6 +307,128 @@ describe('inactive inventory read dispatcher', () => {
         ),
       ).toEqual([3])
       expect(f.fetcher).toHaveBeenCalledTimes(1)
+    } finally {
+      f.adapter?.close()
+      f.provider.close()
+      await f.provider.done
+    }
+  })
+  it('uses refreshed current rows while preserving cursor rows and their original observation age', async () => {
+    const f = await setup(0)
+    try {
+      await f.adapter!.dispatch(f.request())
+      const first = JSON.parse(f.emit.mock.calls[0]![0])
+      expect(first.result).toMatchObject({
+        kind: 'page',
+        observedFrom: 0,
+        observedTo: 0,
+        rows: [
+          { spoolId: 1, location: 'original shelf' },
+          { spoolId: 2, location: 'original shelf' },
+        ],
+      })
+      f.setRows([1, 2, 3])
+      await vi.advanceTimersByTimeAsync(15000)
+      f.f.setClock({ wall: 16000, monotonic: 15050 })
+      expect(f.fetcher).toHaveBeenCalledTimes(2)
+      await f.adapter!.dispatch(
+        JSON.stringify({
+          ...JSON.parse(f.request()),
+          kind: 'row',
+          spoolId: 1,
+          cursor: undefined,
+          search: undefined,
+          limit: undefined,
+        }),
+      )
+      expect(f.emit).toHaveBeenCalledTimes(2)
+      expect(JSON.parse(f.emit.mock.calls[1]![0]).result).toMatchObject({
+        kind: 'row',
+        observedFrom: 16000,
+        observedTo: 16000,
+        row: { spoolId: 1, location: 'refreshed shelf' },
+      })
+      await f.adapter!.dispatch(f.request(first.result.nextCursor))
+      expect(JSON.parse(f.emit.mock.calls[2]![0]).result).toMatchObject({
+        kind: 'page',
+        observedFrom: 0,
+        observedTo: 0,
+        rows: [{ spoolId: 3, location: 'original shelf' }],
+        nextCursor: null,
+      })
+      await f.adapter!.dispatch(f.request())
+      expect(JSON.parse(f.emit.mock.calls[3]![0]).result).toMatchObject({
+        kind: 'page',
+        observedFrom: 16000,
+        observedTo: 16000,
+        rows: [
+          { spoolId: 1, location: 'refreshed shelf' },
+          { spoolId: 2, location: 'refreshed shelf' },
+        ],
+      })
+      expect(f.close).not.toHaveBeenCalled()
+    } finally {
+      f.adapter?.close()
+      f.provider.close()
+      await f.provider.done
+    }
+  })
+  it('suppresses a reply when refresh invalidates its qualification during final service validation', async () => {
+    const f = await setup()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let reached!: () => void
+    const finalValidation = new Promise<void>((resolve) => {
+      reached = resolve
+    })
+    try {
+      await f.adapter!.dispatch(f.request())
+      await vi.advanceTimersByTimeAsync(14999)
+      let validations = 0
+      f.onCurrentService(async () => {
+        if (++validations === 4) {
+          reached()
+          await held
+        }
+      })
+      const pending = f.adapter!.dispatch(f.request())
+      await finalValidation
+      f.setRows([4, 5, 6])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(f.provider.snapshot().qualification.kind).toBe(
+        'observed-exhaustive',
+      )
+      release()
+      await pending
+      expect(f.emit).toHaveBeenCalledTimes(1)
+      expect(f.close).toHaveBeenCalledTimes(1)
+    } finally {
+      release()
+      f.adapter?.close()
+      f.provider.close()
+      await f.provider.done
+    }
+  })
+  it('does not extend an original cursor TTL when a later provider observation is fresh', async () => {
+    const f = await setup(0)
+    try {
+      await f.adapter!.dispatch(f.request())
+      const first = JSON.parse(f.emit.mock.calls[0]![0])
+      f.setRows([4, 5, 6])
+      await vi.advanceTimersByTimeAsync(29000)
+      f.f.setClock({ wall: 30000, monotonic: 29050 })
+      expect(f.provider.snapshot().qualification.kind).toBe(
+        'observed-exhaustive',
+      )
+      await f.adapter!.dispatch(f.request(first.result.nextCursor))
+      expect(f.emit).toHaveBeenCalledTimes(2)
+      expect(JSON.parse(f.emit.mock.calls[1]![0]).result).toEqual({
+        kind: 'error',
+        reason: 'expired',
+      })
+      expect(f.close).not.toHaveBeenCalled()
     } finally {
       f.adapter?.close()
       f.provider.close()
@@ -314,6 +462,44 @@ describe('inactive inventory read dispatcher', () => {
         expect(f.emit).toHaveBeenCalledTimes(1)
         expect(f.close).toHaveBeenCalledTimes(1)
         expect(f.fetcher).toHaveBeenCalledTimes(1)
+      } finally {
+        f.adapter?.close()
+        f.provider.close()
+        await f.provider.done
+      }
+    },
+  )
+  it.each([
+    'configuration',
+    'role',
+    'peer',
+    'failed-refresh',
+    'abort',
+  ] as const)(
+    'suppresses cached and current data after %s loss',
+    async (loss) => {
+      const f = await setup()
+      try {
+        await f.adapter!.dispatch(f.request())
+        const cursor = JSON.parse(f.emit.mock.calls[0]![0]).result.nextCursor
+        const local = f.f.current()!
+        if (loss === 'configuration')
+          f.f.setState({
+            ...local,
+            context: { ...local.context, configuration_revision: 2 },
+          })
+        if (loss === 'role') f.f.setState(null)
+        if (loss === 'peer') f.rotatePeer()
+        if (loss === 'abort') f.upstreamAbort.abort()
+        if (loss === 'failed-refresh') {
+          f.fetcher.mockRejectedValue(new Error('upstream unavailable'))
+          await vi.advanceTimersByTimeAsync(15000)
+          expect(f.provider.snapshot().qualification.kind).toBe('unavailable')
+        }
+        await f.adapter!.dispatch(f.request(cursor))
+        await f.adapter!.dispatch(f.request())
+        expect(f.emit).toHaveBeenCalledTimes(1)
+        expect(f.close).toHaveBeenCalledTimes(1)
       } finally {
         f.adapter?.close()
         f.provider.close()

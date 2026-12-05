@@ -38,7 +38,7 @@ export interface PlateModelLimits {
   readonly maxBuildItems: number
   /** Build items assigned to the selected plate. */
   readonly maxPlateItems: number
-  /** Parsed vertices, and transformed vertices including component expansion. */
+  /** Parsed vertices, transformed vertices, and bed exclusion points (each capped). */
   readonly maxVertices: number
   readonly maxXmlDepth: number
   readonly maxAttributes: number
@@ -1037,14 +1037,17 @@ function point(value: unknown): readonly [number, number] {
 }
 
 function bounds(points: readonly (readonly [number, number])[]): RectMm {
-  const xs = points.map(([x]) => x)
-  const ys = points.map(([, y]) => y)
-  return {
-    minX: Math.min(...xs),
-    minY: Math.min(...ys),
-    maxX: Math.max(...xs),
-    maxY: Math.max(...ys),
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const [x, y] of points) {
+    minX = Math.min(minX, x)
+    minY = Math.min(minY, y)
+    maxX = Math.max(maxX, x)
+    maxY = Math.max(maxY, y)
   }
+  return { minX, minY, maxX, maxY }
 }
 
 async function readProject(archive: ZipArchive, run: Run): Promise<Project> {
@@ -1081,9 +1084,25 @@ async function readProject(archive: ZipArchive, run: Run): Promise<Project> {
   if (exclude !== undefined && exclude !== null) {
     if (!Array.isArray(exclude))
       stop('unsupported-bed', 'bed_exclude_area must be a list')
-    const points = exclude.map((value: unknown) => point(value))
+    // Reuse the vertex budget for coordinate-list work; never expand it into
+    // function arguments or retain a second list of parsed points.
+    if (exclude.length > run.limits.maxVertices)
+      stop('limit-exceeded', 'too many bed exclusion points')
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (let i = 0; i < exclude.length; i++) {
+      const [x, y] = point(exclude[i])
+      minX = Math.min(minX, x)
+      minY = Math.min(minY, y)
+      maxX = Math.max(maxX, x)
+      maxY = Math.max(maxY, y)
+      if ((i + 1) % CHECK_INTERVAL === 0) await run.checkpoint()
+    }
+    run.check()
     // Orca's default ["0x0"] and other lists under three points exclude nothing.
-    if (points.length >= 3) blocked.push(bounds(points))
+    if (exclude.length >= 3) blocked.push({ minX, minY, maxX, maxY })
   }
   return { bed, blocked, config }
 }
@@ -1203,12 +1222,13 @@ function meshOf(
 }
 
 /** Mesh instances of one build item: [vertices, composed transform]. */
-function expand(
+async function expand(
   parts: ReadonlyMap<string, PartData>,
   rootKey: string,
   item: BuildItemDef,
   subtypes: Settings['subtypes'],
-): { name: string | null; meshes: [readonly number[], Matrix4][] } {
+  run: Run,
+): Promise<{ name: string | null; meshes: [readonly number[], Matrix4][] }> {
   const object = meshOf(parts, rootKey, item.objectId)
   const partSubtypes = subtypes.get(item.objectId)
   const checkSubtype = (id: string): void => {
@@ -1223,16 +1243,19 @@ function expand(
     checkSubtype(item.objectId)
     return { name: object.name, meshes: [[object.vertices, item.transform]] }
   }
-  return {
-    name: object.name,
-    meshes: object.components.map((component) => {
-      checkSubtype(component.objectId)
-      const target = meshOf(parts, component.part, component.objectId)
-      if (target.kind !== 'mesh')
-        stop('unsupported-component', 'component must reference a mesh')
-      return [target.vertices, multiply(item.transform, component.transform)]
-    }),
+  const meshes: [readonly number[], Matrix4][] = []
+  for (const component of object.components) {
+    checkSubtype(component.objectId)
+    const target = meshOf(parts, component.part, component.objectId)
+    if (target.kind !== 'mesh')
+      stop('unsupported-component', 'component must reference a mesh')
+    meshes.push([
+      target.vertices,
+      multiply(item.transform, component.transform),
+    ])
+    if (meshes.length % CHECK_INTERVAL === 0) await run.checkpoint()
   }
+  return { name: object.name, meshes }
 }
 
 async function placeItems(
@@ -1243,18 +1266,45 @@ async function placeItems(
   run: Run,
 ): Promise<Placed[]> {
   const items = parts.get(rootKey)?.items ?? []
-  const expanded = items.map((item) => expand(parts, rootKey, item, subtypes))
+  // Validate every edge, including unused resources, after all parts exist.
+  let work = 0
+  for (const part of parts.values()) {
+    for (const object of part.objects.values()) {
+      if (object.kind === 'components') {
+        for (const component of object.components) {
+          if (meshOf(parts, component.part, component.objectId).kind !== 'mesh')
+            stop('unsupported-component', 'component must reference a mesh')
+          if (++work % CHECK_INTERVAL === 0) await run.checkpoint()
+        }
+      }
+      if (++work % CHECK_INTERVAL === 0) await run.checkpoint()
+    }
+  }
+  // Count each referenced mesh before allocating any instance/matrix pairs.
   let total = 0
-  for (const { meshes } of expanded)
-    for (const [vertices] of meshes) total += vertices.length / 3
-  if (total > run.limits.maxVertices)
-    stop('limit-exceeded', 'too many transformed vertices')
+  for (const item of items) {
+    const object = meshOf(parts, rootKey, item.objectId)
+    if (object.kind === 'mesh') total += object.vertices.length / 3
+    else {
+      for (const component of object.components) {
+        const target = meshOf(parts, component.part, component.objectId)
+        if (target.kind !== 'mesh')
+          stop('unsupported-component', 'component must reference a mesh')
+        total += target.vertices.length / 3
+        if (total > run.limits.maxVertices)
+          stop('limit-exceeded', 'too many transformed vertices')
+        if (++work % CHECK_INTERVAL === 0) await run.checkpoint()
+      }
+    }
+    if (total > run.limits.maxVertices)
+      stop('limit-exceeded', 'too many transformed vertices')
+    if (++work % CHECK_INTERVAL === 0) await run.checkpoint()
+  }
+  await run.checkpoint()
   const occurrences = new Map<string, number>()
   const out: Placed[] = []
-  let work = 0
   for (const [buildIndex, item] of items.entries()) {
-    const entry = expanded[buildIndex]
-    if (entry === undefined) continue
+    const entry = await expand(parts, rootKey, item, subtypes, run)
     let minX = Infinity
     let minY = Infinity
     let maxX = -Infinity

@@ -6,6 +6,7 @@ import { connectorVersionMetadata } from '../status/version.ts'
 import { assignmentSetDigest } from '../../../farm-protocol/src/rtc-assignment-set.ts'
 import {
   immutableAdmission,
+  projectReadonlyStatusForSession,
   runSynchronous,
   snapshotAssignmentRefs,
   validatedStatusMessage,
@@ -51,6 +52,8 @@ type Client = {
   subscribeTerminal(listener: (reason: string) => void): () => void
   sendStatus(message: unknown): boolean
   bufferedAmount?(): number
+  /** This verified peer accepted advisory RFID offers; absent means off. */
+  rfidOffersAccepted?(): boolean
   close(reason?: string): void
 }
 /** Display-only sender. No production provider is installed by this module.
@@ -236,19 +239,25 @@ export class FarmStatusSender {
         this.#delivered >= 1024
       )
         throw Error('Incomplete or stale source')
+      // Per-session projection before validation and sizing: raw evidence
+      // never leaves, and offers only reach a peer that accepted them.
+      const offersAccepted = this.#client.rfidOffersAccepted?.() === true
       const message = validatedStatusMessage(
-        {
-          t: 'snapshot',
-          ...(this.#seq === 0
-            ? { ...connectorVersionMetadata, rtcScope: this.#rtcScope }
-            : {}),
-          seq: this.#seq,
-          printers: input.printers,
-          ...(input.inventory ? { inventory: input.inventory } : {}),
-          ...(this.#storageDegraded() === true
-            ? { storage: 'degraded' as const }
-            : {}),
-        },
+        projectReadonlyStatusForSession(
+          {
+            t: 'snapshot',
+            ...(this.#seq === 0
+              ? { ...connectorVersionMetadata, rtcScope: this.#rtcScope }
+              : {}),
+            seq: this.#seq,
+            printers: input.printers,
+            ...(input.inventory ? { inventory: input.inventory } : {}),
+            ...(this.#storageDegraded() === true
+              ? { storage: 'degraded' as const }
+              : {}),
+          },
+          offersAccepted,
+        ),
         this.#refs,
       )
       // Parsed copies precede the external send callback; no caller array survives.

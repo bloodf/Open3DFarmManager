@@ -65,20 +65,20 @@ Do not combine this work with unload redesign, Spoolman identity, new scopes, mo
 
 These are acceptance requirements for later implementation, not checks claimed complete here. Exercise real parsers, resolvers, schemas and frame builders with synthetic data and a supplied monotonic clock. Invoke no socket, driver connection, printer discovery, simulator or physical command. Assert literal expected values rather than reproducing the mapping algorithm in test code.
 
-| Synthetic case | Required result |
-| --- | --- |
-| Complete qualified fixture with external box 0, CFS box 1 and CFS box 2; select pair `2:1` | Exact args contain only the Connector reference. Resolution builds exactly `{"method":"set","params":{"feedInOrOut":{"boxId":2,"materialId":1,"isFeed":1}}}`. |
-| Same displayed pairs but box 0 changes from external to CFS | Old reference refuses with no frame, even though numeric tray 5 now resolves elsewhere. |
-| Hole `1:1` has empty type; pair `2:1` exists | Hole remains unavailable. It never compresses later slots into earlier indices. |
-| Duplicate CFS box ID or duplicate material ID; external/CFS identity collision | No exact target and no frame. Generic telemetry acceptance must not override stricter command qualification. |
-| Missing `materialBoxs`, partial report, timeout, stale observation or unknown completeness | No target or refusal before frame construction. A recent partial frame cannot refresh old identity. |
-| Box replacement reuses the same IDs and material metadata | Refuse unless pinned source evidence independently establishes the same physical identity. An equal hash is insufficient. |
-| Correct reference with wrong assignment, account, agent, capability, transport or generation | Existing authorization or target-context refusal, no frame. Copying another printer's reference cannot authorize it. |
-| Reference absent, expired, invalidated, replayed, malformed, or sent with `tray` | No fallback to numeric or first slot. Strict schema or existing replay/context guard refuses. |
-| Unsupported source/model, `cfsFeed` false, busy feed state, reconnect while awaiting report | No frame. Existing opt-in and safety gates remain mandatory. |
-| Valid exact-target args are altered after signing | Existing signature verification refuses. Canonical encode/decode preserves valid args within current limits. |
-| No physically qualified source, even with a valid pair report | All CFS UI load choices remain unavailable. |
-| Existing numeric AMS/station args and unload `{}` | Existing schema and behavior remain unchanged; unloading does not qualify load selection. |
+| Synthetic case                                                                               | Required result                                                                                                                                               |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Complete qualified fixture with external box 0, CFS box 1 and CFS box 2; select pair `2:1`   | Exact args contain only the Connector reference. Resolution builds exactly `{"method":"set","params":{"feedInOrOut":{"boxId":2,"materialId":1,"isFeed":1}}}`. |
+| Same displayed pairs but box 0 changes from external to CFS                                  | Old reference refuses with no frame, even though numeric tray 5 now resolves elsewhere.                                                                       |
+| Hole `1:1` has empty type; pair `2:1` exists                                                 | Hole remains unavailable. It never compresses later slots into earlier indices.                                                                               |
+| Duplicate CFS box ID or duplicate material ID; external/CFS identity collision               | No exact target and no frame. Generic telemetry acceptance must not override stricter command qualification.                                                  |
+| Missing `materialBoxs`, partial report, timeout, stale observation or unknown completeness   | No target or refusal before frame construction. A recent partial frame cannot refresh old identity.                                                           |
+| Box replacement reuses the same IDs and material metadata                                    | Refuse unless pinned source evidence independently establishes the same physical identity. An equal hash is insufficient.                                     |
+| Correct reference with wrong assignment, account, agent, capability, transport or generation | Existing authorization or target-context refusal, no frame. Copying another printer's reference cannot authorize it.                                          |
+| Reference absent, expired, invalidated, replayed, malformed, or sent with `tray`             | No fallback to numeric or first slot. Strict schema or existing replay/context guard refuses.                                                                 |
+| Unsupported source/model, `cfsFeed` false, busy feed state, reconnect while awaiting report  | No frame. Existing opt-in and safety gates remain mandatory.                                                                                                  |
+| Valid exact-target args are altered after signing                                            | Existing signature verification refuses. Canonical encode/decode preserves valid args within current limits.                                                  |
+| No physically qualified source, even with a valid pair report                                | All CFS UI load choices remain unavailable.                                                                                                                   |
+| Existing numeric AMS/station args and unload `{}`                                            | Existing schema and behavior remain unchanged; unloading does not qualify load selection.                                                                     |
 
 Extend only exact affected test files, preserving every existing assertion. Likely boundaries include `tests/node/creality-speed-cfs.test.ts`, `tests/unit/protocol-command-v2-boundaries.test.ts`, the affected `control-actions.test.ts` file and `tests/unit/farm-macros-view.test.ts`. A new pure resolver should have one explicit test file. Choose exact paths from the final changed files, not this candidate list. Confirm each runner loads only named files. No directory, related, full suite, browser, e2e, integration or final acceptance run is authorized here.
 

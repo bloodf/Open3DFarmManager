@@ -192,8 +192,21 @@ export function createAnycubicControlTransport(
   client.on('connect', () => {
     if (stopped) return
     const subscription = Promise.withResolvers<void>()
+    const stream = client.stream
+    let active = true
+    const cancel = () => {
+      // A closed stream cannot send this subscription. Invalidate its local
+      // continuation as well, so a discarded or late SUBACK cannot retain work
+      // or announce a connection belonging to the old stream.
+      active = false
+      subscription.resolve()
+    }
+    stream.once('close', cancel)
     retain(subscription.promise)
     client.subscribe(topic, { qos: 0 }, (error, grants) => {
+      if (!active) return
+      active = false
+      stream.removeListener('close', cancel)
       subscription.resolve()
       if (stopped) return
       if (
@@ -265,7 +278,10 @@ export function createAnycubicControlTransport(
   function write(topic: string, payload: string): Promise<void> {
     const result = Promise.withResolvers<void>()
     const stream = client.stream
+    let settled = false
     const finish = (error?: Error | null) => {
+      if (settled) return
+      settled = true
       stream.removeListener('close', discard)
       if (error) result.reject(unavailable())
       else result.resolve()
@@ -273,9 +289,19 @@ export function createAnycubicControlTransport(
     const discard = () => {
       // mqtt's QoS-0 backpressure callback waits on drain. A closed stream
       // cannot drain. Remove that callback before settling the dropped write.
-      if (!stream.listeners('drain').includes(finish)) return
-      stream.removeListener('drain', finish)
-      finish(unavailable())
+      let removed = false
+      if (stream.listeners('drain').includes(finish)) {
+        stream.removeListener('drain', finish)
+        removed = true
+      }
+      // Only reclaim an explicitly owned queued packet. A callback retained
+      // elsewhere must still drain; absence from drain is not cancellation.
+      for (let i = client.queue.length - 1; i >= 0; i--) {
+        if (client.queue[i]?.cb !== finish) continue
+        client.queue.splice(i, 1)
+        removed = true
+      }
+      if (removed) finish(unavailable())
     }
     retain(result.promise)
     // A write prepared before close may not reach the socket afterwards: the

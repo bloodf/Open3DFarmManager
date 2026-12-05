@@ -61,12 +61,25 @@ function vertices(
   const count = Math.floor(found.platePositionsMm.length / 3)
   const point = (corner: number): Point3 => {
     const index = found.indices[triangle * 3 + corner]
-    if (!Number.isSafeInteger(index) || index < 0 || index >= count)
+    if (
+      index === undefined ||
+      !Number.isSafeInteger(index) ||
+      index < 0 ||
+      index >= count
+    )
       throw new RangeError('Invalid mesh index')
     const p = found.platePositionsMm
-    const xyz = [p[index * 3], p[index * 3 + 1], p[index * 3 + 2]] as const
-    if (!xyz.every(Number.isFinite)) throw new RangeError('Invalid mesh vertex')
-    return xyz as Point3
+    const x = p[index * 3]
+    const y = p[index * 3 + 1]
+    const z = p[index * 3 + 2]
+    if (
+      x === undefined ||
+      y === undefined ||
+      z === undefined ||
+      ![x, y, z].every(Number.isFinite)
+    )
+      throw new RangeError('Invalid mesh vertex')
+    return [x, y, z]
   }
   return [point(0), point(1), point(2)]
 }
@@ -92,9 +105,12 @@ function contains(points: readonly [Point2, Point2, Point2], p: Point2) {
   const area2 = cross2(points[0], points[1], points[2])
   if (!(Math.abs(area2) > 0)) return false
   const sign = Math.sign(area2)
-  for (let edge = 0; edge < 3; edge++) {
-    const a = points[edge]
-    const b = points[(edge + 1) % 3]
+  const edges = [
+    [points[0], points[1]],
+    [points[1], points[2]],
+    [points[2], points[0]],
+  ] as const
+  for (const [a, b] of edges) {
     const length = Math.hypot(b[0] - a[0], b[1] - a[1])
     if (length === 0 || (sign * cross2(a, b, p)) / length < -PICK_TOLERANCE_MM)
       return false
@@ -193,20 +209,22 @@ export function faceCard(
   triangle: number,
 ): FaceCard {
   const [a, b, c] = vertices(mesh, instance, triangle)
-  const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
-  const v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]]
-  const n = [
+  const u: Point3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+  const v: Point3 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]]
+  const n: Point3 = [
     u[1] * v[2] - u[2] * v[1],
     u[2] * v[0] - u[0] * v[2],
     u[0] * v[1] - u[1] * v[0],
   ]
   const length = Math.hypot(n[0], n[1], n[2])
-  const centreMm = [0, 1, 2].map((axis) =>
-    clean((a[axis] + b[axis] + c[axis]) / 3),
-  ) as unknown as Point3
-  const windingNormal =
+  const centreMm: Point3 = [
+    clean((a[0] + b[0] + c[0]) / 3),
+    clean((a[1] + b[1] + c[1]) / 3),
+    clean((a[2] + b[2] + c[2]) / 3),
+  ]
+  const windingNormal: Point3 | null =
     length > 0
-      ? (n.map((value) => clean(value / length)) as unknown as Point3)
+      ? [clean(n[0] / length), clean(n[1] / length), clean(n[2] / length)]
       : null
   const areaMm2 = length / 2
   return {

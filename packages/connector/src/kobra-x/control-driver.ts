@@ -402,6 +402,8 @@ export function openFixedKobraXControl(input: {
     args: Record<string, unknown>,
     request: { binding: PrinterBinding; signal: AbortSignal },
   ) {
+    if (!KOBRA_X_SIGNED_ACTIONS.includes(action))
+      throw refusalError('unsupported-action')
     guarded = true
     if (
       !adapter ||

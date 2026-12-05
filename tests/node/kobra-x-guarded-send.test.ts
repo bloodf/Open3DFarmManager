@@ -11,6 +11,7 @@ import {
   writeKobraClientCertFile,
 } from '../../packages/connector/src/config/kobra-x-cert.ts'
 import { openGuardedJournal } from '../../packages/connector/src/control/command-journal.ts'
+import { DriverRefusalError } from '../../packages/connector/src/control/driver-refusal.ts'
 import { provisionKobraXPrinter } from '../../packages/connector/src/control/printer-binding.ts'
 import { openFixedKobraXControl } from '../../packages/connector/src/kobra-x/control-driver.ts'
 import { connectKobraX } from '../../packages/connector/src/kobra-x/index.ts'
@@ -345,6 +346,41 @@ test('an action Kobra X cannot enclose refuses during preflight without a frame'
   assert.equal(f.writes().length, before)
 })
 
+test('unsigned actions leave the guarded attempt available without writing', async (t) => {
+  const f = await fixture(t, { holdWrites: false })
+  await settle()
+  const before = f.writes().length
+  for (const [action, args] of [
+    ['home', { axes: ['x', 'y', 'z'] }],
+    ['set_speed', { speed: 100 }],
+  ] as const) {
+    await assert.rejects(
+      f.fixed.driver.guardedExecute!(action, args, {
+        binding: f.binding,
+        signal: f.controller.signal,
+      }),
+      (error: unknown) =>
+        error instanceof DriverRefusalError &&
+        error.refusal === 'unsupported-action',
+    )
+  }
+  await settle()
+  assert.equal(f.writes().length, before)
+  const prepared = await f.guard.retain(f.writer, () =>
+    f.fixed.driver.guardedExecute!(
+      'set_light',
+      { on: true },
+      { binding: f.binding, signal: f.controller.signal },
+    ),
+  )
+  assert.ok(prepared)
+  await settle()
+  assert.equal(f.writes().length, before)
+  f.guard.handoff(f.writer, f.guard.issuePermit(f.writer), prepared.send)
+  await settle()
+  assert.equal(f.commandWrites('light', 'control').length, 1)
+})
+
 test('the enclosed send publishes the same packet as the legacy send', async (t) => {
   const legacy = await fixture(t, { holdWrites: false })
   await legacy.fixed.driver.execute!(
@@ -373,7 +409,9 @@ test('the enclosed send publishes the same packet as the legacy send', async (t)
     guarded.guard.issuePermit(guarded.writer),
     prepared.send,
   )
+  prepared.send()
   await settle()
+  assert.equal(guarded.commandWrites('light', 'control').length, 1)
   const [legacyFrame] = legacy.commandWrites('light', 'control')
   const [guardedFrame] = guarded.commandWrites('light', 'control')
   assert.ok(legacyFrame)

@@ -17,6 +17,7 @@ import {
   ITEM_METADATA_JSON_LIMITS,
   itemMetadataPatchSchema,
 } from './item-metadata.ts'
+import { meshPreview, readMeshPreviewBody } from './mesh-preview-route.ts'
 import {
   organizerPreview,
   readOrganizerPreviewBody,
@@ -107,6 +108,7 @@ export type LibraryOperation =
   | 'settings'
   | 'settings-update'
   | 'organize-preview'
+  | 'mesh-preview'
 
 const METHOD: Record<LibraryOperation, string> = {
   'item-metadata': 'GET',
@@ -123,6 +125,7 @@ const METHOD: Record<LibraryOperation, string> = {
   settings: 'GET',
   'settings-update': 'PUT',
   'organize-preview': 'POST',
+  'mesh-preview': 'POST',
 }
 const MUTATIONS: LibraryOperation[] = [
   'replay-request',
@@ -132,10 +135,14 @@ const MUTATIONS: LibraryOperation[] = [
   'item-metadata-update',
 ]
 /**
- * The preview is a read, but a POST that spends a bounded server resource:
- * it keeps the mutation origin and encoding boundary.
+ * The previews are reads, but POSTs that spend a bounded server resource:
+ * they keep the mutation origin and encoding boundary.
  */
-const ORIGIN_CHECKED: LibraryOperation[] = [...MUTATIONS, 'organize-preview']
+const ORIGIN_CHECKED: LibraryOperation[] = [
+  ...MUTATIONS,
+  'organize-preview',
+  'mesh-preview',
+]
 
 const invalid = (message = 'Solicitação inválida.') =>
   createError({ status: 400, message })
@@ -557,7 +564,8 @@ export async function libraryRoutes(
     operation === 'get' ||
     operation === 'thumbnail' ||
     operation === 'delete' ||
-    operation === 'organize-preview'
+    operation === 'organize-preview' ||
+    operation === 'mesh-preview'
   if (
     !inventoryUuid.test(target.farmId) ||
     (needsVersion &&
@@ -751,6 +759,34 @@ export async function libraryRoutes(
       version: selected.version,
       body,
     })
+  }
+
+  if (operation === 'mesh-preview') {
+    // Untrusted input fails before the store and before any blob work.
+    const body = await readMeshPreviewBody(event.req)
+    // A read: a farm this account is not in stays unknown, and a foreign or
+    // missing version is the same not-found.
+    const readVersion = async () => {
+      const selected = await runtime.store.getVersion({
+        ...authority,
+        versionId: target.versionId!,
+      })
+      if (!selected.ok) return failure(selected.reason, false)
+      return selected.version
+    }
+    const version = await readVersion()
+    const result = await meshPreview({
+      signal: event.req.signal,
+      blobs: runtime.blobs,
+      version,
+      body,
+      currentVersion: readVersion,
+    })
+    // Geometry of one farm member's session: never stored by any cache.
+    event.res.headers.set('Cache-Control', 'private, no-store')
+    const headers = new Headers(event.res.headers)
+    headers.set('Content-Type', 'application/json; charset=utf-8')
+    return new Response(result.json, { status: result.status, headers })
   }
 
   const result = await runtime.store.getVersion({

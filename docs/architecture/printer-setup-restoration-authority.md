@@ -4,7 +4,7 @@ Status: verified diagnosis, not code approval. Pinned to commit `58b46a46` (immu
 
 ## Question
 
-A browser reload restores a pending printer setup operation from `sessionStorage` with a **sanitized** target (credentials and the client certificate stripped) next to the digest of the **secret-bearing** target. Can an edited, sanitized, browser-stored target ever authorize a *different* target — or does fresh server/Connector evidence replace it and keep commit blocked?
+A browser reload restores a pending printer setup operation from `sessionStorage` with a **sanitized** target (credentials and the client certificate stripped) next to the digest of the **secret-bearing** target. Can an edited, sanitized, browser-stored target ever authorize a _different_ target — or does fresh server/Connector evidence replace it and keep commit blocked?
 
 ## Verdict
 
@@ -22,21 +22,21 @@ Traced by reading the current source end to end: browser persist/restore → bro
 
 Run for runtime proof, out of tree, with no network, no printer, no database, no browser and no service: a standalone script that drives the **real** production modules — `configurationTargetHash`, `configurationFrameTargetHash`, `signConfigurationReceipt`, the real server authority service (`createConfigurationAuthorityService`) against an in-memory fake store plus fake live registry, and the real Connector provisioning engine (`createProvisioningEngine`) against a fake trusted-authority adapter and a real journal seeded exactly as the engine's own `prepare` leaves it. 13 of 13 checks passed. The script is not part of this repository; its location and cleanup are reported with this task.
 
-| # | Check | Result |
-| - | ----- | ------ |
-| A1 | `hash(sanitized target) != hash(secret-bearing target)` (Kobra-X native, client certificate stripped) | different digests |
-| B1 | `prepare` frame hash equals the full-target digest | equal |
-| B2 | `status` frame hash equals the digest the client claimed | equal (verbatim) |
-| B3 | `commit` frame hash is the **prepared receipt** hash, not the target digest | equal to prepared receipt hash |
-| C1 | Server admits `prepare` with the full-target digest | challenge issued |
-| C2 | Server denies `status` when the claimed digest differs from the pinned prepare digest | `denied` |
-| C3 | Server admits `status` when the claimed digest equals the pinned prepare digest | challenge issued |
-| C4 | Server pins the commit digest the client claimed | pinned = prepared receipt hash |
-| D1 | Connector refuses `status` whose digest differs from its journaled prepare digest | `identity-conflict` |
-| D2 | Connector answers `status` with its own signed receipt when the digest matches | signed receipt |
-| D3 | Connector refuses `commit` whose target digest differs from its journaled prepare digest | `identity-conflict` |
-| D4 | Connector refuses `commit` whose prepared receipt hash is not its own signed receipt | `identity-conflict` |
-| D5 | Connector passes the identity gate for an honest commit and stops later on the revision gate (no write) | `revision-conflict` |
+| #   | Check                                                                                                   | Result                         |
+| --- | ------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| A1  | `hash(sanitized target) != hash(secret-bearing target)` (Kobra-X native, client certificate stripped)   | different digests              |
+| B1  | `prepare` frame hash equals the full-target digest                                                      | equal                          |
+| B2  | `status` frame hash equals the digest the client claimed                                                | equal (verbatim)               |
+| B3  | `commit` frame hash is the **prepared receipt** hash, not the target digest                             | equal to prepared receipt hash |
+| C1  | Server admits `prepare` with the full-target digest                                                     | challenge issued               |
+| C2  | Server denies `status` when the claimed digest differs from the pinned prepare digest                   | `denied`                       |
+| C3  | Server admits `status` when the claimed digest equals the pinned prepare digest                         | challenge issued               |
+| C4  | Server pins the commit digest the client claimed                                                        | pinned = prepared receipt hash |
+| D1  | Connector refuses `status` whose digest differs from its journaled prepare digest                       | `identity-conflict`            |
+| D2  | Connector answers `status` with its own signed receipt when the digest matches                          | signed receipt                 |
+| D3  | Connector refuses `commit` whose target digest differs from its journaled prepare digest                | `identity-conflict`            |
+| D4  | Connector refuses `commit` whose prepared receipt hash is not its own signed receipt                    | `identity-conflict`            |
+| D5  | Connector passes the identity gate for an honest commit and stops later on the revision gate (no write) | `revision-conflict`            |
 
 D5 matters: it shows the identity gate is the discriminator, reached only when both digests are correct, and that the honest path was stopped before any write by an unrelated guard.
 
@@ -52,14 +52,14 @@ So both peers hold "sanitized content + full digest" pairs. The digest is the au
 
 ## Authority chain: restore → reconcile → commit
 
-| Binding | Where it is checked on reconcile (`status`) | Where it is checked on commit |
-| ------- | ------------------------------------------ | ------------------------------ |
-| account / farm / agent / key | server: [configuration-authority.ts](../../apps/farm/server/services/configuration-authority.ts) L118-125 (`existing.account_id !== a.account_id` … `existing.key_id !== a.key_id`) | server: same block, before the action branch |
-| operation id | server: the operation record is looked up by id (L100); a different id cannot reuse the pinned digest | server: same record; Connector: journal lookup by id ([engine.ts](../../packages/connector/src/provisioning/engine.ts) L1574-1577) |
-| revision | server: `existing.expected_revision !== request.expectedRevision` (L124) and again in the capability (`op.expected_revision !== challenge.expected_revision`, L320) | server: same; Connector: `op.expected_revision !== frame.expected_revision` (L1118-1119) and the journal revision (L1121-1122) |
-| **full target digest** | server: `existing.target_sha256 === request.targetSha256` (L129); Connector: `op.target_sha256 !== frame.target_sha256` → `identity-conflict` (L1580-1581) | Connector: `op.target_sha256 !== frame.target_sha256` **and** `preparedHash !== frame.prepared_receipt_sha256` → `identity-conflict` (L1113-1117) |
-| prepared receipt | Connector: the signed receipt returned to the browser is verified against the pinned Connector key ([configuration-receipt.ts](../../packages/farm-protocol/src/configuration-receipt.ts) L164-194) and matched against the claimed context (L207-220) | Connector: the commit's authority digest is the **prepared receipt hash** ([configuration-frames.ts](../../packages/farm-protocol/src/configuration-frames.ts) L162-171); the receipt itself pins `target_sha256`, `device_id` and `bridge_instance_id` ([configuration-target.ts](../../packages/farm-protocol/src/configuration-target.ts) L344-348) |
-| receipt registration | — | server: `op.commit_sha256 === null` and `receipt.prior_receipt_sha256 !== op.commit_sha256` are refused, and the receipt must match `op.target_sha256` and `op.expected_revision` ([configuration-receipt-registration.ts](../../apps/farm/server/services/configuration-receipt-registration.ts) L186-196) |
+| Binding                      | Where it is checked on reconcile (`status`)                                                                                                                                                                                                            | Where it is checked on commit                                                                                                                                                                                                                                                                                                                          |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| account / farm / agent / key | server: [configuration-authority.ts](../../apps/farm/server/services/configuration-authority.ts) L118-125 (`existing.account_id !== a.account_id` … `existing.key_id !== a.key_id`)                                                                    | server: same block, before the action branch                                                                                                                                                                                                                                                                                                           |
+| operation id                 | server: the operation record is looked up by id (L100); a different id cannot reuse the pinned digest                                                                                                                                                  | server: same record; Connector: journal lookup by id ([engine.ts](../../packages/connector/src/provisioning/engine.ts) L1574-1577)                                                                                                                                                                                                                     |
+| revision                     | server: `existing.expected_revision !== request.expectedRevision` (L124) and again in the capability (`op.expected_revision !== challenge.expected_revision`, L320)                                                                                    | server: same; Connector: `op.expected_revision !== frame.expected_revision` (L1118-1119) and the journal revision (L1121-1122)                                                                                                                                                                                                                         |
+| **full target digest**       | server: `existing.target_sha256 === request.targetSha256` (L129); Connector: `op.target_sha256 !== frame.target_sha256` → `identity-conflict` (L1580-1581)                                                                                             | Connector: `op.target_sha256 !== frame.target_sha256` **and** `preparedHash !== frame.prepared_receipt_sha256` → `identity-conflict` (L1113-1117)                                                                                                                                                                                                      |
+| prepared receipt             | Connector: the signed receipt returned to the browser is verified against the pinned Connector key ([configuration-receipt.ts](../../packages/farm-protocol/src/configuration-receipt.ts) L164-194) and matched against the claimed context (L207-220) | Connector: the commit's authority digest is the **prepared receipt hash** ([configuration-frames.ts](../../packages/farm-protocol/src/configuration-frames.ts) L162-171); the receipt itself pins `target_sha256`, `device_id` and `bridge_instance_id` ([configuration-target.ts](../../packages/farm-protocol/src/configuration-target.ts) L344-348) |
+| receipt registration         | —                                                                                                                                                                                                                                                      | server: `op.commit_sha256 === null` and `receipt.prior_receipt_sha256 !== op.commit_sha256` are refused, and the receipt must match `op.target_sha256` and `op.expected_revision` ([configuration-receipt-registration.ts](../../apps/farm/server/services/configuration-receipt-registration.ts) L186-196)                                            |
 
 Two facts close the chain:
 
@@ -90,7 +90,7 @@ The restore check is therefore type-only by necessity, not by omission: it valid
 
 - Read-only source analysis plus the out-of-tree diagnostic above. No server, database, browser, printer or hardware was exercised, and no integration, e2e or acceptance suite was run.
 - The diagnostic covered the Kobra-X native backend shape (the backend whose restore path strips a client certificate). The other backends strip credentials instead (Anycubic username/password, Moonraker key or password, Bambu access code) and use the same sanitized-content-plus-full-digest structure, so the reasoning transfers; the runtime checks were not repeated per backend.
-- The diagnostic used a fake trusted-authority adapter and a fake storage/live registry, exactly as the task's "in-memory fake-adapter" allowance describes. It proves the *comparisons*, not the surrounding production adapters (Postgres store, signalling registry), which were not started.
+- The diagnostic used a fake trusted-authority adapter and a fake storage/live registry, exactly as the task's "in-memory fake-adapter" allowance describes. It proves the _comparisons_, not the surrounding production adapters (Postgres store, signalling registry), which were not started.
 - The roadmap slice's own wording remains open on one point this document does not settle: whether the restored operation should be able to commit at all (see below).
 
 ## Recommended next step

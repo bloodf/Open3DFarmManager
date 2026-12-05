@@ -46,10 +46,9 @@ The measured retained-lock cases support evaluating this API, but do not prove i
 
 ## Literal probe and output
 
-The shell exported `T3CODE_HOME=~/.local/share/t3-cortexos` and assigned `ORQ_TMP` to the external task directory before setting `TMPDIR`, `TMP` and `TEMP` to it. The portable command below assumes that assigned directory; no private operational path is committed. This is a bounded disposable process probe, not the held database/security integration acceptance suite.
+The portable command below assumes `ORQ_TMP` names a disposable task directory and sets `TMPDIR`, `TMP` and `TEMP` to it. This is a bounded disposable process probe, not the held database/security integration acceptance suite.
 
 ```sh
-export T3CODE_HOME=~/.local/share/t3-cortexos
 export TMPDIR="$ORQ_TMP" TMP="$ORQ_TMP" TEMP="$ORQ_TMP"
 cat > "$ORQ_TMP/probe.cjs" <<'JS'
 const {DatabaseSync}=require('node:sqlite');

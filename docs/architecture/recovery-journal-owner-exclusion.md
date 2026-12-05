@@ -61,7 +61,7 @@ Documentation references for follow-up are SQLite's `PRAGMA locking_mode`, WAL's
 
 ## Disposable probe evidence
 
-The following command was run after recording clean Git status, existing worktrees and disk availability outside the repository. Every shell exported `T3CODE_HOME`, and `ORQ_TMP`, `TMPDIR`, `TMP`, `TEMP` pointed at the assigned task directory. No project database, transport, service or physical command was used.
+The following command was run after recording clean Git status, existing worktrees and disk availability outside the repository. `ORQ_TMP` names the disposable task directory; `TMPDIR`, `TMP` and `TEMP` point to it. No project database, transport, service or physical command was used.
 
 ```sh
 node "$ORQ_TMP/probe.cjs" > "$ORQ_TMP/probe-results.txt" 2>&1

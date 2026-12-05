@@ -1,17 +1,17 @@
 import { z } from 'zod'
-import { canonicalize } from '../../../../packages/farm-protocol/src/canonical'
-import { decodeCommandV2 } from '../../../../packages/farm-protocol/src/command-v2'
-import { LibraryPrintArgs } from '../../../../packages/farm-protocol/src/control-actions'
-import { SignedPauseCapabilityV1 } from '../../../../packages/farm-protocol/src/pause-capability'
-import { digestReplayCommandWire } from '../../../../packages/farm-protocol/src/replay-recovery'
+import { canonicalize } from '../../../../packages/farm-protocol/src/canonical.ts'
+import { decodeCommandV2 } from '../../../../packages/farm-protocol/src/command-v2.ts'
+import { LibraryPrintArgs } from '../../../../packages/farm-protocol/src/control-actions.ts'
+import { SignedPauseCapabilityV1 } from '../../../../packages/farm-protocol/src/pause-capability.ts'
+import { digestReplayCommandWire } from '../../../../packages/farm-protocol/src/replay-recovery.ts'
 import {
   ReplayContext,
   ReplayAttemptBlockedError,
   replaySha256,
   type createReplayAttemptStore,
-} from './replay-attempt-store'
-import type { PauseCommandOutcome } from '../../../../packages/connector/src/webrtc/pause-control-session'
-import type { BeforeCommandHandoff } from './webrtc/pause-command-client'
+} from './replay-attempt-store.ts'
+import type { PauseCommandOutcome } from '../../../../packages/connector/src/webrtc/pause-control-session.ts'
+import type { BeforeCommandHandoff } from './webrtc/pause-command-client.ts'
 
 const principal = ReplayContext.pick({
   account_id: true,

@@ -1,10 +1,10 @@
 import { z } from 'zod'
-import { canonicalize } from '../../../../packages/farm-protocol/src/canonical'
+import { canonicalize } from '../../../../packages/farm-protocol/src/canonical.ts'
 import {
   ReplayAttemptRef,
   ReplayOutcomeEvidence,
   ReplayInspectionReceipt,
-} from '../../../../packages/farm-protocol/src/replay-recovery'
+} from '../../../../packages/farm-protocol/src/replay-recovery.ts'
 
 const digest = z.string().regex(/^[0-9a-f]{64}$/)
 const time = z.number().int().nonnegative().safe()

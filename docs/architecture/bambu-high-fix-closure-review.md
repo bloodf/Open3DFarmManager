@@ -104,7 +104,7 @@ destroyed by `drain()` before `client.end`, so no new write can start.
 ### F3 — Closed: close failure settles the dispatch without releasing writer ownership
 
 `pause-dispatcher.ts:974-983` `closeDriverAttempt` no longer parks forever. On rejection it sets `closeFailed`, records
-`cleanupFailure`, poisons the guard if any, and rethrows. The dispatch `finally` (`:1495-1509`) converts that into
+`cleanupFailure`, poisons the guard if any, and rethrows. The dispatch `finally` (`:1492-1509`) converts that into
 `outcome-unknown` / `rpc-unknown`, persists it, and resolves the result (`:1550`). It then:
 
 - skips `releaseSlot()` and `slotFreed()` (`:1545-1548`), so the assignment slot stays held and later commands for it

@@ -30,6 +30,11 @@ import {
 } from '../composables/useStatusSummary.ts'
 import { wallCardProps } from '../utils/farm-wall-card.ts'
 import { activeSlotSpools } from '../utils/slot-spools.ts'
+import {
+  selectionDisplayAssignments,
+  spoolConfirmationContext,
+  type ActiveSpoolSelection,
+} from '../utils/active-spool-confirmation.ts'
 import FarmCardControls from '../components/farm/FarmCardControls.vue'
 import ExtendedControlStatus from '../components/farm/ExtendedControlStatus.vue'
 import ToolTemperatureConfirmation from '../components/farm/ToolTemperatureConfirmation.vue'
@@ -41,7 +46,6 @@ import {
   farmConnectionNotice,
   formatPrinterStateLabel,
   observationAge,
-  spoolInventoryStale,
   resolvedLocalInterfaceOrigin,
   type FarmRow,
 } from '../utils/farm-view.ts'
@@ -91,29 +95,41 @@ const bindingsFor = (row: FarmRow) =>
 const liveFeedConnected = computed(() =>
   (ready.value?.rows ?? []).some((row) => row.connection === 'authenticated'),
 )
-const spoolAssignments = ref<Record<string, Readonly<Record<string, number>>>>(
-  {},
+// Picker results after a successful local write, by assignment. They are
+// drawn only while their farm, assignment, agent and printer still match.
+const spoolSelections = ref<Record<string, ActiveSpoolSelection>>({})
+watch(
+  () => ready.value?.scope?.farmId,
+  () => {
+    spoolSelections.value = {}
+  },
 )
-function availableSpoolsFor(row: FarmRow) {
-  const observation = ready.value?.spools.find(
-    (item) => item.agentId === row.assignment.agentId,
-  )
-  if (
-    !observation?.inventory?.serviceId ||
-    spoolInventoryStale(observation, now.value)
-  )
-    return undefined
-  return observation.inventory.spools
+// Selected farm, view epoch, assignment and inventory service, carried to the
+// spool picker together and read again when it confirms.
+function spoolContextFor(row: FarmRow, clock = now.value) {
+  const current = ready.value
+  if (!current?.scope) return null
+  return spoolConfirmationContext({
+    farmId: current.scope.farmId,
+    viewGeneration: current.scope.viewEpoch,
+    row,
+    inventory: current.spools,
+    now: clock,
+  })
 }
 function spoolsFor(row: FarmRow) {
   const current = ready.value
-  if (!current?.scope) return []
+  const context = spoolContextFor(row)
+  if (!current?.scope || !context) return []
   return activeSlotSpools({
     farmId: current.scope.farmId,
     row,
     inventory: current.spools,
     now: now.value,
-    assignments: spoolAssignments.value[row.assignment.assignmentId],
+    assignments: selectionDisplayAssignments(
+      spoolSelections.value[row.assignment.assignmentId],
+      context,
+    ),
   })
 }
 const lastKnown = useLastKnownStates({
@@ -636,7 +652,10 @@ function cancelPause(event: Event) {
           :camera-for="cameraFor"
           :live-now="liveNow"
           :active-spools="spoolsFor(inspectedRow)"
-          :available-spools="availableSpoolsFor(inspectedRow)"
+          :spool-context="
+            () =>
+              inspectedRow ? spoolContextFor(inspectedRow, liveNow()) : null
+          "
           :alerts="
             alertsSummary.byAssignment[inspectedRow.assignment.assignmentId] ??
             []
@@ -644,8 +663,11 @@ function cancelPause(event: Event) {
           @setup="setupLink(inspectedRow.assignment.assignmentId)"
           @save="saveLink(inspectedRow.assignment.assignmentId)"
           @cancel="delete drafts[inspectedRow.assignment.assignmentId]"
-          @spool-assignments="
-            spoolAssignments[inspectedRow.assignment.assignmentId] = $event
+          @spool-selection="
+            spoolSelections = {
+              ...spoolSelections,
+              [inspectedRow.assignment.assignmentId]: $event,
+            }
           "
         >
           <template #summary="{ activeSpools }">

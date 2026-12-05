@@ -127,7 +127,8 @@ export async function createInventoryIssuanceCarrier(input: {
 
   const admission: InventoryServiceAdmission = Object.freeze({
     binding,
-    assignments: observation.assignments,
+    // The locked set is copied into the admission's own mutable array contract.
+    assignments: [...observation.assignments],
     selectedAssignment: observation.selectedAssignment,
     scope,
     authority,

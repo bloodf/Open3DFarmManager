@@ -226,7 +226,7 @@ invocation, so `currentContext` and `observation` always describe the qualificat
 consumed. Closing on a detected refresh is also acceptable; returning `scope-changed`
 forever is not.
 
-### P2 — the issuer signs a Connector-asserted `service_id` that the server never checks
+### P2 — `service_id` provenance must be explicit in the issuer and claims contract
 
 `apps/farm/server/utils/spool-read-attestation-issuer.ts:210`
 
@@ -234,31 +234,11 @@ forever is not.
 service_id: statement.current_service_id,
 ```
 
-`current_service_id` is one of only three statement fields that
-`verifyExpandedInventoryServiceProof` does not pin to the server-issued challenge; the other
-two are `service_epoch` and `configuration_revision`, which the issuer ignores entirely.
-The server has no independent service fact to compare against: `SignallingScope` is
-`{ sessionRecordId, farmId, agentId, keyId, cameraPrinterId? }` and has **no `serviceId`**
-field, so neither `admission.scope` nor `final.scope` carries one. `service_id` is the
-Connector's own runtime configuration value, relayed into a server signature.
+`service_id` is taken from the verified Connector current-service statement and relayed into the server-signed claims. The server verifies the Connector signature and challenge binding, but has no independent service fact to compare: `SignallingScope` (`sessionRecordId`, `farmId`, `agentId`, `keyId`, optional `cameraPrinterId`) and the final SQL projection contain no `serviceId`. The approved producer is the Connector's current runtime configuration; adding a server service registry or another authority gate is outside this contract.
 
-The end-to-end path still fails closed at this head, because
-`authenticateExpandedInventoryObservation` pins the claim locally:
-`boundObservationClaims` sets `service_id: scope.serviceId` from the Connector's own trusted
-local context and compares it to the claim
-(`expanded-inventory-attestation.ts:131,447-454`). A Connector that signs a different
-`current_service_id` gets its own observation refused. The owned issuer test asserts the
-adoption verbatim (`service_id: f.serviceId`) and never exercises a mismatch.
+The issuer and claims contract must say explicitly that the server attests a fresh current role/admission and relays a Connector-authenticated current-service assertion. `service_id` is therefore not an independently server-observed database fact. Every consumer must bind it to its own trusted enrolled/current service context and reject mismatches. The existing `authenticateExpandedInventoryObservation` check does this in `expanded-inventory-attestation.ts`: it requires `challenge.service_id === scope.serviceId` and `boundObservationClaims` requires the signed claim's `service_id` to equal that same trusted `scope.serviceId` (`packages/farm-protocol/src/expanded-inventory-attestation.ts`).
 
-This is not P1: no authority is granted, and the only consumer pins the value. It is a
-trust-boundary gap in what the server signature asserts. Any future consumer that reads
-`service_id` from a verified attestation as a server-attested fact — rather than re-checking
-it against its own enrolled scope — would be trusting a Connector assertion.
-
-Suggested correction: state in the issuer's module contract and in the claims documentation
-that `service_id` is a relayed Connector assertion and not a server observation, or add a
-server-side service registry and compare `statement.current_service_id` against it before
-signing.
+Existing coverage is narrow and concrete: `tests/unit/inventory-observation-authentication.test.ts` includes `service_id` in the signed-claim substitution cases and expects refusal without challenge consumption; `tests/unit/expanded-inventory-attestation.test.ts` checks that changing the trusted current `scope.serviceId` makes an already authenticated observation no longer current. These tests cover consumer mismatch rejection; they do not establish an independent server-side service fact, and the issuer adoption test only confirms that the Connector assertion is relayed. Keep that distinction visible to future consumers.
 
 ## Observations
 

@@ -11,7 +11,12 @@ import { RtcSessionBindingV2 } from './rtc-session-binding.ts'
 import { RtcAssignmentRef, assignmentSetDigest } from './rtc-assignment-set.ts'
 import { SpoolReadScope } from './spool-inventory-read.ts'
 
-/** Inactive protocol foundation. No issuer configuration or transport is installed. */
+/**
+ * Inactive protocol foundation. No issuer configuration or transport is installed.
+ * `service_id` is relayed from the Connector-authenticated current-service
+ * assertion; it is not independently observed by the server. Consumers must
+ * bind it to their own trusted enrolled/current service context.
+ */
 export const EXPANDED_INVENTORY_PURPOSE =
   'expanded-inventory-current-role' as const
 export const MAX_EXPANDED_INVENTORY_ATTESTATION_BYTES = 2048

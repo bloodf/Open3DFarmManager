@@ -16,6 +16,8 @@ export function createRecoveryChannelTransport(input: {
   transportId: () => string
   /** Opt-in and admission of the current peer, re-evaluated per use. */
   available: () => boolean
+  onSent?: (wire: string) => void
+  onReceived?: (wire: unknown) => void
 }): RecoveryTransport {
   const listeners = new Set<(wire: unknown) => void>()
   const encoder = new TextEncoder()
@@ -29,6 +31,7 @@ export function createRecoveryChannelTransport(input: {
   input.channel.onmessage = (event) => {
     // An ended channel delivers nothing more, and never resends.
     if (ended) return
+    input.onReceived?.(event.data)
     for (const listener of [...listeners]) {
       try {
         listener(event.data)
@@ -63,6 +66,7 @@ export function createRecoveryChannelTransport(input: {
       )
         throw new Error('Recovery frame exceeds its byte limit')
       input.channel.send(wire)
+      input.onSent?.(wire)
     },
     onReply: (listener: (wire: unknown) => void) => {
       listeners.add(listener)

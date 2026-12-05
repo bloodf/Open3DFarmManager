@@ -1,9 +1,15 @@
 import { z } from 'zod'
+import {
+  authenticatedRecoveryEvidence,
+  consumeAuthenticatedRecoveryRead,
+  type AuthenticatedRecoveryRead,
+} from './webrtc/pause-control-peer'
 import { canonicalize } from '../../../../packages/farm-protocol/src/canonical.ts'
 import { SignedCommandV2 } from '../../../../packages/farm-protocol/src/command-v2.ts'
 import { MAX_PAUSE_CHANNEL_SEQUENCE } from '../../../../packages/farm-protocol/src/pause-channel.ts'
 import {
   ReplayAttemptRef,
+  ReplayRecoveryRequest,
   ReplayOutcomeEvidence,
   ReplayInspectionReceipt,
 } from '../../../../packages/farm-protocol/src/replay-recovery.ts'
@@ -80,6 +86,19 @@ const rowSchema = z
       handoff_sha256: digest,
       unknownEvidence: z.boolean(),
       originalTransportResult: OriginalTransportResult.nullable(),
+      recoveryRead: z
+        .strictObject({
+          request_id: z.uuid(),
+          transport_id: z.uuid(),
+          seq: z.number().int().nonnegative().safe(),
+        })
+        .optional(),
+      recoveryResult: z
+        .strictObject({
+          evidence: ReplayOutcomeEvidence,
+          recordedAt: time,
+        })
+        .optional(),
     }),
     z.strictObject({
       ...rowFields,
@@ -111,12 +130,20 @@ const rowSchema = z
         message: 'Invalid original handoff result',
       })
     if (
+      'version' in row &&
+      row.version === 2 &&
+      row.recoveryResult &&
+      (row.recoveryRead ||
+        !['applied', 'not-sent'].includes(
+          row.recoveryResult.evidence.outcome,
+        ) ||
+        row.recoveryResult.evidence.finished_at === null ||
+        row.recoveryResult.recordedAt < original.createdAt)
+    )
+      ctx.addIssue({ code: 'custom', message: 'Invalid recovery result' })
+    if (
       'authorizedTerminalRecovery' in row &&
       (original.originalOutcome !== 'pending' ||
-        row.originalTransportResult !== null ||
-        row.receipt !== null ||
-        row.unknownEvidence ||
-        row.evidence?.outcome === 'outcome-unknown' ||
         canonicalize(row.authorizedTerminalRecovery.attempt) !==
           canonicalize(original.attempt) ||
         canonicalize(row.authorizedTerminalRecovery.context) !==
@@ -181,10 +208,7 @@ function mismatchedContext(left: ReplayContext, right: ReplayContext): boolean {
 }
 function resolvedAt(row: Row): number | null {
   if (row.receipt) return row.receipt.inspected_at
-  // A separate authorized terminal read resolves only the pending handoff whose
-  // first transport result never arrived; the first result itself stays absent.
-  if ('authorizedTerminalRecovery' in row)
-    return row.authorizedTerminalRecovery.recovered_at
+  if ('version' in row && row.version === 2 && row.recoveryRead) return null
   const result = 'version' in row ? row.originalTransportResult : null
   if (
     ('version' in row && row.unknownEvidence) ||
@@ -193,8 +217,16 @@ function resolvedAt(row: Row): number | null {
     row.evidence?.outcome === 'outcome-unknown'
   )
     return null
+  // A verified terminal read stays distinct from any late actual first result.
+  if ('authorizedTerminalRecovery' in row)
+    return row.authorizedTerminalRecovery.recovered_at
   if (row.prepared.originalOutcome === 'pending')
-    return result?.recordedAt ?? null
+    return (
+      result?.recordedAt ??
+      ('version' in row && row.version === 2
+        ? (row.recoveryResult?.recordedAt ?? null)
+        : null)
+    )
   return row.evidence?.finished_at ?? null
 }
 export class ReplayAttemptBlockedError extends Error {
@@ -393,11 +425,13 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
      * first transport result is still absent. It never writes, infers or repairs
      * that first result, and it grants no send or retry permission. Only the
      * complete original attempt and context of the stored handoff, together with
-     * the new response identity and time, are admitted.
+     * the new response identity and time, are admitted. First mutation requires
+     * the same opaque live peer proof and durable read barrier as v2 recovery.
      */
     async recordAuthorizedTerminalRecovery(
       input: AuthorizedTerminalRecovery,
       now: number,
+      proof?: AuthenticatedRecoveryRead,
     ): Promise<void> {
       const recovery = AuthorizedTerminalRecovery.parse(input)
       time.parse(now)
@@ -416,6 +450,9 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
             row.prepared.originalOutcome !== 'pending' ||
             row.originalTransportResult !== null ||
             row.receipt !== null ||
+            row.unknownEvidence ||
+            row.evidence?.outcome === 'outcome-unknown' ||
+            ('recoveryResult' in row && row.recoveryResult !== undefined) ||
             recovery.recovered_at < row.prepared.createdAt
           )
             throw failure()
@@ -423,13 +460,31 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
             if (!same(row.authorizedTerminalRecovery, recovery)) throw failure()
             return
           }
+          if (
+            row.version !== 2 ||
+            !row.recoveryRead ||
+            !proof ||
+            row.recoveryRead.request_id !== recovery.request_id ||
+            row.recoveryRead.transport_id !== recovery.transport_id ||
+            row.recoveryRead.seq !== recovery.seq
+          )
+            throw failure()
+          const evidence = authenticatedRecoveryEvidence(
+            proof,
+            recovery.attempt,
+            row.recoveryRead,
+          )
+          if (!evidence || evidence.outcome !== recovery.outcome)
+            throw failure()
+          const { recoveryRead: _read, ...resolved } = row
           store.put(
             parseRow({
-              ...row,
+              ...resolved,
               version: 3,
               authorizedTerminalRecovery: recovery,
             }),
           )
+          consumeAuthenticatedRecoveryRead(proof)
         },
         input.context,
       )
@@ -477,6 +532,91 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
       } catch {
         return { status: 'unavailable' }
       }
+    },
+    /** Commit an exact read barrier before delivery. An interrupted read remains inspection-only. */
+    async beginReplayRecovery(
+      context: ReplayContext,
+      input: ReplayRecoveryRequest,
+    ): Promise<void> {
+      const request = ReplayRecoveryRequest.parse(input)
+      if (request.t !== 'control.recovery-read') throw failure()
+      await transact(context, (rows, store, capturedContext) => {
+        const row = rows.find(
+          (value) =>
+            same(value.prepared.attempt, request.attempt) &&
+            same(value.prepared.context, capturedContext),
+        )
+        if (
+          !row ||
+          !('version' in row) ||
+          row.version !== 2 ||
+          row.originalTransportResult !== null ||
+          row.unknownEvidence ||
+          row.receipt ||
+          row.evidence?.outcome === 'outcome-unknown' ||
+          row.recoveryRead ||
+          row.recoveryResult
+        )
+          throw failure()
+        store.put(
+          parseRow({
+            ...row,
+            recoveryRead: {
+              request_id: request.request_id,
+              transport_id: request.transport_id,
+              seq: request.seq,
+            },
+          }),
+        )
+      })
+    },
+    async recordReplayRecovery(
+      context: ReplayContext,
+      attempt: ReplayAttemptRef,
+      proof: AuthenticatedRecoveryRead,
+      recordedAt: number,
+    ): Promise<void> {
+      const capturedAttempt = ReplayAttemptRef.parse(attempt)
+      const at = time.parse(recordedAt)
+      await transact(context, (rows, store, capturedContext) => {
+        const row = rows.find(
+          (value) =>
+            same(value.prepared.attempt, capturedAttempt) &&
+            same(value.prepared.context, capturedContext),
+        )
+        if (
+          !row ||
+          !('version' in row) ||
+          row.version !== 2 ||
+          !row.recoveryRead ||
+          row.unknownEvidence ||
+          row.receipt ||
+          row.evidence?.outcome === 'outcome-unknown'
+        )
+          throw failure()
+        const evidence = authenticatedRecoveryEvidence(
+          proof,
+          capturedAttempt,
+          row.recoveryRead,
+        )
+        if (
+          !evidence ||
+          (row.originalTransportResult !== null &&
+            row.originalTransportResult.outcome !== evidence.outcome)
+        )
+          throw failure()
+        if (evidence.outcome === 'outcome-unknown') {
+          store.put(parseRow({ ...row, evidence, unknownEvidence: true }))
+          consumeAuthenticatedRecoveryRead(proof)
+          return
+        }
+        const recoveryResult = { evidence, recordedAt: at }
+        if (row.recoveryResult && !same(row.recoveryResult, recoveryResult))
+          throw failure()
+        const { recoveryRead: _read, ...resolved } = row
+        store.put(parseRow({ ...resolved, recoveryResult }))
+        consumeAuthenticatedRecoveryRead(proof)
+      })
     },
     async recordReplayEvidence(
       context: ReplayContext,

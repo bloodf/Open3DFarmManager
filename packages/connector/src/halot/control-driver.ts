@@ -68,6 +68,12 @@ const OPERATIONS: Record<
 /** Inside the dispatcher's result window. */
 const CONFIRM_TIMEOUT_MS = 4000
 
+/**
+ * The status word and job name a command was authorized against, read before its
+ * frame left. An identical later observation is stale: it cannot prove an effect.
+ */
+type PreSendObservation = Readonly<{ wire: string; filename: string }>
+
 export function openFixedHalotControl(input: {
   binding: PrinterBinding
   connectionGeneration: number
@@ -246,6 +252,8 @@ export function openFixedHalotControl(input: {
       (name === 'resume' && wire === 'PRINT_STOP' && model !== 'HALOT-MAGE PRO')
     )
       throw refuse('state', `HALOT ${name} does not apply to ${wire}`)
+    // The observation this frame is authorized against, read before it leaves.
+    const beforeSend: PreSendObservation = { wire, filename }
     let permitted: boolean | undefined
     const sent = session!.write(operation.command, () => {
       if (stopped || request.signal.aborted) return false
@@ -258,10 +266,14 @@ export function openFixedHalotControl(input: {
       if (permitted === false) throw failure()
       throw refuse('state', 'HALOT command was not sent')
     }
-    return acknowledge(name, reached)
+    return acknowledge(name, reached, beforeSend)
   }
 
-  async function acknowledge(name: HalotWrite, reached: readonly string[]) {
+  async function acknowledge(
+    name: HalotWrite,
+    reached: readonly string[],
+    before: PreSendObservation,
+  ) {
     const deadline =
       performance.now() + (input.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS)
     // Reads only. A command is never sent again.
@@ -270,7 +282,9 @@ export function openFixedHalotControl(input: {
       if (
         reached.includes(wire) &&
         // A stopped job keeps its name or none; another name is another job.
-        (filename === preparedFile || (name === 'cancel' && !filename))
+        (filename === preparedFile || (name === 'cancel' && !filename)) &&
+        // A state already read before the frame proves no effect of that frame.
+        (wire !== before.wire || filename !== before.filename)
       )
         break
       if (performance.now() >= deadline)
@@ -342,18 +356,24 @@ export function openFixedHalotControl(input: {
         throw new DriverRefusalError('state', 'HALOT cancel does not apply')
       const finalSend = session!.prepareWrite('PRINT_STOP')
       let sent = false
+      let beforeSend: PreSendObservation | undefined
       let acknowledgement: Promise<{ acknowledged: boolean }> | undefined
       return Object.freeze({
         send(): undefined {
           if (sent || stopped || signal.aborted) throw failure()
           sent = true
           sentMono = input.clock.monotonicNow()
+          // The freshest read that precedes the frame; a later identical one is stale.
+          beforeSend = { wire, filename }
           finalSend()
           return undefined
         },
         waitForAcknowledgement() {
-          if (!sent) return Promise.reject(failure())
-          acknowledgement ??= retain(() => acknowledge('cancel', reached))
+          const before = beforeSend
+          if (!sent || !before) return Promise.reject(failure())
+          acknowledgement ??= retain(() =>
+            acknowledge('cancel', reached, before),
+          )
           return acknowledgement
         },
       })

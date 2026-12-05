@@ -424,4 +424,104 @@ describe('production peer authenticated recovery provenance', () => {
       ),
     ).resolves.toHaveProperty('handle')
   })
+  it('refuses an unknown command and a foreign account identically, without sending', async () => {
+    const f = await fixture()
+    const foreign = createReplayRecoveryController({
+      store: f.store,
+      context: { ...f.context, account_id: 'foreign-account' },
+      transport: f.transport,
+      currentControl: () => f.state.authority,
+      now: () => f.clock.now,
+      requestId: randomUUID,
+    })
+    cleanup.push(async () => {
+      foreign.dispose()
+    })
+    const unknown = await f.controller.resolvePending(randomUUID(), 'user-read')
+    expect(unknown).toEqual({ status: 'refused', reason: 'not-found' })
+    expect(await foreign.resolvePending(f.attempt.cmd_id, 'user-read')).toEqual(
+      unknown,
+    )
+    expect(f.net.wires).toHaveLength(0)
+    expect(f.controller.requestsSent).toBe(0)
+    expect(foreign.requestsSent).toBe(0)
+    const loaded = await f.store.loadReplayAttempts(f.context)
+    if (loaded.status !== 'available') throw new Error('missing row')
+    expect(loaded.records[0]).not.toHaveProperty('recoveryRead')
+  })
+  it('keeps an attempt whose first transport result exists unavailable and unsent', async () => {
+    const f = await fixture()
+    await f.store.recordOriginalTransportResult({
+      context: f.context,
+      attempt: f.attempt,
+      handle: f.handoff.handle,
+      result: { outcome: 'applied', recordedAt: f.clock.now },
+    })
+    expect(
+      await f.controller.resolvePending(f.attempt.cmd_id, 'user-read'),
+    ).toEqual({ status: 'unavailable' })
+    expect(f.net.wires).toHaveLength(0)
+    expect(f.controller.requestsSent).toBe(0)
+    const loaded = await f.store.loadReplayAttempts(f.context)
+    if (loaded.status !== 'available') throw new Error('missing row')
+    expect(loaded.records[0]).toMatchObject({
+      originalTransportResult: { outcome: 'applied' },
+    })
+    expect(loaded.records[0]).not.toHaveProperty('recoveryRead')
+  })
+  it.each(['expired', 'revoked'] as const)(
+    'refuses a %s authority before any barrier, request or send',
+    async (change) => {
+      const f = await fixture()
+      if (change === 'expired') f.clock.now = f.authority.expires_at
+      if (change === 'revoked') f.state.authority = null
+      expect(
+        await f.controller.resolvePending(f.attempt.cmd_id, 'user-read'),
+      ).toEqual({ status: 'refused', reason: 'unauthorized' })
+      expect(f.net.wires).toHaveLength(0)
+      expect(f.controller.requestsSent).toBe(0)
+      const loaded = await f.store.loadReplayAttempts(f.context)
+      if (loaded.status !== 'available') throw new Error('missing row')
+      expect(loaded.records[0]).not.toHaveProperty('recoveryRead')
+    },
+  )
+  it.each(['view', 'assignment', 'role'] as const)(
+    'aborts without resolving when the current %s changes before the reply',
+    async (change) => {
+      const f = await fixture()
+      const pending = f.controller.resolvePending(f.attempt.cmd_id, 'user-read')
+      await until(() => f.net.wires.length === 1)
+      if (change === 'view')
+        f.state.authority = { ...f.authority, view: 'other-view' }
+      if (change === 'assignment')
+        f.state.authority = { ...f.authority, assignment_id: randomUUID() }
+      if (change === 'role')
+        f.state.authority = { ...f.authority, role: 'admin' }
+      f.net.receive(
+        f.reply(decodeReplayRecoveryRequest(f.net.wires[0]), 'applied'),
+      )
+      expect(await pending).toEqual({ status: 'aborted' })
+      expect(f.net.wires).toHaveLength(1)
+      expect(f.controller.requestsSent).toBe(1)
+      const loaded = await f.store.loadReplayAttempts(f.context)
+      if (loaded.status !== 'available') throw new Error('missing row')
+      expect(loaded.records[0]).toMatchObject({ originalTransportResult: null })
+      expect(loaded.records[0]).not.toHaveProperty('recoveryResult')
+      await expect(
+        f.store.prepareReplayHandoff(
+          { ...f.prepared, attempt: { ...f.attempt, cmd_id: randomUUID() } },
+          f.clock.now,
+        ),
+      ).rejects.toThrow(/unresolved/)
+    },
+  )
+  it('refuses a read after disposal without touching the store or the channel', async () => {
+    const f = await fixture()
+    f.controller.dispose()
+    expect(
+      await f.controller.resolvePending(f.attempt.cmd_id, 'user-read'),
+    ).toEqual({ status: 'refused', reason: 'disposed' })
+    expect(f.net.wires).toHaveLength(0)
+    expect(f.controller.requestsSent).toBe(0)
+  })
 })

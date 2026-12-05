@@ -28,6 +28,7 @@ import {
 import {
   signallingClockSample,
   signallingRemaining,
+  type SignallingClockSample,
   type SignallingReadBudget,
 } from './signalling-clock.ts'
 import type { PostgresConnectorCredentialAcceptance } from '../storage/postgres-connector-credential-acceptance.ts'
@@ -123,6 +124,8 @@ interface Context {
   connectorChallenge: CredentialProofChallenge | null
   /** True only after one support control reached both peers of this transport. */
   inventorySupport: boolean
+  /** The exact delivered v2 binding, retained for the expanded inventory carrier. */
+  binding: RtcSessionBindingV2 | null
   token: string | null
   offer: string | null
   answer: string | null
@@ -305,6 +308,7 @@ export class SignallingCoordinator {
         browserChallenge: challenge,
         connectorChallenge: null,
         inventorySupport: false,
+        binding: null,
         token: null,
         offer: null,
         answer: null,
@@ -556,6 +560,43 @@ export class SignallingCoordinator {
       expandedInventorySupport: c.inventorySupport,
     }
   }
+  /**
+   * Retained v2 binding and current bounds of one admitted transport, addressed
+   * by the transport id the server itself minted. It reads no authority: role,
+   * assignment set and source budget stay with the dedicated SQL observation.
+   * Null once the transport is unnegotiated, unbound, not admitted or closed.
+   */
+  inventoryTransport(transportId: string): {
+    transportId: string
+    binding: RtcSessionBindingV2
+    scope: SignallingScope
+    authority: SignallingAuthority
+    budget: SignallingReadBudget
+    anchor: SignallingClockSample
+    deadline: number
+    deadlineMono: number
+    pins: string
+    inventorySupport: boolean
+  } | null {
+    for (const c of this.contexts) {
+      if (c.id !== transportId) continue
+      if (!c.binding || !c.admitted || !c.inventorySupport || !this.live(c))
+        return null
+      return {
+        transportId: c.id,
+        binding: c.binding,
+        scope: c.scope,
+        authority: c.authority,
+        budget: c.budget,
+        anchor: { wall: c.createdWall, monotonic: c.createdMono },
+        deadline: c.deadline,
+        deadlineMono: c.deadlineMono,
+        pins: c.pins,
+        inventorySupport: c.inventorySupport,
+      }
+    }
+    return null
+  }
   receive(handle: SignallingHandle, wire: unknown): boolean {
     return this.enqueue(handle, wire, null)
   }
@@ -675,6 +716,9 @@ export class SignallingCoordinator {
               browser_dtls: rtcDtlsFingerprint(answer),
               connector_dtls: rtcDtlsFingerprint(offer),
             })
+            // Retained before delivery: the expanded carrier binds to this exact
+            // object and the delivery clones below must never replace it.
+            c.binding = binding
             c.browser.endpoint.bindReadOnly(structuredClone(binding))
             if (!this.live(c)) throw new Error('Closed during binding')
             c.connector?.endpoint.bindReadOnly(structuredClone(binding))

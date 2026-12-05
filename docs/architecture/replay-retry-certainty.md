@@ -14,19 +14,19 @@ No counterexample found. Every path that reaches the retry branch with a reasonl
 
 Source: [apps/farm/app/utils/webrtc/pause-command-client.ts](../../apps/farm/app/utils/webrtc/pause-command-client.ts)
 
-| Step | Location | Effect on bytes |
-| --- | --- | --- |
-| Admission nonce starts the admission exchange | `phase()` L561-585 | Only issuer and phase frames. `control.capability` and `control.admission-proof` are phases, not commands. |
-| Command gate awaited, action checked against issued actions | `runPause()` L430-437 | Any `rejected` return here is pre-send. |
-| `cmd_id` generated with `crypto.randomUUID()` | L453 | Created per client, after admission and before signing. Each retry builds a new client, so each attempt gets a new `cmd_id`. |
-| Signing; any failure returns `rejected` | L467-472 | Pre-send. |
-| Re-check of `aborted` | L473 | Pre-send. |
-| `command` reserved | L479 | Still pre-send. |
-| **`commandSent = true`** | L484 | Boundary. Set synchronously, with no `await` before the transport call. |
-| Result timer armed | L485-491 | No I/O. |
-| `sendCommand` via `attemptSend` | L492-496 | `sent` keeps waiting for the result. `refused` or `faulted` settles `outcome-unknown` (L495-496), never `not-sent`. |
-| `abort()` after the boundary | L523 | `commandSent ? 'outcome-unknown' : 'rejected'`. Before the boundary it is `rejected`, never `not-sent`. |
-| `runPause` catch | L498-499 | Returns `rejected`. Reachable only before the boundary, because nothing after L484 throws. |
+| Step                                                        | Location              | Effect on bytes                                                                                                              |
+| ----------------------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Admission nonce starts the admission exchange               | `phase()` L561-585    | Only issuer and phase frames. `control.capability` and `control.admission-proof` are phases, not commands.                   |
+| Command gate awaited, action checked against issued actions | `runPause()` L430-437 | Any `rejected` return here is pre-send.                                                                                      |
+| `cmd_id` generated with `crypto.randomUUID()`               | L453                  | Created per client, after admission and before signing. Each retry builds a new client, so each attempt gets a new `cmd_id`. |
+| Signing; any failure returns `rejected`                     | L467-472              | Pre-send.                                                                                                                    |
+| Re-check of `aborted`                                       | L473                  | Pre-send.                                                                                                                    |
+| `command` reserved                                          | L479                  | Still pre-send.                                                                                                              |
+| **`commandSent = true`**                                    | L484                  | Boundary. Set synchronously, with no `await` before the transport call.                                                      |
+| Result timer armed                                          | L485-491              | No I/O.                                                                                                                      |
+| `sendCommand` via `attemptSend`                             | L492-496              | `sent` keeps waiting for the result. `refused` or `faulted` settles `outcome-unknown` (L495-496), never `not-sent`.          |
+| `abort()` after the boundary                                | L523                  | `commandSent ? 'outcome-unknown' : 'rejected'`. Before the boundary it is `rejected`, never `not-sent`.                      |
+| `runPause` catch                                            | L498-499              | Returns `rejected`. Reachable only before the boundary, because nothing after L484 throws.                                   |
 
 The client never produces `not-sent`. Its outcomes are `rejected` (pre-send), `outcome-unknown` (after the boundary), or the Connector's frame outcome.
 

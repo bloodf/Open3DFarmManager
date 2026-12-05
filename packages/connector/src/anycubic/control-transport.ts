@@ -278,6 +278,12 @@ export function createAnycubicControlTransport(
       finish(unavailable())
     }
     retain(result.promise)
+    // A write prepared before close may not reach the socket afterwards: the
+    // destroyed stream discards bytes and its outcome is never observable.
+    if (stopped) {
+      result.reject(unavailable())
+      return result.promise
+    }
     try {
       stream.once('close', discard)
       client.publish(topic, payload, { qos: 0, retain: false }, finish)
@@ -363,6 +369,20 @@ export function createAnycubicControlTransport(
       beforeSend,
     )
   }
+  /**
+   * The `web` topic twin of `publishWeb` for a guarded handoff: the same bytes
+   * and the same availability checks now, one synchronous write later. It
+   * calls no gate, so the guarded interval holds no second authority call.
+   */
+  function prepareWebPublish(request: Readonly<{ type: string }>) {
+    const payload = JSON.stringify(request)
+    if (!['info', 'light', 'print'].includes(request.type)) throw unavailable()
+    return prepareWrite(
+      `anycubic/anycubicCloud/v1/web/printer/${serial}/${request.type}`,
+      payload,
+      1024,
+    )
+  }
   return {
     done: closed.promise,
     close,
@@ -371,5 +391,6 @@ export function createAnycubicControlTransport(
     publishWeb,
     preparePublish,
     prepareFile,
+    prepareWebPublish,
   }
 }

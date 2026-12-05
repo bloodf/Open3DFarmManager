@@ -271,6 +271,8 @@ export function openQualifiedAnycubicControl(input: {
   let firmware: string | undefined
   let sequence = 0
   let attempted = false
+  /** One guarded preflight at most, whether or not it reaches a send. */
+  let claimed = false
   let prepared = false
   let stopped = false
   let action: ExtendedControlAction | undefined
@@ -282,8 +284,21 @@ export function openQualifiedAnycubicControl(input: {
   let lamp: { on: boolean; observedMono: number } | undefined
   let notify: (() => void) | undefined
   let poll: ReturnType<typeof setInterval> | undefined
+  let stopFailure: { error: unknown } | undefined
+  let closing: Promise<void> | undefined
+  const pending = new Set<Promise<unknown>>()
   const controller = new AbortController()
   const failure = () => new Error('Anycubic control unavailable')
+  /**
+   * Every asynchronous child of this attempt is registered here synchronously,
+   * so `close()` can prove nothing is still able to settle or write later.
+   */
+  function retain<T>(work: Promise<T>): Promise<T> {
+    pending.add(work)
+    const release = () => pending.delete(work)
+    void work.then(release, release)
+    return work
+  }
   function stop() {
     if (stopped) return
     stopped = true
@@ -292,8 +307,13 @@ export function openQualifiedAnycubicControl(input: {
     input.signal.removeEventListener('abort', stop)
     controller.abort()
     latest = undefined
-    input.publish(null)
-    notify?.()
+    try {
+      input.publish(null)
+    } catch (error) {
+      stopFailure = { error }
+    } finally {
+      notify?.()
+    }
   }
   function current() {
     if (
@@ -339,7 +359,9 @@ export function openQualifiedAnycubicControl(input: {
   }
 
   function ask(type: 'info' | 'light') {
-    void transport.publishWeb(query(type), () => !stopped).catch(() => stop())
+    void retain(
+      transport.publishWeb(query(type), () => !stopped).catch(() => stop()),
+    )
   }
 
   const transport = openReader({
@@ -445,6 +467,22 @@ export function openQualifiedAnycubicControl(input: {
   const lifecycle = (next: ExtendedControlAction) =>
     next === 'pause' || next === 'resume' || next === 'cancel'
 
+  /**
+   * The printer's own word after the write: a lifecycle action by its target
+   * print state, an extended one by the first report carrying the requested
+   * value. Never a status, timestamp, timeout or absence.
+   */
+  function acknowledge(next: ExtendedControlAction) {
+    return wait(
+      () =>
+        !!latest &&
+        latest.sequence > sentSequence &&
+        (lifecycle(next)
+          ? latest.printState === controlTargetState(next)
+          : latest.effect !== undefined),
+    ).then(() => ({ acknowledged: true }))
+  }
+
   async function send(
     next: ExtendedControlAction,
     args: Record<string, unknown>,
@@ -454,6 +492,7 @@ export function openQualifiedAnycubicControl(input: {
     if (
       !prepared ||
       attempted ||
+      claimed ||
       !latest ||
       request.binding !== input.binding ||
       request.signal.aborted
@@ -494,20 +533,101 @@ export function openQualifiedAnycubicControl(input: {
       current()
       return !request.signal.aborted && request.beforeSend()
     })
-    await wait(
-      () =>
-        !!latest &&
-        latest.sequence > sentSequence &&
-        (lifecycle(next)
-          ? latest.printState === controlTargetState(next)
-          : latest.effect !== undefined),
+    return acknowledge(next)
+  }
+
+  type GuardedExecute = NonNullable<PauseDriver['guardedExecute']>
+  type GuardedSend = NonNullable<Awaited<ReturnType<GuardedExecute>>>
+  /**
+   * The prevalidated, immutable synchronous send closure for the guarded core.
+   * Every check and every byte happens here, before the handoff; `send()` only
+   * latches what describes a send that happened and writes once, on the
+   * caller's stack. It never wraps the asynchronous `send()` above.
+   */
+  const guardedExecute: GuardedExecute = async (next, args, request) => {
+    current()
+    if (
+      !prepared ||
+      attempted ||
+      claimed ||
+      !latest ||
+      request.binding !== input.binding ||
+      request.signal.aborted
     )
-    return { acknowledged: true }
+      throw failure()
+    claimed = true
+    const { signal } = request
+    // Captured before the first await: the caller may still mutate its object.
+    const captured = Object.freeze({ ...args })
+    return retain(
+      Promise.resolve().then(async (): Promise<GuardedSend> => {
+        current()
+        signal.throwIfAborted()
+        if (!latest) throw failure()
+        // Everything below up to the prepared write refuses without writing.
+        if (
+          !anycubicControls(local.modelId, firmware, qualified).includes(next)
+        )
+          throw new DriverRefusalError(
+            'unsupported-action',
+            'Anycubic control unavailable',
+          )
+        if (
+          (next === 'set_temperature' || next === 'set_fan') &&
+          latest.printState !== 'printing' &&
+          latest.printState !== 'paused'
+        )
+          throw new DriverRefusalError('state', 'Anycubic printer has no job', {
+            userMessage:
+              'Esta impressora só aceita esse ajuste durante uma impressão.',
+          })
+        let packet: ReturnType<typeof buildAnycubicControlCommand>
+        try {
+          packet = buildAnycubicControlCommand(next, captured, local.modelId)
+        } catch {
+          throw new DriverRefusalError(
+            'invalid-command',
+            'Anycubic control unavailable',
+          )
+        }
+        // The core cursor records the final clock; the sequence filter dominates.
+        const preflightMono = input.clock.monotonicNow()
+        current()
+        signal.throwIfAborted()
+        // Availability and the exact bytes are settled now, not at the handoff.
+        const handoff = transport.prepareWebPublish(packet)
+        let written: Promise<void> | undefined
+        let acknowledgement: Promise<{ acknowledged: boolean }> | undefined
+        return Object.freeze({
+          send() {
+            if (written || stopped) throw failure()
+            attempted = true
+            sentFilename = latestFilename
+            action = next
+            actionArgs = captured
+            sentSequence = sequence
+            sentMono = preflightMono
+            written = handoff()
+            return undefined
+          },
+          waitForAcknowledgement() {
+            if (!written) return Promise.reject(failure())
+            return (acknowledgement ??= retain(
+              written.then(() => acknowledge(next)),
+            ))
+          },
+        })
+      }),
+    )
   }
 
   const driver: PauseDriver = {
-    execute: (next, args, request) => send(next, args, request),
-    pauseOnce: (request) => send(request.action ?? 'pause', {}, request),
+    guardedExecute,
+    guardedPauseOnce: (request) =>
+      guardedExecute(request.action ?? 'pause', request.args ?? {}, request),
+    execute: (next, args, request) => retain(send(next, args, request)),
+    pauseOnce: (request) =>
+      retain(send(request.action ?? 'pause', {}, request)),
     async waitForPaused(request) {
       current()
       if (
@@ -529,13 +649,33 @@ export function openQualifiedAnycubicControl(input: {
     async prepare() {
       current()
       if (prepared) throw failure()
-      await wait(() => !!latest)
-      current()
-      prepared = true
+      await retain(
+        wait(() => !!latest).then(() => {
+          current()
+          prepared = true
+        }),
+      )
     },
+    /**
+     * Cancels first, then drains: the transport socket and every retained
+     * child. Resolving means nothing of this attempt can still write. A
+     * failing close stays failed and never reads as a drained attempt.
+     */
     close() {
+      if (closing) return closing
       stop()
-      return transport.close()
+      closing = (async () => {
+        const transportClosed = transport.close()
+        let outcome: PromiseSettledResult<unknown> | undefined
+        // Children registered while an earlier batch drained are awaited too.
+        for (;;) {
+          outcome = (await Promise.allSettled([transportClosed, ...pending]))[0]
+          if (pending.size === 0) break
+        }
+        if (outcome?.status === 'rejected') throw outcome.reason
+        if (stopFailure) throw stopFailure.error
+      })()
+      return closing
     },
   }
 }

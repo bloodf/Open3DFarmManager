@@ -1,6 +1,5 @@
 <script setup lang="ts">
-// Read-only original-geometry inspector. Unmounted until the version detail
-// integration adds an explicit inspect action; nothing here applies, saves,
+// Read-only original-geometry inspector; nothing here applies, saves,
 // prints or analyses a face.
 import {
   computed,
@@ -181,6 +180,8 @@ function chooseInstance(event: Event) {
 }
 
 function setView(next: MeshView) {
+  controller.setView(next)
+  pointer = null
   view.value = next
   candidates.value = null
   pointNotice.value = ''
@@ -188,19 +189,35 @@ function setView(next: MeshView) {
 
 // Pointer activations are resolved by point-in-triangle picking, never by
 // SVG paint order; keyboard activations name one triangle explicitly.
-let pointer: { x: number; y: number; svg: SVGSVGElement } | null = null
+let pointer: {
+  x: number
+  y: number
+  svg: SVGSVGElement
+  generation: number
+} | null = null
 function capturePointer(event: MouseEvent) {
   const svg = (event.target as Element | null)?.closest?.('svg')
   pointer =
     event.detail > 0 && svg instanceof SVGSVGElement
-      ? { x: event.clientX, y: event.clientY, svg }
+      ? {
+          x: event.clientX,
+          y: event.clientY,
+          svg,
+          generation: state.value.generation,
+        }
       : null
 }
 function resolvePointer() {
   const taken = pointer
   pointer = null
   const r = ready.value
-  if (!taken || !r) return
+  if (
+    !taken ||
+    !r ||
+    taken.generation !== r.generation ||
+    !taken.svg.isConnected
+  )
+    return
   const matrix = taken.svg.getScreenCTM()
   if (!matrix) return
   const at = new DOMPoint(taken.x, taken.y).matrixTransform(matrix.inverse())
@@ -220,9 +237,12 @@ function resolvePointer() {
   }
 }
 function onProjectionSelect(selection: { key: string; index: number }) {
-  if (pointer) return
   const r = ready.value
-  if (!r || !matchesFaceKey(r, selection.key, selection.index)) return
+  if (!r || !matchesFaceKey(r, selection.key, selection.index)) {
+    if (pointer) pointer.generation = -1
+    return
+  }
+  if (pointer) return
   if (!hasProjectedArea(r.mesh, r.instance, selection.index, view.value)) {
     pointNotice.value =
       'Esta face não tem área nesta vista. Use outra vista ou a lista de faces.'
@@ -324,6 +344,7 @@ function toggleExplore() {
           @click="resolvePointer"
         >
           <LibraryMeshProjection
+            :key="ready.generation"
             :triangles="projection.triangles"
             :view-box="projection.viewBox"
             :selected-key="selectedKey"

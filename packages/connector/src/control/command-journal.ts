@@ -1308,9 +1308,11 @@ function receiptOf(state: State, handle: unknown): Receipt | null {
     ? receipt
     : null
 }
+/** The guarded dispatcher supplies its final sample to keep this write free of injected clock callbacks. */
 export function markWriteStarted(
   handle: CommandJournalHandle,
   claim: CommandClaimHandle,
+  observedWall?: number,
 ): boolean {
   const state = stateOf(handle),
     receipt = state && receiptOf(state, claim)
@@ -1318,7 +1320,7 @@ export function markWriteStarted(
   receipt.markAttempted = true
   try {
     const marked = transaction(state, () => {
-      const now = clockStep(state)
+      const now = clockStep(state, observedWall)
       if (now === null) return false
       return (
         state.database
@@ -1603,13 +1605,12 @@ export function openCommandJournal(input: {
   return openJournal(input, false)
 }
 /**
- * INACTIVE. Node 24.22.2 / SQLite 3.53.4 / Linux x64 default VFS,
+ * Node 24.22.2 / SQLite 3.53.4 / Linux x64 default VFS,
  * local ext/XFS/Btrfs only, per sqlite-exclusive-lifetime-contract.md.
  * The private directory must stay mounted and unchanged. All cooperating
  * journal users must use this module, with no independent file descriptors or
  * separately linked SQLite copies. This does not defend against privileged
  * replacement, mount aliases, detached work, or broken filesystem locking.
- * Runtime pause-control has deliberately not adopted this API yet.
  */
 export function openGuardedJournal(
   input: Parameters<typeof openCommandJournal>[0],
@@ -1625,6 +1626,16 @@ export function openGuardedJournal(
   )
   state.poison = lifetime.poison
   state.consumeProof = lifetime.consumeProof
+  function attemptIdentity(attempt: string, printer: string) {
+    BrowserDeviceUuid.parse(attempt)
+    printerKey.parse(printer)
+    return Object.freeze({
+      journal: state.identity,
+      epoch: state.writerId,
+      attempt,
+      printer,
+    })
+  }
   return Object.freeze({
     ...lifetime,
     /** Register before claim/preparation; retain all descendants on this handle. */
@@ -1633,17 +1644,7 @@ export function openGuardedJournal(
       printer: string,
       cleanup: Parameters<typeof lifetime.register>[1],
     ) {
-      BrowserDeviceUuid.parse(cmdId)
-      printerKey.parse(printer)
-      return lifetime.register(
-        {
-          journal: state.identity,
-          epoch: state.writerId,
-          attempt: cmdId,
-          printer,
-        },
-        cleanup,
-      )
+      return lifetime.register(attemptIdentity(cmdId, printer), cleanup)
     },
   })
 }

@@ -49,6 +49,7 @@ export type PauseRelayConfig = Readonly<{
   clock: Readonly<{ wallNow(): number; monotonicNow(): number }>
   /** Durable journal used by the dispatcher this relay owns. */
   journal: CommandJournalHandle
+  guard?: Parameters<typeof createPauseDispatcher>[0]['guard']
   /** Fixed-operation driver. The relay never reaches Moonraker directly. */
   driver: PreparedPauseDriver
   /**
@@ -247,6 +248,7 @@ export function createPauseCommandRelay(
     },
     clock: config.clock,
     journal: config.journal,
+    guard: config.guard,
     driver: config.driver,
     ...(config.storageDegraded
       ? { storageDegraded: config.storageDegraded }

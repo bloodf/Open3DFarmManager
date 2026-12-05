@@ -34,13 +34,13 @@ Out of scope:
 
 Mocked by a row with a live, non-stale observation and an approved, selected device key unless stated otherwise. Each case must be asserted in the unit test that exercises the guard (`tests/unit/farm-control-ui.test.ts`), not only in the page:
 
-| Case | Input | Expected visible text |
-| --- | --- | --- |
-| Allowed | `home` advertised, printer idle, live row | No reason; button enabled |
-| Blocked: no live connection | connection `closed` | `Comando indisponível. Não há conexão direta ao vivo.` (`home`, `set_fan` and `set_light` have no entry in `ACTION_NOUNS`, so the guard uses the `Comando` fallback; `pause` uses `Pausa`) |
-| Blocked: stale | observation older than the freshness bound | `…O estado da impressora está desatualizado.` |
-| Blocked: read-only printer | Kobra X key | `…operam somente em leitura; comandos não são qualificados para este dispositivo.` |
-| Row not loaded (page helper, not the guard) | `row` missing | `Impressora não carregada.` |
+| Case                                        | Input                                      | Expected visible text                                                                                                                                                                      |
+| ------------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Allowed                                     | `home` advertised, printer idle, live row  | No reason; button enabled                                                                                                                                                                  |
+| Blocked: no live connection                 | connection `closed`                        | `Comando indisponível. Não há conexão direta ao vivo.` (`home`, `set_fan` and `set_light` have no entry in `ACTION_NOUNS`, so the guard uses the `Comando` fallback; `pause` uses `Pausa`) |
+| Blocked: stale                              | observation older than the freshness bound | `…O estado da impressora está desatualizado.`                                                                                                                                              |
+| Blocked: read-only printer                  | Kobra X key                                | `…operam somente em leitura; comandos não são qualificados para este dispositivo.`                                                                                                         |
+| Row not loaded (page helper, not the guard) | `row` missing                              | `Impressora não carregada.`                                                                                                                                                                |
 
 Exact noun prefixes come from `ACTION_NOUNS` and the generic `Comando` fallback in `farm-control.ts`. Use the strings the guard already returns; do not add new copy. The row-not-loaded case is produced by `availability(...)` on the page and needs a page-level assertion, not a guard unit case.
 

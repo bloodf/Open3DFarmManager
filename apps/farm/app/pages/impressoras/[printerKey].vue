@@ -13,6 +13,7 @@ import { useRoute } from 'vue-router'
 import ConfigEditorPanel from '../../components/printer-detail/ConfigEditorPanel.vue'
 import { vendorDetailCatalog } from '../../utils/compatibility/detail-panels.ts'
 import FileManagerPanel from '../../components/printer-detail/FileManagerPanel.vue'
+import KobraFilePicker from '../../components/printer-detail/KobraFilePicker.vue'
 import FarmSpool from '../../components/spool-art/FarmSpool.vue'
 import ResinLedgerPanel from '../../components/resin/ResinLedgerPanel.vue'
 import PowerPanel from '../../components/printer-detail/PowerPanel.vue'
@@ -39,6 +40,11 @@ import {
   liveControlActionAvailability,
 } from '../../utils/farm-control.ts'
 import { printableFile } from '../../utils/files-view.ts'
+import {
+  contextKey,
+  createKobraFilePicker,
+  type KobraFilePickerContext,
+} from '../../utils/kobra-file-picker.ts'
 import {
   kobraXCandidates,
   kobraXInputs,
@@ -675,7 +681,77 @@ function clearPlayback() {
   if (playback.value) URL.revokeObjectURL(playback.value.url)
   playback.value = undefined
 }
+// Kobra local file picker: an explicit, read-only listing beside the manual
+// name. Selecting only fills the text box; starting stays the signed action.
+const kobraPicker = createKobraFilePicker({
+  connect(context, signal) {
+    const current = row.value
+    if (
+      !current ||
+      contextKey(kobraPickerContext.value) !== contextKey(context) ||
+      current.assignment.printerKey !== context.printerKey
+    )
+      return Promise.reject(Error('Unavailable'))
+    return connectFiles(current, signal)
+  },
+  changed(next) {
+    kobraPickerState.value = next
+  },
+  pickerFileRemoved(name) {
+    if (printFile.value === name) printFile.value = ''
+  },
+})
+const kobraPickerState = shallowRef(kobraPicker.state)
+const kobraPickerContext = computed<KobraFilePickerContext | null>(() => {
+  const current = ready.value
+  const keys = current?.keys
+  const assignment = row.value?.assignment
+  if (
+    !current?.scope ||
+    keys?.kind !== 'available' ||
+    !assignment ||
+    row.value?.connection !== 'authenticated' ||
+    !pauseEnabled.value ||
+    vendorFrame.value?.vendor !== 'kobra-x'
+  )
+    return null
+  return {
+    farmId: current.scope.farmId,
+    assignmentId: assignment.assignmentId,
+    agentId: assignment.agentId,
+    printerKey: assignment.printerKey,
+    keyId: keys.selected,
+  }
+})
+watch(
+  () => contextKey(kobraPickerContext.value),
+  () => {
+    if (kobraPicker.setContext(kobraPickerContext.value)) {
+      // A previous printer's name or mapping must never start another's file.
+      printFile.value = ''
+      kobraInputCount.value = 1
+      kobraInputs.value = ['', '', '', '', '', '', '']
+    }
+  },
+  { immediate: true },
+)
+watch(printFile, (value) => kobraPicker.manualInput(value))
+const kobraListAvailability = computed(() => availability('start_print'))
+const canListKobraFiles = computed(
+  () =>
+    !!kobraPickerContext.value &&
+    kobraListAvailability.value.available &&
+    !commandInFlight.value,
+)
+function refreshKobraFiles() {
+  if (canListKobraFiles.value) void kobraPicker.refresh()
+}
+function selectKobraFile(name: string) {
+  const selected = kobraPicker.select(name)
+  if (selected) printFile.value = selected
+}
 onBeforeUnmount(() => {
+  kobraPicker.dispose()
   transferAbort?.abort()
   clearPlayback()
   queryAbort?.abort()
@@ -1223,6 +1299,19 @@ watch(
         class="print-form"
         @submit.prevent="startStoredFile"
       >
+        <KobraFilePicker
+          v-if="vendorFrame.vendor === 'kobra-x'"
+          :id-prefix="`detail-kobra-files-${printerKey}`"
+          :state="kobraPickerState"
+          :can-refresh="canListKobraFiles"
+          :refresh-reason="
+            kobraListAvailability.available
+              ? undefined
+              : kobraListAvailability.reason
+          "
+          @select="selectKobraFile"
+          @refresh="refreshKobraFiles"
+        />
         <label for="detail-print-file">Nome do arquivo na impressora</label>
         <input
           id="detail-print-file"

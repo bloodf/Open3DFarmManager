@@ -662,6 +662,10 @@ const outputs = computed(() => {
 const powerAvailability = computed(() => availability('power'))
 const serviceAvailability = computed(() => availability('service'))
 const timelapseAvailability = computed(() => availability('timelapse'))
+const pauseAvailability = computed(() => availability('pause'))
+const homeAvailability = computed(() => availability('home'))
+const fanAvailability = computed(() => availability('set_fan'))
+const lightAvailability = computed(() => availability('set_light'))
 type Transfer =
   { kind: 'idle' } | { kind: 'busy' | 'done' | 'error'; message: string }
 const transfer = shallowRef<Transfer>({ kind: 'idle' })
@@ -1151,10 +1155,26 @@ watch(
         />
       </template>
     </PrinterDetailDashboard>
+    <p
+      v-if="
+        vendorCatalog &&
+        state?.controls?.includes('pause') &&
+        !pauseAvailability.available
+      "
+      :id="`detail-control-help-${printerKey}-pause`"
+      class="control-help"
+    >
+      {{ pauseAvailability.reason }}
+    </p>
     <Button
       v-if="vendorCatalog && state?.controls?.includes('pause')"
       class="pause-button"
       :disabled="!availability('pause').available || commandInFlight"
+      :aria-describedby="
+        !pauseAvailability.available
+          ? `detail-control-help-${printerKey}-pause`
+          : undefined
+      "
       @click="(event: Event) => control('pause', event)"
     >
       Pausar impressão
@@ -1171,11 +1191,27 @@ watch(
       <p v-if="vendorFrame.detail.print?.progress !== undefined">
         Progresso: {{ Math.round(vendorFrame.detail.print.progress * 100) }}%
       </p>
+      <p
+        v-if="
+          vendorFrame.vendor === 'creality' &&
+          state?.controls?.includes('home') &&
+          !homeAvailability.available
+        "
+        :id="`detail-control-help-${printerKey}-home`"
+        class="control-help"
+      >
+        {{ homeAvailability.reason }}
+      </p>
       <Button
         v-if="
           vendorFrame.vendor === 'creality' && state?.controls?.includes('home')
         "
         :disabled="!availability('home').available || commandInFlight"
+        :aria-describedby="
+          !homeAvailability.available
+            ? `detail-control-help-${printerKey}-home`
+            : undefined
+        "
         @click="
           (event: Event) => control('home', event, { axes: ['x', 'y', 'z'] })
         "
@@ -1329,6 +1365,15 @@ watch(
       </fieldset>
       <template v-if="vendorFrame.detail.fans?.length">
         <h2>Ventoinhas</h2>
+        <p
+          v-if="
+            state?.controls?.includes('set_fan') && !fanAvailability.available
+          "
+          :id="`detail-control-help-${printerKey}-set_fan`"
+          class="control-help"
+        >
+          {{ fanAvailability.reason }}
+        </p>
         <div v-for="fan in vendorFrame.detail.fans" :key="fan.name">
           <p>
             {{
@@ -1342,6 +1387,11 @@ watch(
           <Button
             v-if="state?.controls?.includes('set_fan')"
             :disabled="!availability('set_fan').available || commandInFlight"
+            :aria-describedby="
+              !fanAvailability.available
+                ? `detail-control-help-${printerKey}-set_fan`
+                : undefined
+            "
             @click="
               (event: Event) => setFan(fan.name, fan.speed > 0 ? 0 : 100, event)
             "
@@ -1357,9 +1407,24 @@ watch(
         <p>
           {{ vendorFrame.detail.lights[0]?.white ? 'Ligada' : 'Desligada' }}
         </p>
+        <p
+          v-if="
+            state?.controls?.includes('set_light') &&
+            !lightAvailability.available
+          "
+          :id="`detail-control-help-${printerKey}-set_light`"
+          class="control-help"
+        >
+          {{ lightAvailability.reason }}
+        </p>
         <Button
           v-if="state?.controls?.includes('set_light')"
           :disabled="!availability('set_light').available || commandInFlight"
+          :aria-describedby="
+            !lightAvailability.available
+              ? `detail-control-help-${printerKey}-set_light`
+              : undefined
+          "
           @click="
             (event: Event) =>
               control('set_light', event, {
@@ -1649,6 +1714,11 @@ watch(
 }
 .printer-page :deep(.tabs) {
   margin: 0;
+}
+.control-help {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.9em;
 }
 .pause-button {
   justify-self: start;

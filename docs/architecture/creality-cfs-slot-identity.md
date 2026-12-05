@@ -11,15 +11,15 @@ This is a bounded functional gap, not evidence of a command reaching the wrong p
 
 ## Producer and consumer trace
 
-| Stage | Inspected source | Result |
-| --- | --- | --- |
-| Material producer | `packages/connector/src/creality/index.ts`, `decodeCrealityStatus` and `decodeCrealityFields`, lines 110–179 | Walks `boxsInfo.materialBoxs` and emits `slot = b.id + ":" + m.id`. It checks numeric box IDs 0–4 and material IDs 0–999, duplicate pairs and bounded array sizes. It does **not** filter on or retain box `type`. |
-| Status forwarding | `packages/connector/src/runtime/creality-collection.ts`, lines 42–68 | Forwards `report.materials` without adding CFS membership or a command tray. Material records contain slot, optional material type, color, remaining percentage and active state. |
-| Generic picker | `apps/farm/app/utils/farm-macros.ts`, `filamentTrays`; `apps/farm/app/utils/slot-spools.ts`, `amsTrayIndex` and `stationTrayIndex` | Recognizes only `ams:unit:slot`, AMS HT and `ifs:slot`. Every Creality `box:slot` string is omitted. No conversion of these strings to numeric CFS trays occurs here. |
-| UI event | `apps/farm/app/components/FarmMacrosControls.vue`, lines 32–80; `components/farm/FarmCardControls.vue`, lines 40–49 | No Creality targets survive. With no selection, load emits `{}` through `openControl`. Availability and freshness gates still apply. |
-| Shared control schema | `packages/farm-protocol/src/control-actions.ts`, lines 530–554 | `load_filament.args.tray` is optional, integer 0–15 or 128–135. Thus `{}` passes this schema. `unload_filament` requires `{}`. A `box:slot` string does not pass. |
-| Driver advertisement | `packages/connector/src/runtime/pause-driver-router.ts`, lines 245–250; `creality/commands.ts`, lines 32–36 | Adds load and unload only when the binding enables `cfsFeed`. This is not qualification of the UI picker or a hardware model. |
-| Driver enforcement | `packages/connector/src/creality/control-driver.ts`, lines 244–281; `creality/filament.ts` | Requires opt-in, valid args and an eligible feed state/model; requests a fresh `boxsInfo`, rechecks state, then builds from that report. Missing tray is `invalid-command`. No feed frame is built for it. |
+| Stage                 | Inspected source                                                                                                                   | Result                                                                                                                                                                                                             |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Material producer     | `packages/connector/src/creality/index.ts`, `decodeCrealityStatus` and `decodeCrealityFields`, lines 110–179                       | Walks `boxsInfo.materialBoxs` and emits `slot = b.id + ":" + m.id`. It checks numeric box IDs 0–4 and material IDs 0–999, duplicate pairs and bounded array sizes. It does **not** filter on or retain box `type`. |
+| Status forwarding     | `packages/connector/src/runtime/creality-collection.ts`, lines 42–68                                                               | Forwards `report.materials` without adding CFS membership or a command tray. Material records contain slot, optional material type, color, remaining percentage and active state.                                  |
+| Generic picker        | `apps/farm/app/utils/farm-macros.ts`, `filamentTrays`; `apps/farm/app/utils/slot-spools.ts`, `amsTrayIndex` and `stationTrayIndex` | Recognizes only `ams:unit:slot`, AMS HT and `ifs:slot`. Every Creality `box:slot` string is omitted. No conversion of these strings to numeric CFS trays occurs here.                                              |
+| UI event              | `apps/farm/app/components/FarmMacrosControls.vue`, lines 32–80; `components/farm/FarmCardControls.vue`, lines 40–49                | No Creality targets survive. With no selection, load emits `{}` through `openControl`. Availability and freshness gates still apply.                                                                               |
+| Shared control schema | `packages/farm-protocol/src/control-actions.ts`, lines 530–554                                                                     | `load_filament.args.tray` is optional, integer 0–15 or 128–135. Thus `{}` passes this schema. `unload_filament` requires `{}`. A `box:slot` string does not pass.                                                  |
+| Driver advertisement  | `packages/connector/src/runtime/pause-driver-router.ts`, lines 245–250; `creality/commands.ts`, lines 32–36                        | Adds load and unload only when the binding enables `cfsFeed`. This is not qualification of the UI picker or a hardware model.                                                                                      |
+| Driver enforcement    | `packages/connector/src/creality/control-driver.ts`, lines 244–281; `creality/filament.ts`                                         | Requires opt-in, valid args and an eligible feed state/model; requests a fresh `boxsInfo`, rechecks state, then builds from that report. Missing tray is `invalid-command`. No feed frame is built for it.         |
 
 The `Number(tray)` at `apps/farm/app/utils/farm-control-extended.ts:41` belongs to `buildFilamentSlotArgs` for **`set_filament_slot`**, a material-record edit. It is not the load builder. `FarmExtendedControls.vue:36–53` restricts that form to station targets. Creality does not advertise `set_filament_slot`. Therefore this conversion is not the cause of the CFS load failure. No finding is justified against that conversion for CFS feed.
 
@@ -34,37 +34,54 @@ The existing local contract is `tray = sorted CFS box index * 4 + material.id`. 
 For this literal complete report, adapted from the existing reference-derived test fixture:
 
 ```json
-{"materialBoxs":[
-  {"id":0,"type":1,"materials":[{"id":0,"type":"PLA"}]},
-  {"id":2,"type":0,"materials":[{"id":0,"type":"PETG"},{"id":1,"type":"PLA"}]},
-  {"id":1,"type":0,"materials":[{"id":0,"type":"PLA"},{"id":1,"type":""},{"id":2,"type":"ABS","selected":1}]}
-]}
+{
+  "materialBoxs": [
+    { "id": 0, "type": 1, "materials": [{ "id": 0, "type": "PLA" }] },
+    {
+      "id": 2,
+      "type": 0,
+      "materials": [
+        { "id": 0, "type": "PETG" },
+        { "id": 1, "type": "PLA" }
+      ]
+    },
+    {
+      "id": 1,
+      "type": 0,
+      "materials": [
+        { "id": 0, "type": "PLA" },
+        { "id": 1, "type": "" },
+        { "id": 2, "type": "ABS", "selected": 1 }
+      ]
+    }
+  ]
+}
 ```
 
 The exact existing mapping is:
 
-| Observed pair | Numeric tray | Load result from the builder |
-| --- | --- | --- |
-| `0:0` | none | External box excluded because its type is 1. |
-| `1:0` | 0 | `boxId:1, materialId:0, isFeed:1` |
-| `1:1` | 1 | `state`, empty filament type |
-| `1:2` | 2 | `boxId:1, materialId:2, isFeed:1` |
-| `2:0` | 4 | `boxId:2, materialId:0, isFeed:1` |
-| `2:1` | 5 | `boxId:2, materialId:1, isFeed:1` |
+| Observed pair | Numeric tray | Load result from the builder                 |
+| ------------- | ------------ | -------------------------------------------- |
+| `0:0`         | none         | External box excluded because its type is 1. |
+| `1:0`         | 0            | `boxId:1, materialId:0, isFeed:1`            |
+| `1:1`         | 1            | `state`, empty filament type                 |
+| `1:2`         | 2            | `boxId:1, materialId:2, isFeed:1`            |
+| `2:0`         | 4            | `boxId:2, materialId:0, isFeed:1`            |
+| `2:1`         | 5            | `boxId:2, materialId:1, isFeed:1`            |
 
 These are builder results with valid state and report, not permission to send. The driver also requires idle printer state, `cfsFeed: true`, feed state 0, 3, 14 or 100, and excludes models `F022` and `F039`. It requires a fresh response to `get boxsInfo` and rechecks before building.
 
 Literal load cases under the same report:
 
-| Args | Shared schema | Creality check or builder |
-| --- | --- | --- |
-| `{}` | Accepted | `invalid-command`, required CFS tray absent |
-| `{"tray":"2:1"}` | Refused | `invalid-command` if passed directly to the Creality check |
-| `{tray: Number("2:1")}` | Refused, value is `NaN` | `invalid-command` |
-| `{"tray":5}` | Accepted | Builds exactly `{"method":"set","params":{"feedInOrOut":{"boxId":2,"materialId":1,"isFeed":1}}}` |
-| `{"tray":1}` | Accepted | `state`, no filament type |
-| `{"tray":15}` | Accepted | `state`, no such slot |
-| `{"tray":128}` | Accepted for the shared AMS HT contract | `invalid-command`, outside Creality 0–15 |
+| Args                    | Shared schema                           | Creality check or builder                                                                        |
+| ----------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `{}`                    | Accepted                                | `invalid-command`, required CFS tray absent                                                      |
+| `{"tray":"2:1"}`        | Refused                                 | `invalid-command` if passed directly to the Creality check                                       |
+| `{tray: Number("2:1")}` | Refused, value is `NaN`                 | `invalid-command`                                                                                |
+| `{"tray":5}`            | Accepted                                | Builds exactly `{"method":"set","params":{"feedInOrOut":{"boxId":2,"materialId":1,"isFeed":1}}}` |
+| `{"tray":1}`            | Accepted                                | `state`, no filament type                                                                        |
+| `{"tray":15}`           | Accepted                                | `state`, no such slot                                                                            |
+| `{"tray":128}`          | Accepted for the shared AMS HT contract | `invalid-command`, outside Creality 0–15                                                         |
 
 Unload `{}` selects the single `selected === 1` CFS material in the fresh report. Here it builds `boxId:1, materialId:2, isFeed:0`. Zero or multiple selected slots are refused with `state`. Missing, malformed or timed-out reports do not authorize a feed. Unload does not establish that load targeting works.
 

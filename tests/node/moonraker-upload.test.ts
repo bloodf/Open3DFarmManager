@@ -235,7 +235,12 @@ test('canonical 201 receipt with checksum of streamed bytes resolves', async (t)
     const bytes = Buffer.from(await file.arrayBuffer())
     assert.equal(form.get('root'), 'gcodes')
     assert.equal(form.has('print'), false)
-    assert.deepEqual([...form.keys()], ['root', 'file', 'checksum'])
+    assert.deepEqual(
+      [...form.keys()],
+      form.has('path')
+        ? ['root', 'path', 'file', 'checksum']
+        : ['root', 'file', 'checksum'],
+    )
     if (
       form.get('checksum') !== createHash('sha256').update(bytes).digest('hex')
     ) {
@@ -243,7 +248,9 @@ test('canonical 201 receipt with checksum of streamed bytes resolves', async (t)
       return
     }
     // Raw UTF-8 multipart filename, independent of the parser's name handling.
-    const path = /filename="([^"]*)"/.exec(body.toString('utf8'))?.[1] ?? ''
+    const filename = /filename="([^"]*)"/.exec(body.toString('utf8'))?.[1] ?? ''
+    assert.equal(filename.includes('/'), false)
+    const path = form.has('path') ? `${form.get('path')}/${filename}` : filename
     stored.set(path, bytes)
     res
       .writeHead(201, { location: location(f.origin, path) })
@@ -262,6 +269,52 @@ test('canonical 201 receipt with checksum of streamed bytes resolves', async (t)
       .end(receipt('plain.gcode', f.content.byteLength))
   await uploadMoonrakerFile(f.input('plain.gcode'))
   assert.equal(f.state.requests, 3)
+})
+
+test('creates a missing upload directory through path and omits path for root files', async (t) => {
+  const f = await fixture(t)
+  const input = f.input('jobs/part.gcode')
+  await writeFile(input.filePath, 'G28\n')
+  const directories = new Set<string>()
+  const stored = new Map<string, Buffer>()
+  f.state.handler = async (req, res, body) => {
+    const form = await parse(req, body)
+    const file = form.get('file')
+    assert.ok(file instanceof File)
+    const bytes = Buffer.from(await file.arrayBuffer())
+    const nested = f.state.requests === 1
+    assert.equal(form.get('root'), 'gcodes')
+    assert.equal(file.name, 'part.gcode')
+    assert.equal(form.has('print'), false)
+    assert.equal(form.has('path'), nested)
+    assert.equal(form.get('path'), nested ? 'jobs' : null)
+    assert.deepEqual(
+      [...form.keys()],
+      nested
+        ? ['root', 'path', 'file', 'checksum']
+        : ['root', 'file', 'checksum'],
+    )
+    assert.deepEqual(bytes, Buffer.from('G28\n'))
+    assert.equal(
+      form.get('checksum'),
+      '8080cd1d636d28b227689516fdadfd2aaed94e57b113db13523a38b51d0d09e9',
+    )
+    const directory = form.get('path')
+    if (typeof directory === 'string') directories.add(directory)
+    const path = directory ? `${directory}/${file.name}` : file.name
+    stored.set(path, bytes)
+    res
+      .writeHead(201, { location: location(f.origin, path) })
+      .end(receipt(path, 4))
+  }
+  assert.equal(directories.size, 0)
+  await uploadMoonrakerFile(input)
+  assert.deepEqual([...directories], ['jobs'])
+  assert.deepEqual(stored.get('jobs/part.gcode'), Buffer.from('G28\n'))
+  await uploadMoonrakerFile({ ...input, name: 'part.gcode' })
+  assert.deepEqual([...directories], ['jobs'])
+  assert.deepEqual(stored.get('part.gcode'), Buffer.from('G28\n'))
+  assert.equal(f.state.requests, 2)
 })
 
 test('server checksum mismatch, disk-full and oversize are errors, not success', async (t) => {

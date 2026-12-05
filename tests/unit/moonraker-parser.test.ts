@@ -233,3 +233,64 @@ test('preserves error codes and context precedence without mutating inputs', () 
   expect(fixture).toEqual(beforeFixture)
   expect(context).toEqual(beforeContext)
 })
+
+test('derives remaining print time only for ready active jobs', () => {
+  const rows = [
+    ['ready', 'printing', 'printing', 360],
+    ['ready', 'paused', 'paused', 360],
+    ['ready', 'standby', 'idle', undefined],
+    ['ready', 'complete', 'idle', undefined],
+    ['ready', 'cancelled', 'unknown', undefined],
+    ['ready', 'error', 'error', undefined],
+    ['startup', 'printing', 'offline', undefined],
+    ['shutdown', 'printing', 'error', undefined],
+    ['error', 'printing', 'error', undefined],
+  ] as const
+
+  for (const [webhookState, printState, state, remaining] of rows) {
+    const { printer } = parseMoonrakerSnapshot(
+      snapshot({
+        webhooks: { state: webhookState, state_message: 'synthetic fixture' },
+        print_stats: {
+          ...fixture.result.status.print_stats,
+          state: printState,
+        },
+      }),
+      context,
+    )
+    expect(printer).toMatchObject({
+      state,
+      progress: 0.25,
+      printDuration: 120,
+    })
+    if (remaining === undefined) {
+      expect(printer).not.toHaveProperty('estimatedRemainingSeconds')
+    } else {
+      expect(printer.estimatedRemainingSeconds).toBe(remaining)
+    }
+  }
+})
+
+test('does not derive remaining print time without usable duration and progress', () => {
+  for (const printState of ['printing', 'paused']) {
+    for (const progress of [0, 1]) {
+      const { printer } = parseMoonrakerSnapshot(
+        snapshot({
+          print_stats: { state: printState, print_duration: 120 },
+          virtual_sdcard: { progress },
+        }),
+        context,
+      )
+      expect(printer).not.toHaveProperty('estimatedRemainingSeconds')
+    }
+    for (const duration of [undefined, 0, -1, '120', null]) {
+      const { printer } = parseMoonrakerSnapshot(
+        snapshot({
+          print_stats: { state: printState, print_duration: duration },
+        }),
+        context,
+      )
+      expect(printer).not.toHaveProperty('estimatedRemainingSeconds')
+    }
+  }
+})

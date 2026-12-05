@@ -117,6 +117,8 @@ export function normalizeMoonrakerSnapshot(
       : undefined
   const duration = print_stats.print_duration
   const remaining =
+    webhooks.state === 'ready' &&
+    (print_stats.state === 'printing' || print_stats.state === 'paused') &&
     validNumber(duration) &&
     duration > 0 &&
     virtual_sdcard.progress > 0 &&

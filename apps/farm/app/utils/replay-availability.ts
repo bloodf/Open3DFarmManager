@@ -2,7 +2,11 @@
 // the live availability is stale (wait for fresh data and admit again), or the
 // signed session handshake failed (say so; only the connection may be retried).
 import type { LibraryPrintArgs } from '../../../../packages/farm-protocol/src/control-actions.ts'
-import { sendLibraryReplay, type ReplayControl } from './replay-live.ts'
+import {
+  sendLibraryReplay,
+  type ReplayControl,
+  type ReplaySelection,
+} from './replay-live.ts'
 import type { ReplayResult } from './replay-view.ts'
 import type { FarmPauseControlState } from './webrtc/farm-pause-control.ts'
 
@@ -15,6 +19,7 @@ export type ReplayConnectionFailure =
 
 type Connect = (
   onState: (state: FarmPauseControlState) => void,
+  selection?: ReplaySelection,
 ) => Promise<ReplayControl>
 
 /**
@@ -47,6 +52,7 @@ export async function replayWithFreshAvailability(input: {
   current: () => boolean
   connect: Connect
   args: LibraryPrintArgs
+  selection?: ReplaySelection
   waitMs?: number
 }): Promise<ReplayResult> {
   const { isLive, current, connect, args } = input
@@ -65,7 +71,7 @@ export async function replayWithFreshAvailability(input: {
   const result = await sendLibraryReplay(
     async (onState) => {
       failure = 'session-handshake-failed'
-      const control = await connect(onState)
+      const control = await connect(onState, input.selection)
       // The handshake takes time, and each retry admits again: availability
       // must still hold now. A changed selection is left to the send path.
       if (!coversLibraryStart(control) || (current() && !isLive())) {

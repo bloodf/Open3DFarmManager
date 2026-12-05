@@ -17,6 +17,7 @@ import {
   defaultPrinter,
   chosenReplaySlot,
   groupPrinters,
+  sameReplaySource,
   replayOutcomeText,
   suggestMapping,
   slotValue,
@@ -88,14 +89,25 @@ function reset() {
   )
 }
 watch(
-  [() => open.value, () => outcomeLockKey(), () => props.source.sha256],
+  [
+    () => open.value,
+    () => outcomeLockKey(),
+    () => props.source.sha256,
+    () => props.source.itemId,
+    () => props.source.versionId,
+  ],
   ([isOpen]) => {
     if (isOpen) reset()
   },
   { immediate: true },
 )
 watch(
-  [() => selectedKey.value, () => props.source.sha256],
+  [
+    () => selectedKey.value,
+    () => props.source.sha256,
+    () => props.source.itemId,
+    () => props.source.versionId,
+  ],
   () => {
     bedClear.value = false
     mapping.value = selected.value
@@ -120,8 +132,8 @@ async function confirm() {
     return
   }
   sending.value = true
-  const { sha256, versionId } = props.source
-  const itemId = props.itemId
+  const { sha256, versionId, itemId } = props.source
+  const displayItemId = props.itemId
   const chosenPlate = plate.value
   const chosenMapping = mapping.value.join(',')
   let settled: ReplayResult
@@ -137,15 +149,15 @@ async function confirm() {
       }),
       () =>
         open.value &&
-        props.itemId === itemId &&
-        props.source.sha256 === sha256 &&
-        props.source.versionId === versionId &&
+        props.itemId === displayItemId &&
+        sameReplaySource(props.source, { itemId, versionId, sha256 }) &&
         selectedKey.value === printer.key &&
         plate.value === chosenPlate &&
         mapping.value.join(',') === chosenMapping &&
         !problem.value &&
         replayMaySend(replayOutcomeLocks.get(lockKey)),
       versionId,
+      itemId,
     )
   } catch {
     settled = { outcome: 'outcome-unknown' }

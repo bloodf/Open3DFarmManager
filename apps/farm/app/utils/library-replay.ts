@@ -58,6 +58,7 @@ export function libraryReplaySource(version: LibraryVersion): ReplaySource {
   if (version.kind === 'resin')
     throw new Error('Impressão de resina indisponível nesta tela.')
   return {
+    itemId: version.itemId,
     versionId: version.id,
     sha256: version.sha256,
     name: version.originalName,

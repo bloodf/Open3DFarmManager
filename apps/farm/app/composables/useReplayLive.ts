@@ -53,6 +53,7 @@ export function useReplayLive(farmId: Ref<string>) {
     args,
     selectionCurrent = () => true,
     versionId,
+    itemId,
   ) => {
     const scope = view.ready.value?.scope
     const row = view.ready.value?.rows.find(
@@ -89,8 +90,14 @@ export function useReplayLive(farmId: Ref<string>) {
         replayWithFreshAvailability({
           isLive: () => !!liveFor(printerKey)?.live,
           current,
-          connect: (onState) =>
-            controls.connectFiles(row, abort.signal, onState),
+          connect: (onState, selection) =>
+            controls.connectFiles(row, abort.signal, onState, selection),
+          selection: {
+            ...(itemId !== undefined ? { itemId } : {}),
+            ...(versionId !== undefined ? { versionId } : {}),
+            sha256: frozenArgs.sha256,
+            plate: frozenArgs.plate ?? null,
+          },
           args: frozenArgs,
         }),
     })

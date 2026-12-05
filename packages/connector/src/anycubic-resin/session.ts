@@ -90,11 +90,41 @@ export async function openPhotonResinBrokerSession({
   let connected = false
   let closed = false
   let controlling = false
+  let pending = 0
+  let pendingDrained: (() => void) | undefined
+  let closePromise: Promise<void> | undefined
+  function track<T>(work: Promise<T>): Promise<T> {
+    pending++
+    const settled = () => {
+      if (--pending === 0) pendingDrained?.()
+    }
+    void work.then(settled, settled)
+    return work
+  }
+  function publish(topic: string, frame: string) {
+    let finish!: () => void
+    const callback = track(
+      new Promise<void>((resolve) => {
+        finish = resolve
+      }),
+    )
+    try {
+      client.publish(topic, frame, { qos: 0 }, () => finish())
+    } catch (error) {
+      finish()
+      throw error
+    }
+    return callback
+  }
   /** Set after an uncertain start or stop; blocks another start. */
   let unresolved: { filename: string; command: 'start' | 'stop' } | undefined
   let failure: string | undefined
   let failOpening: (reason: string) => void = () => {}
 
+  let resolveTransportClosed!: () => void
+  const transportClosed = new Promise<void>((resolve) => {
+    resolveTransportClosed = resolve
+  })
   const client = new MqttClient(
     () => {
       // Bound each MQTT packet before the library buffers it.
@@ -114,6 +144,7 @@ export async function openPhotonResinBrokerSession({
         },
         pinSha256,
       )
+      socket.once('close', resolveTransportClosed)
       socket.prependListener('data', (chunk: Buffer) => {
         for (const byte of chunk) {
           if (skip > 0) skip--
@@ -153,16 +184,44 @@ export async function openPhotonResinBrokerSession({
     },
   )
 
-  function close() {
-    if (closed) return
+  function close(): Promise<void> {
+    if (closePromise) return closePromise
     closed = true
     connected = false
-    // The stream lives only as long as the client that started it.
     readings.cameraStreaming = null
     signal?.removeEventListener('abort', close)
-    client.end(true)
+    let resolveClose!: () => void
+    let rejectClose!: (error: Error) => void
+    closePromise = new Promise<void>((resolve, reject) => {
+      resolveClose = resolve
+      rejectClose = reject
+    })
+    // Event listeners cannot await close; retain its rejection for every owner.
+    void closePromise.catch((error: unknown) => {
+      failure =
+        error instanceof Error ? error.message : 'Photon LAN close failed'
+    })
     for (const waiter of [...waiters]) waiter.finish(undefined)
     failOpening(failure ?? 'Photon LAN broker closed the session')
+    try {
+      client.end(true, {}, (error?: Error) => {
+        if (error) {
+          rejectClose(error)
+          return
+        }
+        void transportClosed.then(() => {
+          if (pending === 0) resolveClose()
+          else pendingDrained = resolveClose
+        })
+      })
+    } catch (error) {
+      rejectClose(
+        error instanceof Error
+          ? error
+          : new Error('Photon LAN close failed', { cause: error }),
+      )
+    }
+    return closePromise
   }
 
   function snapshot(): PhotonResinState {
@@ -203,7 +262,7 @@ export async function openPhotonResinBrokerSession({
     if (connected) {
       // A P1 Max ignores requests lacking timestamp and msgid.
       // photonP1MaxSources.connection
-      client.publish(
+      publish(
         commandPrefix + type,
         JSON.stringify({
           type,
@@ -212,7 +271,6 @@ export async function openPhotonResinBrokerSession({
           msgid: randomUUID(),
           data,
         }),
-        { qos: 0 },
       )
     }
   }
@@ -357,7 +415,7 @@ export async function openPhotonResinBrokerSession({
       return result('refused', 'Another printer command is in progress')
     controlling = true
     try {
-      return await operation()
+      return await track(operation())
     } finally {
       controlling = false
     }
@@ -469,10 +527,82 @@ export async function openPhotonResinBrokerSession({
         return result('uncertain', silent)
       })
     },
-    /**
-     * Cancels the named job. The caller names the file it intends to stop.
-     * `authorize` runs after every check, on the same stack as the publish.
-     */
+    /** Preflight captures a STOP frame; only the core handoff may invoke send. */
+    async prepareStop(filename: string) {
+      if (!connected || closed || controlling || unresolved)
+        throw new Error('Photon stop unavailable')
+      controlling = true
+      try {
+        return await track(
+          (async () => {
+            if (!(await read('status', 'query')))
+              throw new Error('The printer sent no fresh status')
+            const job = readings.job
+            if (
+              !connected ||
+              closed ||
+              !job ||
+              !stoppable(job) ||
+              job.filename !== filename
+            )
+              throw new Error('The printer reports no matching stoppable job')
+            const taskId = job.taskId
+            const frame = JSON.stringify({
+              type: 'print',
+              action: 'stop',
+              timestamp: Date.now(),
+              msgid: randomUUID(),
+              data: { taskid: taskId },
+            })
+            let sent = false
+            let timer: ReturnType<typeof setTimeout> | undefined
+            let waiter!: Waiter
+            const reply = new Promise<PhotonResinReport | undefined>(
+              (resolve) => {
+                waiter = {
+                  match: (report) =>
+                    sent &&
+                    report.type === 'print' &&
+                    report.action === 'stop' &&
+                    report.state === 'stoped' &&
+                    report.data?.taskid === taskId &&
+                    report.data?.filename === filename,
+                  finish(report) {
+                    clearTimeout(timer)
+                    waiters.delete(waiter)
+                    resolve(report)
+                  },
+                }
+                waiters.add(waiter)
+              },
+            )
+            const acknowledgement = track(
+              reply.then((report) => {
+                controlling = false
+                if (report) return confirmed()
+                if (sent) unresolved = { filename, command: 'stop' }
+                return result('uncertain', silent)
+              }),
+            )
+            return Object.freeze({
+              send(): undefined {
+                sent = true
+                timer = setTimeout(
+                  () => waiter.finish(undefined),
+                  commandTimeoutMs,
+                )
+                publish(commandPrefix + 'print', frame)
+                return undefined
+              },
+              waitForAcknowledgement: () => acknowledgement,
+            })
+          })(),
+        )
+      } catch (error) {
+        controlling = false
+        throw error
+      }
+    },
     stopPrint(
       filename: string,
       authorize?: () => boolean,

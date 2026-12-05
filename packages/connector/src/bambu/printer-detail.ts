@@ -131,11 +131,18 @@ export function createBambuDetailState(printerKey: string) {
     frame(): unknown | undefined {
       const observed = decodeBambuReport({ print })
       if (observed.kind !== 'observation') return undefined
-      const heater = (name: string, current: unknown, target: unknown) => {
+      const heater = (name: string, current: unknown, target?: unknown) => {
         const temperature = finite(current)
+        const parsedTarget = finite(target)
         return temperature === undefined
           ? []
-          : [{ name, temperature, target: finite(target) ?? 0, power: 0 }]
+          : [
+              {
+                name,
+                temperature,
+                ...(parsedTarget === undefined ? {} : { target: parsedTarget }),
+              },
+            ]
       }
       const level = finite(print.spd_lvl)
       const magnitude = finite(print.spd_mag)
@@ -161,7 +168,7 @@ export function createBambuDetailState(printerKey: string) {
               print.nozzle_target_temper,
             ),
             ...heater('bed', print.bed_temper, print.bed_target_temper),
-            ...heater('chamber', print.chamber_temper, 0),
+            ...heater('chamber', print.chamber_temper),
           ],
           fans: Object.entries(observed.fans ?? {}).map(([name, percent]) => ({
             name,
@@ -190,8 +197,6 @@ export function createBambuDetailState(printerKey: string) {
             ]
               .filter(Boolean)
               .join(' '),
-            // The report carries remaining time, not elapsed time.
-            elapsedSeconds: 0,
             ...(observed.filename ? { file: observed.filename } : {}),
             ...(observed.currentLayer === undefined
               ? {}

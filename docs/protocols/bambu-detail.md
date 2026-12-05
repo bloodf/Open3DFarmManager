@@ -11,18 +11,18 @@ The `gcode_line` request, `ledctrl`, `print_speed` and the report field names (`
 
 ## Supported panels
 
-| Area         | Source in the connector                                         | Notes                                                                      |
-| ------------ | --------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| temperatures | report `nozzle_temper`, `bed_temper`, `chamber_temper`          | Heater power is not reported; the stream sends 0.                          |
-| fans         | report fan speeds, scale 0-15 to percent                        | `part`, `aux`, `chamber`.                                                  |
-| leds         | report `lights_report`, `ledctrl` request                       | Chamber light only.                                                        |
-| motion       | `gcode_line`: `G28` and relative `G1` under E18.1 bounds        | Toolhead position is not reported, so the panel shows it as unavailable.   |
-| extrusion    | `gcode_line`: `M83`, `G1 E`, `M82` under E18.1 bounds           | Refused when the nozzle is below 170 °C, above 300 °C or unknown.          |
-| console      | `gcode_line` with one printable ASCII line, 256 bytes           | Idle or finished: any line. Printing or paused: tuning allow-list only.    |
-| printStatus  | report `gcode_state`, `layer_num`, `total_layer_num`, AMS trays | The report carries remaining time, not elapsed time; elapsed is sent as 0. |
-| fileManager  | FTPS on the SD card: `MLSD`, `RETR`, `DELE`                     | Plain names, `.3mf` and `.gcode`, root folder only.                        |
-| timelapse    | FTPS `MLSD /timelapse`, `RETR`, `DELE`                          | `.mp4`, `.avi` and `.jpg` in the timelapse folder.                         |
-| webcams      | existing camera transport                                       | Only for the models the camera selector accepts.                           |
+| Area         | Source in the connector                                         | Notes                                                                    |
+| ------------ | --------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| temperatures | report `nozzle_temper`, `bed_temper`, `chamber_temper`          | Heater power is not reported; the stream sends 0.                        |
+| fans         | report fan speeds, scale 0-15 to percent                        | `part`, `aux`, `chamber`.                                                |
+| leds         | report `lights_report`, `ledctrl` request                       | Chamber light only.                                                      |
+| motion       | `gcode_line`: `G28` and relative `G1` under E18.1 bounds        | Toolhead position is not reported, so the panel shows it as unavailable. |
+| extrusion    | `gcode_line`: `M83`, `G1 E`, `M82` under E18.1 bounds           | Refused when the nozzle is below 170 °C, above 300 °C or unknown.        |
+| console      | `gcode_line` with one printable ASCII line, 256 bytes           | Idle or finished: any line. Printing or paused: tuning allow-list only.  |
+| printStatus  | report `gcode_state`, `layer_num`, `total_layer_num`, AMS trays | The report carries remaining time, not elapsed time; elapsed is omitted. |
+| fileManager  | FTPS on the SD card: `MLSD`, `RETR`, `DELE`                     | Plain names, `.3mf` and `.gcode`, root folder only.                      |
+| timelapse    | FTPS `MLSD /timelapse`, `RETR`, `DELE`                          | `.mp4`, `.avi` and `.jpg` in the timelapse folder.                       |
+| webcams      | existing camera transport                                       | Only for the models the camera selector accepts.                         |
 
 ## LAN alarm reports
 

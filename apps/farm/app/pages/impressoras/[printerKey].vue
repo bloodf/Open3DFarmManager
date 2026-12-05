@@ -50,6 +50,7 @@ import {
   kobraXInputs,
   kobraXMapping,
 } from '../../utils/kobra-x-inputs.ts'
+import { filePickerBinding } from '../../utils/moonraker-file-picker-availability.ts'
 import { activeSlotSpools, farmSlotViews } from '../../utils/slot-spools.ts'
 import { filamentLoadArgs } from '../../utils/filament-load.ts'
 import { extendedLabel } from '../../utils/farm-control-extended.ts'
@@ -702,6 +703,13 @@ const kobraPicker = createKobraFilePicker({
   },
 })
 const kobraPickerState = shallowRef(kobraPicker.state)
+const pickerBinding = computed(() =>
+  filePickerBinding({
+    frame: detailFrame.value,
+    printerKey: printerKey.value,
+    live: live.value,
+  }),
+)
 const kobraPickerContext = computed<KobraFilePickerContext | null>(() => {
   const current = ready.value
   const keys = current?.keys
@@ -712,7 +720,7 @@ const kobraPickerContext = computed<KobraFilePickerContext | null>(() => {
     !assignment ||
     row.value?.connection !== 'authenticated' ||
     !pauseEnabled.value ||
-    vendorFrame.value?.vendor !== 'kobra-x'
+    !pickerBinding.value
   )
     return null
   return {
@@ -1541,6 +1549,47 @@ watch(
         "
       />
     </section>
+
+    <form
+      v-if="
+        row &&
+        pickerBinding === 'moonraker' &&
+        state?.controls?.includes('start_print')
+      "
+      aria-label="Iniciar arquivo armazenado"
+      class="panel print-form"
+      @submit.prevent="startStoredFile"
+    >
+      <KobraFilePicker
+        :id-prefix="`detail-moonraker-files-${printerKey}`"
+        :state="kobraPickerState"
+        :can-refresh="canListKobraFiles"
+        :refresh-reason="
+          kobraListAvailability.available
+            ? undefined
+            : kobraListAvailability.reason
+        "
+        @select="selectKobraFile"
+        @refresh="refreshKobraFiles"
+      />
+      <label for="detail-print-file">Nome do arquivo na impressora</label>
+      <input
+        id="detail-print-file"
+        v-model.trim="printFile"
+        required
+        maxlength="255"
+      />
+      <Button
+        type="submit"
+        :disabled="
+          !availability('start_print').available ||
+          commandInFlight ||
+          !canStartStoredFile
+        "
+      >
+        Iniciar impressão
+      </Button>
+    </form>
 
     <PrinterDetailMaterials
       v-if="!vendorHasMaterials || row?.observation?.historical || age?.stale"

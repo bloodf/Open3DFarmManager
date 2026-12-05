@@ -48,12 +48,32 @@ export function createKobraXStatus(printerKey: string, address: string) {
   }
   let cameraUrl: string | undefined
   let ended = false
+  /**
+   * Progress this job's own `printing`/`paused` reports measured, in `0..1`.
+   * It is never a default: it stays undefined until a report supplies one, it
+   * never regresses within one job, and it never survives into the next job.
+   */
+  let jobProgress: number | undefined
+
+  /**
+   * The previous job's layer and elapsed time are not this job's
+   * measurements. `print_fields` and `set_state` in
+   * bloodf/OrcaSlicer@d0a76d08d3493352c6c575ee242e2d71356e400e
+   * src/slic3r/Utils/KobraX.cpp clear prior job values at job entry.
+   */
+  function clearJobMeasurements(
+    next: PrinterState & { state: KobraXPrinterState },
+  ) {
+    delete next.currentLayer
+    delete next.printDuration
+    jobProgress = undefined
+  }
 
   function report(type: string, payload: unknown) {
     const message = record(payload)
     if (type === 'print' && message.action === 'getSliceParam') return
     const data = record(message.data)
-    const next = {
+    const next: PrinterState & { state: KobraXPrinterState } = {
       ...status,
       observedAt: Date.now(),
       progress: status.progress ?? 0,
@@ -65,6 +85,8 @@ export function createKobraXStatus(printerKey: string, address: string) {
         delete next.filename
         delete next.currentLayer
         delete next.printDuration
+        // The printer reports no job: nothing measured for one survives.
+        jobProgress = undefined
       }
       if (data.state === 'busy' && next.state !== 'paused')
         next.state = 'printing'
@@ -144,11 +166,27 @@ export function createKobraXStatus(printerKey: string, address: string) {
         next.filename = boundPrinterString(data.filename)
       if (phase === 'printing' || phase === 'paused') {
         next.state = phase
+        // A report after an ended job describes a new job, so the previous
+        // job's layer and elapsed time are dropped before this one is read.
+        if (ended) clearJobMeasurements(next)
         const progress = nonnegative(data.progress)
         const layer = nonnegative(data.curr_layer)
         const elapsed = nonnegative(data.print_time)
-        if (progress !== undefined)
-          next.progress = Math.min(100, progress) / 100
+        if (progress !== undefined) {
+          const measured = Math.min(100, progress) / 100
+          // `print_fields` keeps the last value when a later nonterminal
+          // report regresses, including the printer's zero after the last
+          // layer. Supplied zero stays zero while it is the only measurement.
+          jobProgress =
+            jobProgress === undefined
+              ? measured
+              : Math.max(jobProgress, measured)
+        }
+        // No report has measured progress for this job: the generic
+        // observation is incomplete and the collection withdraws it, rather
+        // than publishing a zero nothing reported.
+        if (jobProgress === undefined) delete next.progress
+        else next.progress = jobProgress
         if (layer !== undefined && Number.isInteger(layer))
           next.currentLayer = layer
         if (elapsed !== undefined) next.printDuration = elapsed
@@ -164,6 +202,12 @@ export function createKobraXStatus(printerKey: string, address: string) {
         else if (status.state !== 'paused') delete next.statusMessage
       } else if (typeof phase === 'string' && preparing.has(phase)) {
         next.state = 'printing'
+        if (ended) {
+          // New-job initialization, not a measurement: `checking` and its
+          // siblings reset progress and layers at job entry.
+          clearJobMeasurements(next)
+          next.progress = 0
+        }
         ended = false
         delete next.lastJob
         delete next.statusMessage
@@ -193,6 +237,8 @@ export function createKobraXStatus(printerKey: string, address: string) {
               : {}),
           }
         ended = true
+        // The job is over: its progress measures nothing for what comes next.
+        jobProgress = undefined
       }
     }
     if (message.state !== 'failed') {
@@ -219,6 +265,8 @@ export function createKobraXStatus(printerKey: string, address: string) {
       const { materials: _materials, statusMessage: _message, ...kept } = status
       status = { ...kept, state: 'offline', observedAt: Date.now() }
       cameraUrl = undefined
+      // Nothing measured in the closed session is evidence for the next one.
+      jobProgress = undefined
     },
   }
 }

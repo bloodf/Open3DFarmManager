@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "nuxt dev --host 127.0.0.1",
-    "build": "nuxt build && cp ../../LICENSE ../../THIRD_PARTY.md .output/",
+    "build": "nuxt build && node ../../scripts/build-selected-face-worker.mjs && cp ../../LICENSE ../../THIRD_PARTY.md .output/",
     "typecheck": "nuxt typecheck",
     "prepare": "nuxt prepare"
   },

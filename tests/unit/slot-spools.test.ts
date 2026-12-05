@@ -11,6 +11,7 @@ import {
   slotBindingKey,
   verifiedSlotBindings,
 } from '../../apps/farm/app/utils/slot-spools.ts'
+import { liveReplayInfo } from '../../apps/farm/app/utils/replay-live.ts'
 import type { SlotAssignment } from '../../apps/farm/app/utils/spool-features-types.ts'
 import type { SpoolItem } from '../../apps/farm/app/utils/spool-library-types.ts'
 
@@ -89,6 +90,38 @@ it('drops the Spoolman level when the mirror is stale or from another Connector'
     activeSlotSpools({ ...input, inventory: [stock('other-connector', 70)] })[0]
       ?.remainingPercent,
   ).toBeUndefined()
+})
+
+it('keeps replay grams unknown without a service-scoped slot assignment', () => {
+  const secondService = stock('connector-fixture', 25)
+  if (!secondService.inventory) throw new Error('missing fixture inventory')
+  secondService.inventory.serviceId = '00000000-0000-4000-8000-000000000022'
+  const secondSpool = secondService.inventory.spools[0]
+  if (!secondSpool) throw new Error('missing fixture spool')
+  secondSpool.remainingGrams = 500
+  const historical = stock('connector-fixture', 0)
+  historical.historical = true
+  const cases = [
+    input,
+    { ...input, inventory: [] },
+    { ...input, now: { wall: 80_000, mono: 70_000 } },
+    { ...input, inventory: [historical] },
+    { ...input, inventory: [stock('other-connector', 0)] },
+    { ...input, farmId: 'another-farm', inventory: [secondService] },
+    { ...input, inventory: [secondService] },
+  ]
+  for (const candidate of cases) {
+    const spools = activeSlotSpools(candidate)
+    const info = liveReplayInfo(
+      row,
+      { kind: 'loading' },
+      false,
+      candidate.now,
+      spools,
+    )
+    expect(spools[0]).not.toHaveProperty('remainingGrams')
+    expect(info.materials[0]).not.toHaveProperty('spoolmanRemainingGrams')
+  }
 })
 
 const open = (

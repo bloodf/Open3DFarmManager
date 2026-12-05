@@ -13,15 +13,15 @@ Issue: [#1128 — Print estimates: map calculator contracts to product integrati
 
 `apps/farm/app/utils/print-calculator/cost.ts` (ported, MIT attribution kept):
 
-| Input | Unit | Source-side meaning |
-| --- | --- | --- |
-| `Material.pricePerKg` | BRL per kg | Filament price; helper computes `pricePerKg / 1000 * grams`. |
-| `Material.grams` | g per print | Filament consumed per print job. |
-| `printMinutes` | min | Print duration; divided by 60 for hours. |
-| `unitsPerPrint` | pieces | Floored to integer, minimum 1. |
-| `printerWatts`, `kwhPrice`, `printerCost`, `lifetimeHours`, `maintenancePerHour`, `laborPerHour`, `packaging` | W, BRL/kWh, BRL, h, BRL/h, BRL/h, BRL/piece | Printer and labor cost terms. |
-| `failurePct`, `taxPct`, `pricing.pct`, `channel.feePct` | percent | Capped/validated by helper. |
-| `channel.feeFixed` | BRL per piece | Fixed channel fee. |
+| Input                                                                                                         | Unit                                        | Source-side meaning                                          |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------ |
+| `Material.pricePerKg`                                                                                         | BRL per kg                                  | Filament price; helper computes `pricePerKg / 1000 * grams`. |
+| `Material.grams`                                                                                              | g per print                                 | Filament consumed per print job.                             |
+| `printMinutes`                                                                                                | min                                         | Print duration; divided by 60 for hours.                     |
+| `unitsPerPrint`                                                                                               | pieces                                      | Floored to integer, minimum 1.                               |
+| `printerWatts`, `kwhPrice`, `printerCost`, `lifetimeHours`, `maintenancePerHour`, `laborPerHour`, `packaging` | W, BRL/kWh, BRL, h, BRL/h, BRL/h, BRL/piece | Printer and labor cost terms.                                |
+| `failurePct`, `taxPct`, `pricing.pct`, `channel.feePct`                                                       | percent                                     | Capped/validated by helper.                                  |
+| `channel.feeFixed`                                                                                            | BRL per piece                               | Fixed channel fee.                                           |
 
 Negative or non-finite numbers are silently clamped to `0` by the helper (`n()`), so a projection must reject bad input **before** calling `calculate`.
 
@@ -53,13 +53,13 @@ Unknown states (no fabricated default; the page shows the reason, pt-BR, and kee
 
 ### Literal mock acceptance (pure function, no network)
 
-| Case | Input (spool / filament) | Expected |
-| --- | --- | --- |
-| A | `price: 130, initial_weight: 1000` / `filament.price: null, weight: 1000` | `ok`, `pricePerKg: 130` |
-| B | `price: null, initial_weight: null` / `filament.price: 120, weight: 500` | `ok`, `pricePerKg: 240` |
-| C | `price: null` / `filament.price: null` | `unknown`, price reason |
-| D | `initial_weight: 0` / `filament.weight: null` | `unknown`, weight reason |
-| E | `price: -1, initial_weight: 1000` | `unknown`, invalid-value reason (helper not called) |
+| Case | Input (spool / filament)                                                  | Expected                                            |
+| ---- | ------------------------------------------------------------------------- | --------------------------------------------------- |
+| A    | `price: 130, initial_weight: 1000` / `filament.price: null, weight: 1000` | `ok`, `pricePerKg: 130`                             |
+| B    | `price: null, initial_weight: null` / `filament.price: 120, weight: 500`  | `ok`, `pricePerKg: 240`                             |
+| C    | `price: null` / `filament.price: null`                                    | `unknown`, price reason                             |
+| D    | `initial_weight: 0` / `filament.weight: null`                             | `unknown`, weight reason                            |
+| E    | `price: -1, initial_weight: 1000`                                         | `unknown`, invalid-value reason (helper not called) |
 
 Exact-file test target: `tests/unit/print-calculator/spool-material.test.ts` (new), importing only `apps/farm/app/utils/print-calculator/spool-material.ts`.
 

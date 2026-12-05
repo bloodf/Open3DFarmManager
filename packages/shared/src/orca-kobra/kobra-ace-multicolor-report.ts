@@ -17,7 +17,12 @@ function modelNumber(value: unknown): number | null {
   if (typeof value !== 'string') return null
   const text = value.trim()
   // Python float accepts decimal strings and underscores between digits.
-  if (!/^[+-]?(?:(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:e[+-]?\d(?:_?\d)*)?)$/i.test(text)) return null
+  if (
+    !/^[+-]?(?:(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:e[+-]?\d(?:_?\d)*)?)$/i.test(
+      text,
+    )
+  )
+    return null
   const number = Number(text.replaceAll('_', ''))
   return Number.isFinite(number) ? number : null
 }
@@ -30,13 +35,24 @@ export function parseMulticolorReport(payload: unknown): KobraMulticolorReport {
   if (!isRecord(payload.data)) return empty
   const rawBoxes = payload.data.multi_color_box
   let boxes: Record<string, unknown>[] = []
-  if (rawBoxes != null && rawBoxes !== false && rawBoxes !== 0 && rawBoxes !== '' && !(isRecord(rawBoxes) && Object.keys(rawBoxes).length === 0)) {
-    if (!Array.isArray(rawBoxes)) throw new TypeError('multi_color_box is not iterable')
+  if (
+    rawBoxes != null &&
+    rawBoxes !== false &&
+    rawBoxes !== 0 &&
+    rawBoxes !== '' &&
+    !(isRecord(rawBoxes) && Object.keys(rawBoxes).length === 0)
+  ) {
+    if (!Array.isArray(rawBoxes))
+      throw new TypeError('multi_color_box is not iterable')
     boxes = rawBoxes.map((box: unknown) => {
       if (isRecord(box)) return { ...box }
       if (Array.isArray(box)) {
         const entries: [string, unknown][] = box.map((entry: unknown) => {
-          if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string') {
+          if (
+            !Array.isArray(entry) ||
+            entry.length !== 2 ||
+            typeof entry[0] !== 'string'
+          ) {
             throw new TypeError('invalid box entry')
           }
           return [entry[0], entry[1]]
@@ -46,5 +62,9 @@ export function parseMulticolorReport(payload: unknown): KobraMulticolorReport {
       throw new TypeError('invalid box')
     })
   }
-  return { failed: false, boxes, head_tools_model: modelNumber(payload.data.head_tools_model) }
+  return {
+    failed: false,
+    boxes,
+    head_tools_model: modelNumber(payload.data.head_tools_model),
+  }
 }

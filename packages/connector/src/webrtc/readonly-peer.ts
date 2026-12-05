@@ -22,12 +22,16 @@ import { BrowserDeviceUuid } from '../../../farm-protocol/src/browser-device-pro
 import { RtcProofInbox, boundRtcApplicationFrame } from './rtc-proof-inbox.ts'
 import {
   ReadonlyRtcSession,
+  RfidOfferNegotiation,
   immutableAdmission,
+  projectReadonlyStatusForSession,
+  type RfidOfferSupport,
   runSynchronous,
   snapshotAssignmentRefs,
   type VerifiedRtcAdmission,
   type GenuineStatusOptions,
 } from './readonly-session.ts'
+import { RFID_OFFERS_PROTOCOL } from '../../../farm-protocol/src/rfid-read-negotiation.ts'
 
 /** Media hooks. Track and channel reservations close before the offer; activate
  * runs only after both RTC role proofs. Fixture hooks grant no camera authority;
@@ -233,6 +237,7 @@ export class ReadonlyConnectorPeer {
   #peer: PeerConnection
   #proof: DataChannel
   #application: DataChannel
+  #rfid: RfidOfferNegotiation
   #status: ReadonlyStatusQueue<PendingStatus>
   #inbox: RtcProofInbox
   #binding: Promise<RtcSessionBinding>
@@ -312,15 +317,30 @@ export class ReadonlyConnectorPeer {
     this.#proof = this.#peer.createDataChannel('readonly-proof-v1', {
       unordered: false,
     })
+    // Genuine status is the only path with the per-session RFID projection, so
+    // only it advertises the exact DCEP token. Label, ordering and stream stay.
+    const advertiseRfid = options.genuineStatus !== undefined
     this.#application = this.#peer.createDataChannel(
       'readonly-fixture-status-v1',
-      { unordered: false },
+      advertiseRfid
+        ? { unordered: false, protocol: RFID_OFFERS_PROTOCOL }
+        : { unordered: false },
+    )
+    // Trust the channel's own reported protocol, not the requested option.
+    this.#rfid = new RfidOfferNegotiation(
+      advertiseRfid ? this.#application.getProtocol() : '',
     )
     this.#status = new ReadonlyStatusQueue<PendingStatus>({
       channel: this.#application,
       write: (frame) =>
         frame.kind === 'genuine'
-          ? (this.#session?.sendGenuineStatus(frame.input) ?? false)
+          ? (this.#session?.sendGenuineStatus(
+              // Recheck acceptance at the final queue write.
+              projectReadonlyStatusForSession(
+                frame.input,
+                this.#rfid.accepted(),
+              ),
+            ) ?? false)
           : (this.#session?.sendStatus() ?? false),
       onTerminal: (reason) => this.close(reason),
     })
@@ -394,6 +414,13 @@ export class ReadonlyConnectorPeer {
         this.close('application-before-proof')
         return
       }
+      // Exact acceptance literal after both proofs; idempotent, no deadline
+      // change, no response and no printer query. Otherwise existing rules.
+      if (
+        typeof raw === 'string' &&
+        this.#rfid.receive(raw, this.#session.snapshot().state === 'verified')
+      )
+        return
       const genuine = this.#options.genuineStatus
       if (
         genuine?.detailSourceFor &&
@@ -636,8 +663,21 @@ export class ReadonlyConnectorPeer {
     return (
       this.current() &&
       this.#application.isOpen() &&
-      this.#status.offer({ kind: 'genuine', input })
+      this.#status.offer({
+        kind: 'genuine',
+        input: projectReadonlyStatusForSession(input, this.#rfid.accepted()),
+      })
     )
+  }
+  /** Actual advisory RFID offer support of this verified peer only. */
+  rfidOfferSupport(): RfidOfferSupport {
+    const verified =
+      !this.#terminal && this.#session?.snapshot().state === 'verified'
+    const support = this.#rfid.support()
+    return Object.freeze({
+      advertised: support.advertised && !this.#terminal,
+      accepted: support.accepted && verified,
+    })
   }
   sendFixtureStatus() {
     return this.#application.isOpen() && this.#status.offer({ kind: 'fixture' })
@@ -657,6 +697,7 @@ export class ReadonlyConnectorPeer {
     }
     clearTimeout(this.#authTimer)
     clearTimeout(this.#lifetimeTimer)
+    this.#rfid?.close()
     this.#detail?.close()
     this.#status.close()
     this.#inbox.close(reason)

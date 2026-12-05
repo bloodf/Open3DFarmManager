@@ -52,7 +52,7 @@
     "@redocly/openapi-core": "2.87.0",
     "@types/node": "24.19.4",
     "@types/ws": "8.18.2",
-    "effect": "4.1.7",
+    "effect": "4.2.0",
     "esbuild": "0.28.2",
     "node-datachannel": "0.33.7",
     "nuxt": "4.7.1",

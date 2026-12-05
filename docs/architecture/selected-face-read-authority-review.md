@@ -50,29 +50,29 @@ No installs, services, simulator/hardware commands, browser runs, integration/ac
 
 All paths below are resolved within the inspected commit.
 
-| Source path | Git blob |
-| --- | --- |
+| Source path                                                                                       | Git blob                                   |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | `apps/farm/server/api/farms/[farmId]/library/versions/[versionId]/selected-face-analysis.post.ts` | `45dbd03c276f2b4c56c267b64dba24bf92aa27fc` |
-| `apps/farm/server/utils/library/routes.ts` | `1ab1560f45970ea06b8a48442d4442ef8110fa75` |
-| `apps/farm/server/services/authenticated-session.ts` | `cf2be5e527980f6e1c3344b479ec1d2d85e3e813` |
-| `apps/farm/server/utils/auth/boundary.ts` | `9f23a5ee6b5733339e31f1d61cfac8719d2e5245` |
-| `apps/farm/server/utils/library/store.ts` | `e6413db1baa5f994cddf44036780ea923bc17de1` |
-| `apps/farm/server/services/printer-assignments.ts` | `ffe1957de17836baa70da892df3df19b55a740a1` |
-| `apps/farm/server/utils/library/selected-face-analysis-route.ts` | `48fca21bbdffc51086d52157399cb67f8b6c16bd` |
-| `apps/farm/server/utils/library/organizer-source.ts` | `26369b4febb235bff286817f1562babee66d83d1` |
-| `apps/farm/server/utils/library/organizer-mesh.ts` | `e9b08ddd85779a1ffff34bda14f51bad7501c82f` |
-| `apps/farm/server/utils/library/mesh-preview-route.ts` | `cfc7d6df7441b5f721eb766aef968f6a92892d93` |
-| `apps/farm/server/utils/library/selected-face-executor.ts` | `e3ecbac3f105351a3247f4f6de1b9732ba3efa00` |
-| `apps/farm/server/utils/library/selected-face-protocol.ts` | `dde10ff284043beaee05d4be00dfd7540edea1fc` |
-| `apps/farm/server/workers/selected-face.worker.ts` | `174199b9869eaf6ecef66c653f266f97a748fc49` |
-| `packages/shared/src/print-file/3mf-mesh-read-model.ts` | `b6cb6d09ec0d6396eef4446234f0187ec2a56d03` |
-| `packages/shared/src/print-file/3mf-plate-model.ts` | `a2a7512ec0350f78034a92fc71b66d68657f0a87` |
-| `packages/shared/src/print-file/library-mesh-selection.ts` | `da872c665488306af2d7579439d9082c9955a097` |
-| `packages/shared/src/print-file/library-selected-face-analysis.ts` | `fd87ca6cc7e85b37ff716dc55d7c6c9de9e106be` |
-| `scripts/build-selected-face-worker.mjs` | `d009ae8703729a6d991562dbdce486bd6570709c` |
-| `apps/farm/package.json` | `b0e1811c95d342c79ec59c3bb205d64de1ff6f4c` |
-| `package.json` | `652aa0b005fa496c438f771aec4596e6e97529b6` |
-| `apps/farm/nuxt.config.ts` | `5d4b9cebf9783f3ec3aee83ce7adc7eb6c21822d` |
+| `apps/farm/server/utils/library/routes.ts`                                                        | `1ab1560f45970ea06b8a48442d4442ef8110fa75` |
+| `apps/farm/server/services/authenticated-session.ts`                                              | `cf2be5e527980f6e1c3344b479ec1d2d85e3e813` |
+| `apps/farm/server/utils/auth/boundary.ts`                                                         | `9f23a5ee6b5733339e31f1d61cfac8719d2e5245` |
+| `apps/farm/server/utils/library/store.ts`                                                         | `e6413db1baa5f994cddf44036780ea923bc17de1` |
+| `apps/farm/server/services/printer-assignments.ts`                                                | `ffe1957de17836baa70da892df3df19b55a740a1` |
+| `apps/farm/server/utils/library/selected-face-analysis-route.ts`                                  | `48fca21bbdffc51086d52157399cb67f8b6c16bd` |
+| `apps/farm/server/utils/library/organizer-source.ts`                                              | `26369b4febb235bff286817f1562babee66d83d1` |
+| `apps/farm/server/utils/library/organizer-mesh.ts`                                                | `e9b08ddd85779a1ffff34bda14f51bad7501c82f` |
+| `apps/farm/server/utils/library/mesh-preview-route.ts`                                            | `cfc7d6df7441b5f721eb766aef968f6a92892d93` |
+| `apps/farm/server/utils/library/selected-face-executor.ts`                                        | `e3ecbac3f105351a3247f4f6de1b9732ba3efa00` |
+| `apps/farm/server/utils/library/selected-face-protocol.ts`                                        | `dde10ff284043beaee05d4be00dfd7540edea1fc` |
+| `apps/farm/server/workers/selected-face.worker.ts`                                                | `174199b9869eaf6ecef66c653f266f97a748fc49` |
+| `packages/shared/src/print-file/3mf-mesh-read-model.ts`                                           | `b6cb6d09ec0d6396eef4446234f0187ec2a56d03` |
+| `packages/shared/src/print-file/3mf-plate-model.ts`                                               | `a2a7512ec0350f78034a92fc71b66d68657f0a87` |
+| `packages/shared/src/print-file/library-mesh-selection.ts`                                        | `da872c665488306af2d7579439d9082c9955a097` |
+| `packages/shared/src/print-file/library-selected-face-analysis.ts`                                | `fd87ca6cc7e85b37ff716dc55d7c6c9de9e106be` |
+| `scripts/build-selected-face-worker.mjs`                                                          | `d009ae8703729a6d991562dbdce486bd6570709c` |
+| `apps/farm/package.json`                                                                          | `b0e1811c95d342c79ec59c3bb205d64de1ff6f4c` |
+| `package.json`                                                                                    | `652aa0b005fa496c438f771aec4596e6e97529b6` |
+| `apps/farm/nuxt.config.ts`                                                                        | `5d4b9cebf9783f3ec3aee83ce7adc7eb6c21822d` |
 
 ## Resource audit
 

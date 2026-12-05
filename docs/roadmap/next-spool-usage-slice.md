@@ -15,11 +15,11 @@ This is one display behavior on an existing read-only endpoint. It creates no re
 
 ## Why this slice
 
-| Candidate | Result |
-| --- | --- |
+| Candidate                                                   | Result                                                                                                                                                                                                                                                                                              |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `statistics-projection.ts` (Spooler Stats tab, `statsData`) | Rejected. Exported from `packages/shared/src/index.ts` and covered only by `tests/unit/orca-ports/statistics-projection.test.ts`; no product caller. Its input is Spooler's `history.json`, which OpenFarm does not store. Wiring it would require a guessed join between that file and the ledger. |
-| `spooler-history-export.ts` | Rejected. Already covered by CSV export on the usage report (`spoolUsageReport`, `format=csv`). Export parity needs its own design. |
-| Period selector on usage summary | Selected. Connected source, existing server validation, no new authority. |
+| `spooler-history-export.ts`                                 | Rejected. Already covered by CSV export on the usage report (`spoolUsageReport`, `format=csv`). Export parity needs its own design.                                                                                                                                                                 |
+| Period selector on usage summary                            | Selected. Connected source, existing server validation, no new authority.                                                                                                                                                                                                                           |
 
 ## Evidence
 

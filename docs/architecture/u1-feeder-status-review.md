@@ -14,13 +14,13 @@ Its `feed_states` merges `filament_feed left`, then `filament_feed right`, and r
 
 A concrete distinguishing input is a true `filament_switch_sensor e0_filament` with no feeder object. Tool detection may be true, but inlet detection remains unknown and the material row has no inlet field. A false feeder value remains false even if a generic sensor says true. Missing channels do not shift later heads into earlier slots.
 
-| Feeder channel value | Material observation | Detail note |
-| --- | --- | --- |
-| Boolean true | Same head, `filamentInlet: true` | Shown |
-| Boolean false | Same head, `filamentInlet: false` | Hidden |
-| Missing or null | Same head, field absent | Hidden |
-| String, number, array or malformed channel | Same head, field absent | Hidden |
-| Generic sensor only | Field absent | Hidden |
+| Feeder channel value                       | Material observation              | Detail note |
+| ------------------------------------------ | --------------------------------- | ----------- |
+| Boolean true                               | Same head, `filamentInlet: true`  | Shown       |
+| Boolean false                              | Same head, `filamentInlet: false` | Hidden      |
+| Missing or null                            | Same head, field absent           | Hidden      |
+| String, number, array or malformed channel | Same head, field absent           | Hidden      |
+| Generic sensor only                        | Field absent                      | Hidden      |
 
 The [view](../../apps/farm/app/utils/orca-u1-materials/view.ts) matches observations by slot key and uses `observation?.filamentInlet === true`. The [component](../../apps/farm/app/components/printer-detail/PrinterDetailMaterials.vue) renders only the resulting true value as “Filamento na entrada da bandeja”. Historical data keeps the existing unavailable message, and other models keep the generic materials component. This is source verification of rendering conditions; no browser rendering or accessibility qualification was performed.
 

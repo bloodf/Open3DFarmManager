@@ -199,6 +199,74 @@ test(
   },
 )
 
+test(
+  'Creality reported duration and tool target reach the RTC snapshot',
+  { timeout: 15000 },
+  async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'creality-collect-'))
+    const simulator = await createCrealitySimulator({
+      state: 1,
+      printProgress: 50,
+      nozzleTemp: 201,
+      bedTemp: 59,
+      nozzleTemp2: 210,
+      bedTemp2: 60,
+      layer: 12,
+      TotalLayer: 100,
+      printJobTime: 120,
+      printLeftTime: 240,
+    })
+    const queue = new TelemetryQueue(join(directory, 'queue'), Date.now())
+    const controller = new AbortController()
+    const f = fixture(['creality'])
+    let notify: (() => void) | undefined
+    const first = new Promise<void>((resolve) => {
+      notify = resolve
+    })
+    const done = collectIntoQueue({
+      config: parseCollectorConfig(configFor(simulator.port)),
+      queue,
+      signal: controller.signal,
+      onDiagnostic() {},
+      onRawObservation(value) {
+        f.setNow(performance.now())
+        f.source.observe(value)
+        notify?.()
+      },
+      onRawUnavailable(value) {
+        f.source.invalidate(value)
+      },
+    })
+    try {
+      await first
+      f.open(performance.now() + 10000)
+      assert.deepEqual(f.received[0]?.printers[0], {
+        printerKey: 'creality',
+        state: 'printing',
+        progress: 0.5,
+        toolTemperatureCelsius: 201,
+        bedTemperatureCelsius: 59,
+        toolTargetsCelsius: [{ tool: 0, target: 210 }],
+        currentLayer: 12,
+        totalLayer: 100,
+        printDuration: 120,
+        estimatedRemainingSeconds: 240,
+        speedModes: ['silent', 'standard', 'sport'],
+        observedAt: f.received[0]?.printers[0]?.observedAt,
+      })
+      // The observation carries no stamp the snapshot source refuses.
+      assert.equal(f.unavailable(), 0)
+    } finally {
+      controller.abort()
+      await done
+      f.source.close()
+      queue.close()
+      await simulator.close()
+      rmSync(directory, { recursive: true, force: true })
+    }
+  },
+)
+
 test('Creality field provenance expires independently and cannot grant controls', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const f = fixture(['creality'], () => [])

@@ -6,6 +6,17 @@ import type { CrealityCollectorConfig } from '../config/creality.ts'
 import type { RawPrinterObservation } from './farm-snapshot-provider.ts'
 import { PrinterState } from '../../../farm-protocol/src/state.ts'
 
+/**
+ * Reported fields that travel in the shared `PrinterState` without a freshness
+ * stamp. The snapshot source accepts stamps only for its own field list and
+ * invalidates the printer on any other key, so these keep the reported value
+ * and never gain one. Absence stays absence: no zero is invented for them.
+ */
+const UNSTAMPED_FIELDS: ReadonlySet<string> = new Set([
+  'printDuration',
+  'toolTargetsCelsius',
+])
+
 /** Partial frames retain only their own evidence within the current epoch. */
 export function createCrealityCollection(input: {
   binding: CrealityCollectorConfig['creality']['printers'][number]
@@ -52,6 +63,10 @@ export function createCrealityCollection(input: {
         ...(report.totalLayer === undefined
           ? {}
           : { totalLayer: report.totalLayer }),
+        // Stock `printJobTime`, in seconds, as the printer reported it.
+        ...(report.printDuration === undefined
+          ? {}
+          : { printDuration: report.printDuration }),
         ...(report.estimatedRemainingSeconds === undefined
           ? {}
           : { estimatedRemainingSeconds: report.estimatedRemainingSeconds }),
@@ -61,6 +76,12 @@ export function createCrealityCollection(input: {
         ...(report.bedTemp === undefined
           ? {}
           : { bedTemperatureCelsius: report.bedTemp }),
+        // The stock frame reports one nozzle target; the shared schema keeps
+        // tool targets. The bed target has no field there and is not restated
+        // as a chamber target.
+        ...(report.nozzleTarget === undefined
+          ? {}
+          : { toolTargetsCelsius: [{ tool: 0, target: report.nozzleTarget }] }),
         ...(report.fans === undefined ? {} : { fans: report.fans }),
         ...(report.light === undefined ? {} : { light: report.light }),
         ...(report.materials === undefined
@@ -70,6 +91,10 @@ export function createCrealityCollection(input: {
       for (const key of Object.keys(delta) as (keyof typeof delta)[]) {
         if (key === 'printerKey') continue
         const incoming = delta[key]
+        if (UNSTAMPED_FIELDS.has(key)) {
+          Object.assign(values, { [key]: incoming })
+          continue
+        }
         if (
           incoming &&
           typeof incoming === 'object' &&
@@ -96,19 +121,21 @@ export function createCrealityCollection(input: {
         }
       }
       if (!values.state || values.progress === undefined) return
+      // Only the stock terminal phase states how the job ended. Idle, a device
+      // error or retained progress proves none of it, so an unproven end keeps
+      // the job open: the history stays available for a later explicit phase
+      // and no outcome is manufactured here.
       const finished =
-        active && report.state && ['idle', 'error'].includes(report.state)
+        active && report.jobPhase
           ? {
-              outcome:
-                report.state === 'error'
-                  ? 'failed'
-                  : values.progress === 1
-                    ? 'completed'
-                    : 'cancelled',
+              outcome: report.jobPhase,
               endedAt: Date.now(),
               ...(values.filename === undefined
                 ? {}
                 : { filename: values.filename }),
+              ...(values.printDuration === undefined
+                ? {}
+                : { printDuration: values.printDuration }),
             }
           : undefined
       if (report.state === 'printing' || report.state === 'paused')

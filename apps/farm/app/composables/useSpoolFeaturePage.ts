@@ -40,7 +40,7 @@ export async function fetchSpools(farmId: string, signal?: AbortSignal) {
       query: { sort: EMPTY_SPOOL_FILTERS.sort },
       retry: 0,
       timeout: 15_000,
-      signal,
+      ...(signal ? { signal } : {}),
     },
   )
   return {
@@ -82,6 +82,7 @@ export function useSpoolFeaturePage(
   const actionError = ref('')
   const guard = createFarmRequestGuard(() => farm.farmId.value)
   let controller = new AbortController()
+  let actionGeneration = 0
 
   async function reload() {
     const id = farm.farmId.value
@@ -118,13 +119,17 @@ export function useSpoolFeaturePage(
     success: string,
     failure: string,
   ): Promise<boolean> {
+    const id = farm.farmId.value
+    const generation = ++actionGeneration
+    const current = () =>
+      generation === actionGeneration && id === farm.farmId.value
     actionError.value = ''
     try {
       await task()
-      statusMessage.value = success
+      if (current()) statusMessage.value = success
       return true
     } catch (cause) {
-      actionError.value = extractApiError(cause, failure).message
+      if (current()) actionError.value = extractApiError(cause, failure).message
       return false
     }
   }
@@ -136,6 +141,7 @@ export function useSpoolFeaturePage(
     farm.farmId,
     (next, prev) => {
       if (next === prev) return
+      actionGeneration++
       controller.abort()
       guard.invalidate()
       loading.value = false
@@ -147,6 +153,7 @@ export function useSpoolFeaturePage(
     { flush: 'sync' },
   )
   onBeforeUnmount(() => {
+    actionGeneration++
     guard.invalidate()
     controller.abort()
   })

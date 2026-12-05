@@ -17,6 +17,15 @@ import {
   ITEM_METADATA_JSON_LIMITS,
   itemMetadataPatchSchema,
 } from './item-metadata.ts'
+import {
+  selectedFaceAnalysis,
+  readSelectedFaceAnalysisBody,
+} from './selected-face-analysis-route.ts'
+import { meshPreview, readMeshPreviewBody } from './mesh-preview-route.ts'
+import {
+  organizerPreview,
+  readOrganizerPreviewBody,
+} from './organizer-preview-route.ts'
 import { libraryRuntime } from './runtime.ts'
 import {
   DEFAULT_TAG_SUGGESTION_LIMIT,
@@ -102,6 +111,9 @@ export type LibraryOperation =
   | 'versions'
   | 'settings'
   | 'settings-update'
+  | 'organize-preview'
+  | 'mesh-preview'
+  | 'selected-face-analysis'
 
 const METHOD: Record<LibraryOperation, string> = {
   'item-metadata': 'GET',
@@ -117,6 +129,9 @@ const METHOD: Record<LibraryOperation, string> = {
   versions: 'GET',
   settings: 'GET',
   'settings-update': 'PUT',
+  'organize-preview': 'POST',
+  'mesh-preview': 'POST',
+  'selected-face-analysis': 'POST',
 }
 const MUTATIONS: LibraryOperation[] = [
   'replay-request',
@@ -124,6 +139,16 @@ const MUTATIONS: LibraryOperation[] = [
   'delete',
   'settings-update',
   'item-metadata-update',
+]
+/**
+ * The previews are reads, but POSTs that spend a bounded server resource:
+ * they keep the mutation origin and encoding boundary.
+ */
+const ORIGIN_CHECKED: LibraryOperation[] = [
+  ...MUTATIONS,
+  'organize-preview',
+  'mesh-preview',
+  'selected-face-analysis',
 ]
 
 const invalid = (message = 'Solicitação inválida.') =>
@@ -341,7 +366,7 @@ function boundary(
 ) {
   if (event.req.method !== METHOD[op])
     throw createError({ status: 405, message: 'Método não permitido.' })
-  if (!MUTATIONS.includes(op)) return
+  if (!ORIGIN_CHECKED.includes(op)) return
   if (!checkMutationOrigin(event.req.headers.get('origin'), origin).ok)
     throw createError({
       status: 403,
@@ -538,12 +563,19 @@ export async function libraryRoutes(
   dependencies?: { auth: AuthRuntime; runtime: LibraryRuntime },
 ) {
   authResponse(event)
+  if (operation === 'selected-face-analysis')
+    event.res.headers.set('Cache-Control', 'private, no-store')
   event.res.headers.set('Referrer-Policy', 'no-referrer')
   event.res.headers.set('X-Content-Type-Options', 'nosniff')
   event.res.headers.set('Vary', 'Cookie')
   const mutation = MUTATIONS.includes(operation)
   const needsVersion =
-    operation === 'get' || operation === 'thumbnail' || operation === 'delete'
+    operation === 'get' ||
+    operation === 'thumbnail' ||
+    operation === 'delete' ||
+    operation === 'organize-preview' ||
+    operation === 'mesh-preview' ||
+    operation === 'selected-face-analysis'
   if (
     !inventoryUuid.test(target.farmId) ||
     (needsVersion &&
@@ -720,6 +752,60 @@ export async function libraryRoutes(
     })
     if (!result.ok) return failure(result.reason, true)
     return { deleted: true, deletedAt: result.deletedAt }
+  }
+
+  if (operation === 'organize-preview') {
+    // Untrusted input fails before the store and before any blob work.
+    const body = await readOrganizerPreviewBody(event.req)
+    const selected = await runtime.store.getVersion({
+      ...authority,
+      versionId: target.versionId!,
+    })
+    // A read: a farm this account is not in stays unknown.
+    if (!selected.ok) return failure(selected.reason, false)
+    return organizerPreview({
+      signal: event.req.signal,
+      blobs: runtime.blobs,
+      version: selected.version,
+      body,
+    })
+  }
+
+  if (operation === 'mesh-preview' || operation === 'selected-face-analysis') {
+    // Untrusted input fails before the store and before any blob work.
+    const parsed =
+      operation === 'mesh-preview'
+        ? ({ operation, body: await readMeshPreviewBody(event.req) } as const)
+        : ({
+            operation,
+            body: await readSelectedFaceAnalysisBody(event.req),
+          } as const)
+    // A read: a farm this account is not in stays unknown, and a foreign or
+    // missing version is the same not-found.
+    const readVersion = async () => {
+      const selected = await runtime.store.getVersion({
+        ...authority,
+        versionId: target.versionId!,
+      })
+      if (!selected.ok) return failure(selected.reason, false)
+      return selected.version
+    }
+    const version = await readVersion()
+    const common = {
+      signal: event.req.signal,
+      blobs: runtime.blobs,
+      version,
+      currentVersion: readVersion,
+    }
+    const result =
+      parsed.operation === 'mesh-preview'
+        ? await meshPreview({ ...common, body: parsed.body })
+        : await selectedFaceAnalysis({ ...common, body: parsed.body })
+    // Geometry of one farm member's session: never stored by any cache.
+    event.res.headers.set('Cache-Control', 'private, no-store')
+    const headers = new Headers(event.res.headers)
+    headers.set('Content-Type', 'application/json; charset=utf-8')
+    return new Response(result.json, { status: result.status, headers })
   }
 
   const result = await runtime.store.getVersion({

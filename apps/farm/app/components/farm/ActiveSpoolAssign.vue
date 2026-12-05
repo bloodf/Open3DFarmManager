@@ -1,31 +1,44 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ActiveSpool } from '../../../../../packages/farm-protocol/src/status.ts'
 import type { PrinterState } from '../../../../../packages/farm-protocol/src/state.ts'
 import {
-  activeSpoolStorageKey,
-  readActiveSpoolAssignments,
   farmSlotLabel,
   farmSlotViews,
   type SlotBinding,
 } from '../../utils/slot-spools.ts'
 import FarmSpool from '../spool-art/FarmSpool.vue'
 import FarmMaterials from '../FarmMaterials.vue'
-import type { SpoolSummary } from '../../../../../packages/farm-protocol/src/inventory.ts'
+import { pickerSpools } from '../../utils/orca-farm-materials/selection.ts'
+import { sameSlots } from '../../utils/spool-form-state.ts'
 import {
-  pickerSpools,
-  selectionChange,
-} from '../../utils/orca-farm-materials/selection.ts'
-import { safeWriteStored, sameSlots } from '../../utils/spool-form-state.ts'
-import {
-  cloneActiveSpoolAssignments,
+  parseActiveSpoolIdEntry,
   planActiveSpoolSave,
 } from '../../utils/active-spool-input.ts'
+import {
+  checkSpoolConfirmation,
+  confirmSpoolDraft,
+  createSpoolDraft,
+  draftMatchesContext,
+  loadActiveSpoolSelection,
+  removeSpoolSelection,
+  repairSpoolDraft,
+  unavailableSpoolSlots,
+  type ActiveSpoolSelection,
+  type SpoolConfirmationBlock,
+  type SpoolConfirmationContext,
+  type SpoolConfirmationDraft,
+  type SpoolStorageFailure,
+} from '../../utils/active-spool-confirmation.ts'
 
 const props = defineProps<{
   activeSpools?: readonly ActiveSpool[]
-  availableSpools?: readonly SpoolSummary[]
   farmId: string
+  /**
+   * Selected farm, authenticated assignment and current inventory service,
+   * read again at confirmation time. Absent context means read only.
+   */
+  spoolContext?: () => SpoolConfirmationContext | null
   bindings?: Readonly<Record<string, SlotBinding | undefined>>
   printerKey: string
   slots: readonly string[]
@@ -35,57 +48,75 @@ const props = defineProps<{
   materials?: PrinterState['materials']
 }>()
 const emit = defineEmits<{
-  change: [payload: Readonly<Record<string, number>>]
+  /** Emitted only after a successful local storage write. */
+  change: [selection: ActiveSpoolSelection]
 }>()
 
-const draft = ref<Record<string, string>>({})
-const errors = ref<Record<string, string>>({})
-const assignments = ref<Record<string, number>>({})
-
-function readStored(): Record<string, number> {
-  return readActiveSpoolAssignments(props.farmId, props.printerKey)
-}
-
-function writeStored(value: Record<string, number>) {
-  try {
-    safeWriteStored(
-      typeof localStorage === 'undefined' ? null : localStorage,
-      activeSpoolStorageKey(props.farmId, props.printerKey),
-      JSON.stringify(value),
-    )
-  } catch {
-    // Storage may be unavailable in this browser context.
-  }
-}
-
-function syncDraft() {
-  const next: Record<string, string> = {}
-  for (const slot of props.slots) {
-    const id = assignments.value[slot]
-    next[slot] = id === undefined ? '' : String(id)
-  }
-  draft.value = next
-}
-
-onMounted(() => {
-  assignments.value = readStored()
-  syncDraft()
-  emit('change', { ...assignments.value })
+const context = computed(() => props.spoolContext?.() ?? null)
+const scopeKey = computed(() => {
+  const scope = context.value?.scope
+  return scope
+    ? [scope.farmId, scope.printerKey, scope.assignmentId, scope.agentId].join(
+        '|',
+      )
+    : ''
 })
+const selection = ref<ActiveSpoolSelection | null>(null)
+const loadFailure = ref<'scope' | 'data' | 'read' | null>(null)
+const drafts = ref<Record<string, SpoolConfirmationDraft>>({})
+const manual = ref<Record<string, string>>({})
+const errors = ref<Record<string, string>>({})
+const notices = ref<Record<string, string>>({})
 
+function storage() {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage
+  } catch {
+    return null
+  }
+}
+
+function load() {
+  drafts.value = {}
+  manual.value = {}
+  errors.value = {}
+  notices.value = {}
+  const scope = context.value?.scope
+  if (!scope) {
+    selection.value = null
+    loadFailure.value = null
+    return
+  }
+  const result = loadActiveSpoolSelection(storage(), scope)
+  selection.value = result.kind === 'ready' ? result.selection : null
+  loadFailure.value = result.kind === 'invalid' ? result.reason : null
+}
+
+function onStorage() {
+  load()
+}
+onMounted(() => {
+  load()
+  window.addEventListener('storage', onStorage)
+})
+onBeforeUnmount(() => window.removeEventListener('storage', onStorage))
+watch(scopeKey, load)
+
+// A farm, view, assignment or service change discards open drafts.
+watch(context, (current) => {
+  for (const [slot, draft] of Object.entries(drafts.value))
+    if (!draftMatchesContext(draft, current)) {
+      dropDraft(slot)
+      notices.value = {
+        ...notices.value,
+        [slot]: 'O contexto mudou. A seleção não confirmada foi descartada.',
+      }
+    }
+})
 watch(
   () => props.slots,
   (slots, previous) => {
-    if (!previous || !sameSlots(slots, previous)) syncDraft()
-  },
-)
-
-watch(
-  () => [props.farmId, props.printerKey] as const,
-  () => {
-    assignments.value = readStored()
-    syncDraft()
-    emit('change', { ...assignments.value })
+    if (previous && !sameSlots(slots, previous)) manual.value = {}
   },
 )
 
@@ -97,66 +128,206 @@ const spools = computed(
       ).map((v) => [v.key, v]),
     ),
 )
-
 function fractionOf(slot: string): number | null {
   const level = spools.value.get(slot)?.level
   return level?.kind === 'known' ? level.fraction : null
 }
 
 const disabled = computed(
-  () => props.busy === true || props.moonrakerManaged === true,
+  () =>
+    props.busy === true ||
+    props.moonrakerManaged === true ||
+    !context.value?.live ||
+    (!selection.value &&
+      (loadFailure.value === null || loadFailure.value === 'read')),
+)
+const currentService = computed(() => {
+  const service = context.value?.service
+  return service?.kind === 'current' ? service : null
+})
+const options = computed(() => pickerSpools(currentService.value?.spools ?? []))
+const supportedSlots = computed(() => context.value?.slots ?? [])
+const unavailableSlots = computed(() =>
+  unavailableSpoolSlots(selection.value, supportedSlots.value),
+)
+// Repair can validate only a new choice; no old selection is trusted.
+const guardSelection = computed(
+  () =>
+    selection.value ??
+    (loadFailure.value && context.value
+      ? { scope: context.value.scope, confirmed: {}, unconfirmed: {} }
+      : null),
 )
 
-const options = computed(() => pickerSpools(props.availableSpools ?? []))
-function pick(slot: string, event: Event) {
-  if (
-    disabled.value ||
-    !props.availableSpools ||
-    !(event.target instanceof HTMLSelectElement)
+/** Spool id shown for a slot: draft first, then saved selections. */
+function shownId(slot: string): number | undefined {
+  return (
+    drafts.value[slot]?.spoolId ??
+    selection.value?.confirmed[slot]?.spoolId ??
+    selection.value?.unconfirmed[slot]
   )
-    return
-  const result = selectionChange(
-    slot,
-    event.target.value,
-    assignments.value,
-    options.value,
+}
+function usedElsewhere(slot: string, spoolId: number) {
+  return props.slots.some(
+    (other) => other !== slot && shownId(other) === spoolId,
   )
-  if (result.kind !== 'ok') {
-    errors.value[slot] = 'Bobina indisponível ou já atribuída a outra bandeja.'
-    event.target.value = String(assignments.value[slot] ?? '')
-    return
-  }
-  delete errors.value[slot]
-  assignments.value = result.assignments
-  writeStored(result.assignments)
-  syncDraft()
-  emit('change', { ...result.assignments })
+}
+function confirmedElsewhere(slot: string): boolean {
+  const binding = selection.value?.confirmed[slot]
+  return (
+    !!binding &&
+    (!currentService.value ||
+      binding.serviceId !== currentService.value.serviceId)
+  )
+}
+function hasSaved(slot: string) {
+  return (
+    !!selection.value &&
+    (slot in selection.value.confirmed || slot in selection.value.unconfirmed)
+  )
 }
 
-function save(slot: string) {
+function dropDraft(slot: string) {
+  drafts.value = Object.fromEntries(
+    Object.entries(drafts.value).filter(([key]) => key !== slot),
+  )
+}
+function clearMessages(slot: string) {
+  const keep = ([key]: [string, string]) => key !== slot
+  errors.value = Object.fromEntries(Object.entries(errors.value).filter(keep))
+  notices.value = Object.fromEntries(Object.entries(notices.value).filter(keep))
+}
+function setDraft(slot: string, spoolId: number) {
+  const current = context.value
+  if (!current || disabled.value) return
+  clearMessages(slot)
+  drafts.value = {
+    ...drafts.value,
+    [slot]: createSpoolDraft(current, slot, spoolId),
+  }
+}
+
+const blockMessages: Record<SpoolConfirmationBlock, string> = {
+  context: 'O contexto mudou. Selecione a bobina novamente.',
+  observation:
+    'Confirmação indisponível sem dados atuais e conexão direta com a impressora.',
+  moonraker: 'A bobina ativa é gerenciada pelo Spoolman no Moonraker.',
+  service: 'Serviço de bobinas indisponível ou diferente do selecionado.',
+  slot: 'Esta bandeja não está informada pela impressora agora.',
+  absent:
+    'Bobina fora do inventário atual. Não é possível confirmá-la agora; a seleção foi mantida.',
+  duplicate:
+    'O inventário informa esta bobina mais de uma vez. Não é possível confirmá-la.',
+  archived: 'Bobina arquivada não pode ser confirmada.',
+  assigned: 'Esta bobina já está atribuída a outra bandeja.',
+}
+const failureMessages: Record<SpoolStorageFailure, string> = {
+  write:
+    'Não foi possível salvar neste navegador. A bobina continua sem confirmação.',
+  read: 'Armazenamento do navegador indisponível. Nada foi salvo.',
+  data: 'A seleção salva neste navegador está ilegível. Nada foi salvo.',
+  scope: 'A seleção salva pertence a outra impressora ou atribuição.',
+}
+
+function blockReason(slot: string): SpoolConfirmationBlock | null {
+  const draft = drafts.value[slot]
+  if (!draft) return null
+  const check = checkSpoolConfirmation(
+    draft,
+    context.value,
+    guardSelection.value,
+  )
+  return check.kind === 'blocked' ? check.reason : null
+}
+
+function pick(slot: string, event: Event) {
+  if (disabled.value || !(event.target instanceof HTMLSelectElement)) return
+  const entry = parseActiveSpoolIdEntry(event.target.value)
+  if (entry.kind === 'id') setDraft(slot, entry.id)
+  else {
+    dropDraft(slot)
+    clearMessages(slot)
+  }
+}
+
+function draftManual(slot: string) {
   const plan = planActiveSpoolSave({
-    assignments: assignments.value,
+    assignments: {},
     slot,
-    raw: draft.value[slot],
+    raw: manual.value[slot],
     disabled: disabled.value,
   })
   if (plan.kind === 'blocked') return
-  if (
-    plan.kind === 'refused' ||
-    (plan.kind === 'assigned' &&
-      Object.entries(assignments.value).some(
-        ([key, value]) => key !== slot && value === plan.id,
-      ))
-  ) {
-    errors.value[slot] =
-      'Identificador inválido ou bobina já atribuída a outra bandeja.'
+  if (plan.kind === 'refused') {
+    errors.value = {
+      ...errors.value,
+      [slot]: 'Identificador inválido. Use um número inteiro positivo.',
+    }
     return
   }
-  delete errors.value[slot]
-  assignments.value = plan.assignments
-  writeStored(plan.assignments)
-  syncDraft()
-  emit('change', cloneActiveSpoolAssignments(plan.assignments))
+  if (plan.kind === 'cleared') {
+    dropDraft(slot)
+    clearMessages(slot)
+    return
+  }
+  setDraft(slot, plan.id)
+}
+
+function confirm(slot: string, repair = false) {
+  const draft = drafts.value[slot]
+  if (!draft) return
+  // Read the context again now: it may have changed since the last render.
+  const input = {
+    storage: storage(),
+    draft,
+    context: props.spoolContext?.() ?? null,
+    selection: selection.value,
+  }
+  const outcome = repair ? repairSpoolDraft(input) : confirmSpoolDraft(input)
+  if (outcome.kind === 'blocked') {
+    errors.value = { ...errors.value, [slot]: blockMessages[outcome.reason] }
+    return
+  }
+  if (outcome.kind === 'failed') {
+    errors.value = { ...errors.value, [slot]: failureMessages[outcome.reason] }
+    if (outcome.reason === 'scope' || outcome.reason === 'data') {
+      loadFailure.value = outcome.reason
+      selection.value = null
+    }
+    return
+  }
+  selection.value = outcome.selection
+  loadFailure.value = null
+  dropDraft(slot)
+  clearMessages(slot)
+  notices.value = {
+    ...notices.value,
+    [slot]: 'Bobina confirmada nesta bandeja.',
+  }
+  emit('change', outcome.selection)
+}
+
+function remove(slot: string) {
+  const current = selection.value
+  const scope = context.value?.scope
+  if (!current || !scope) return
+  const outcome = removeSpoolSelection({
+    storage: storage(),
+    selection: current,
+    scope,
+    slot,
+  })
+  if (outcome.kind === 'failed') {
+    errors.value = { ...errors.value, [slot]: failureMessages[outcome.reason] }
+    return
+  }
+  selection.value = outcome.selection
+  loadFailure.value = null
+  dropDraft(slot)
+  clearMessages(slot)
+  manual.value = { ...manual.value, [slot]: '' }
+  notices.value = { ...notices.value, [slot]: 'Associação removida.' }
+  emit('change', outcome.selection)
 }
 </script>
 
@@ -172,17 +343,20 @@ function save(slot: string) {
       >
       <select
         :id="`pick-${printerKey}-${slotKey}`"
-        :value="assignments[slotKey] ?? ''"
-        :disabled="disabled || !availableSpools"
+        :value="shownId(slotKey) ?? ''"
+        :disabled="
+          disabled || !currentService || !supportedSlots.includes(slotKey)
+        "
+        :aria-describedby="`spool-state-${printerKey}-${slotKey}`"
         @change="pick(slotKey, $event)"
       >
         <option value="">Nenhuma bobina</option>
         <option
           v-if="
-            assignments[slotKey] &&
-            !options.some((s) => s.spoolId === assignments[slotKey])
+            shownId(slotKey) &&
+            !options.some((s) => s.spoolId === shownId(slotKey))
           "
-          :value="assignments[slotKey]"
+          :value="shownId(slotKey)"
           disabled
         >
           Bobina selecionada indisponível
@@ -191,11 +365,7 @@ function save(slot: string) {
           v-for="spool in options"
           :key="spool.spoolId"
           :value="spool.spoolId"
-          :disabled="
-            Object.entries(assignments).some(
-              ([key, id]) => key !== slotKey && id === spool.spoolId,
-            )
-          "
+          :disabled="usedElsewhere(slotKey, spool.spoolId)"
         >
           {{ spool.name || spool.material || 'Bobina' }} #{{ spool.spoolId }} ·
           {{ spool.colorHex ? `#${spool.colorHex}` : 'Cor não informada' }} ·
@@ -206,19 +376,7 @@ function save(slot: string) {
           }}
         </option>
       </select>
-      <p
-        v-if="
-          assignments[slotKey] &&
-          Object.entries(assignments).some(
-            ([key, id]) => key !== slotKey && id === assignments[slotKey],
-          )
-        "
-        role="status"
-      >
-        Esta bobina também está atribuída a outra bandeja.
-      </p>
-      <p v-if="errors[slotKey]" role="alert">{{ errors[slotKey] }}</p>
-      <p v-if="!availableSpools">Inventário de bobinas indisponível.</p>
+      <p v-if="!currentService">Inventário de bobinas indisponível.</p>
       <p v-else-if="!options.length">
         Nenhuma bobina disponível no inventário.
       </p>
@@ -234,11 +392,23 @@ function save(slot: string) {
       manual fica desligada enquanto essa fonte estiver disponível.
     </p>
     <p v-else>
-      Informe o id da bobina no Spoolman para cada ferramenta ou bandeja AMS. A
-      escolha permanece após reiniciar.
+      Escolha ou informe o id da bobina no Spoolman e confirme cada bandeja. A
+      seleção só vale depois de confirmada no serviço atual e não envia comandos
+      à impressora.
+    </p>
+    <p v-if="currentService">
+      Serviço de bobinas atual:
+      <span class="opaque">{{ currentService.serviceId.slice(0, 8) }}</span>
+    </p>
+    <p v-if="loadFailure" role="alert">
+      {{
+        loadFailure === 'read'
+          ? 'Armazenamento do navegador indisponível. As bobinas salvas não podem ser lidas nem confirmadas.'
+          : 'A seleção salva neste navegador está ilegível ou pertence a outra atribuição. Escolha novamente uma bobina e use “Corrigir seleção salva e confirmar”. Isso substitui todas as associações antigas neste navegador.'
+      }}
     </p>
     <ul>
-      <li v-for="slot in slots" :key="slot">
+      <li v-for="slot in supportedSlots" :key="slot">
         <FarmSpool
           announce-level
           v-if="spools.get(slot)"
@@ -257,24 +427,98 @@ function save(slot: string) {
         </label>
         <input
           :id="`spool-slot-${printerKey}-${slot}`"
-          v-model="draft[slot]"
+          v-model="manual[slot]"
           type="text"
           inputmode="numeric"
           pattern="[0-9]*"
           maxlength="15"
           autocomplete="off"
           :disabled="disabled"
-          :aria-describedby="`spool-slot-help-${printerKey}`"
+          :aria-describedby="`spool-slot-help-${printerKey} spool-state-${printerKey}-${slot}`"
         />
-        <span v-if="errors[slot]" role="alert">{{ errors[slot] }}</span>
-        <button type="button" :disabled="disabled" @click="save(slot)">
-          Salvar
+        <button type="button" :disabled="disabled" @click="draftManual(slot)">
+          Selecionar
         </button>
+        <p :id="`spool-state-${printerKey}-${slot}`">
+          <template v-if="drafts[slot]">
+            Bobina #{{ drafts[slot]?.spoolId }} selecionada, ainda não
+            confirmada.
+          </template>
+          <template v-else-if="selection?.confirmed[slot]">
+            Bobina #{{ selection?.confirmed[slot]?.spoolId }} confirmada no
+            serviço
+            <span class="opaque">{{
+              selection?.confirmed[slot]?.serviceId.slice(0, 8)
+            }}</span>.
+            <template v-if="confirmedElsewhere(slot)">
+              O serviço atual é outro ou está indisponível. Confirme a bobina no
+              serviço atual.
+            </template>
+          </template>
+          <template v-else-if="selection?.unconfirmed[slot]">
+            Bobina #{{ selection?.unconfirmed[slot] }} sem confirmação. Confirme
+            a bobina no serviço atual.
+          </template>
+          <template v-else>Nenhuma bobina confirmada.</template>
+        </p>
+        <button
+          v-if="
+            !drafts[slot] &&
+            (selection?.unconfirmed[slot] || confirmedElsewhere(slot))
+          "
+          type="button"
+          :disabled="disabled || !currentService"
+          @click="setDraft(slot, shownId(slot) ?? 0)"
+        >
+          Selecionar novamente para confirmar
+        </button>
+        <button
+          v-if="drafts[slot]"
+          type="button"
+          :disabled="disabled || blockReason(slot) !== null"
+          :aria-describedby="`spool-block-${printerKey}-${slot}`"
+          @click="confirm(slot, loadFailure !== null)"
+        >
+          {{
+            loadFailure
+              ? 'Corrigir seleção salva e confirmar'
+              : 'Confirmar bobina nesta bandeja'
+          }}
+        </button>
+        <span
+          v-if="drafts[slot] && blockReason(slot)"
+          :id="`spool-block-${printerKey}-${slot}`"
+          role="status"
+        >
+          {{ blockMessages[blockReason(slot) ?? 'context'] }}
+        </span>
+        <button v-if="hasSaved(slot)" type="button" @click="remove(slot)">
+          Remover associação
+        </button>
+        <span v-if="errors[slot]" role="alert">{{ errors[slot] }}</span>
+        <span v-else-if="notices[slot]" role="status">{{ notices[slot] }}</span>
+      </li>
+      <li v-for="slot in unavailableSlots" :key="`saved-${slot}`">
+        <p>
+          Seleção salva indisponível: {{ farmSlotLabel(slot) }} · Bobina #{{
+            shownId(slot)
+          }}. Sem confirmação no contexto atual. Esta bandeja não está informada
+          pela impressora agora.
+        </p>
+        <button
+          type="button"
+          :aria-label="`Remover associação salva de ${farmSlotLabel(slot)}`"
+          @click="remove(slot)"
+        >
+          Remover associação
+        </button>
+        <span v-if="errors[slot]" role="alert">{{ errors[slot] }}</span>
       </li>
     </ul>
     <p :id="`spool-slot-help-${printerKey}`">
-      Use o identificador numérico da bobina no Spoolman. Deixe em branco para
-      remover a associação.
+      Use o identificador numérico da bobina no Spoolman. Somente bobinas
+      presentes no inventário atual podem ser confirmadas. Remover a associação
+      vale apenas neste navegador.
     </p>
   </section>
 </template>

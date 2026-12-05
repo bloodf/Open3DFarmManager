@@ -12,6 +12,7 @@ import { MachineProfile } from './machine-profile.ts'
 import {
   isWellFormedJsonString,
   PRINTER_STRING_MAX_UNITS,
+  REFUSAL_TEXT_PATTERN,
 } from './string-bounds.ts'
 
 export const ToolHeaters = z
@@ -56,6 +57,70 @@ const LocalWebUiOrigin = z
   }, 'Expected a credential-free local web UI origin')
 
 export { firmwareUpdateAvailable } from './firmware.ts'
+
+/**
+ * Original RFID identity fields, as one printer reported them, kept beside the
+ * display `rfid.tag`. Provenance is the field name; the literal keeps the
+ * reported spelling (case, separators, byte array). An observation only: it
+ * identifies no Spoolman spool, assigns nothing and feeds no command.
+ */
+export const RFID_EVIDENCE_MAX_FIELDS = 3
+/** 64 hex digits: the display tag bound. */
+export const RFID_EVIDENCE_MAX_TEXT = 64
+/** 32 bytes print as 64 hex digits, the display tag bound. */
+export const RFID_EVIDENCE_MAX_BYTES = 32
+
+const BambuTagLiteral = z
+  .string()
+  .regex(/^[0-9a-fA-F]{8,64}$/)
+  .refine((value) => !/^0+$/.test(value), 'All-zero tag is no identity')
+const CardUidText = z
+  .string()
+  .min(1)
+  .max(RFID_EVIDENCE_MAX_TEXT)
+  .refine(
+    (value) =>
+      REFUSAL_TEXT_PATTERN.test(value) && isWellFormedJsonString(value),
+    'Invalid card UID text',
+  )
+const CardUidBytes = z
+  .array(z.number().int().min(0).max(255))
+  .min(1)
+  .max(RFID_EVIDENCE_MAX_BYTES)
+  .refine((bytes) => bytes.some((byte) => byte !== 0), 'All-zero card UID')
+
+export const RfidEvidenceIdentity = z.discriminatedUnion('field', [
+  z.strictObject({ field: z.literal('tray_uuid'), literal: BambuTagLiteral }),
+  z.strictObject({ field: z.literal('tag_uid'), literal: BambuTagLiteral }),
+  z.strictObject({
+    field: z.literal('CARD_UID'),
+    literal: z.union([CardUidText, CardUidBytes]),
+    /** Physical U1 toolhead 0..3, never a logical filament index. */
+    physicalHead: z.number().int().min(0).max(3),
+  }),
+])
+export type RfidEvidenceIdentity = z.infer<typeof RfidEvidenceIdentity>
+
+export const RfidEvidence = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('observed'),
+    identities: z
+      .array(RfidEvidenceIdentity)
+      .min(1)
+      .max(RFID_EVIDENCE_MAX_FIELDS)
+      .refine(
+        (items) =>
+          new Set(items.map((item) => item.field)).size === items.length,
+        'Duplicate identity field',
+      ),
+  }),
+  /** A reported field could not be kept whole: no identity is offered. */
+  z.strictObject({
+    kind: z.literal('unavailable'),
+    reason: z.enum(['malformed', 'oversized']),
+  }),
+])
+export type RfidEvidence = z.infer<typeof RfidEvidence>
 
 function printerStateSchema(legacy: boolean) {
   const text = (max: number, min = 0, wireMax = PRINTER_STRING_MAX_UNITS) => {
@@ -226,6 +291,10 @@ function printerStateSchema(legacy: boolean) {
                 sku: text(64).optional(),
               })
               .optional(),
+            rfidEvidence: RfidEvidence.optional(),
+            // Filament seen at the tray's feeder inlet, as the printer reports
+            // it. An observation only: it proves no loaded or unloaded state.
+            filamentInlet: z.boolean().optional(),
             filamentDiameterMm: z.number().finite().positive().optional(),
             filamentDensityGramsPerCm3: z
               .number()

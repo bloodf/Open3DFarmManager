@@ -71,6 +71,7 @@ test('coalesces updates, rejects an invalidated traversal, refetches and closes 
     2,
   ])
   expect(provider.snapshot().kind).toBe('observed')
+  expect(provider.snapshot().qualification.kind).toBe('observed-exhaustive')
   const options = request.mock.calls[0]![1]
   expect(options).toMatchObject({
     method: 'GET',
@@ -129,6 +130,7 @@ test.each(['close', 'abort'])(
     await vi.advanceTimersByTimeAsync(60_000)
     expect(snapshots).toEqual(['observed', 'stale'])
     expect(provider.snapshot().kind).toBe('stale')
+    expect(provider.snapshot().qualification.kind).toBe('unavailable')
     expect(request).toHaveBeenCalledTimes(1)
     expect(socket.listenerCount('message')).toBe(0)
     expect(vi.getTimerCount()).toBe(0)

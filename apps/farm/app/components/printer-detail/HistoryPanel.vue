@@ -105,7 +105,11 @@ const totalRows = computed(() => [
                   <td class="history-filename">{{ row.filename }}</td>
                   <td>{{ row.outcome }}</td>
                   <td>{{ row.ended }}</td>
-                  <td>{{ row.duration }}</td>
+                  <td>
+                    {{ row.duration }}<br /><span :aria-label="row.filament">{{
+                      row.filament
+                    }}</span>
+                  </td>
                   <td>{{ row.sourceLabel }}</td>
                   <td>
                     <a

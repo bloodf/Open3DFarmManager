@@ -13,6 +13,7 @@ import { useRoute } from 'vue-router'
 import ConfigEditorPanel from '../../components/printer-detail/ConfigEditorPanel.vue'
 import { vendorDetailCatalog } from '../../utils/compatibility/detail-panels.ts'
 import FileManagerPanel from '../../components/printer-detail/FileManagerPanel.vue'
+import KobraFilePicker from '../../components/printer-detail/KobraFilePicker.vue'
 import FarmSpool from '../../components/spool-art/FarmSpool.vue'
 import ResinLedgerPanel from '../../components/resin/ResinLedgerPanel.vue'
 import PowerPanel from '../../components/printer-detail/PowerPanel.vue'
@@ -40,10 +41,17 @@ import {
 } from '../../utils/farm-control.ts'
 import { printableFile } from '../../utils/files-view.ts'
 import {
+  contextKey,
+  createKobraFilePicker,
+  watchKobraFilePickerContext,
+  type KobraFilePickerContext,
+} from '../../utils/kobra-file-picker.ts'
+import {
   kobraXCandidates,
   kobraXInputs,
   kobraXMapping,
 } from '../../utils/kobra-x-inputs.ts'
+import { filePickerBinding } from '../../utils/moonraker-file-picker-availability.ts'
 import { activeSlotSpools, farmSlotViews } from '../../utils/slot-spools.ts'
 import { filamentLoadArgs } from '../../utils/filament-load.ts'
 import { extendedLabel } from '../../utils/farm-control-extended.ts'
@@ -662,6 +670,10 @@ const outputs = computed(() => {
 const powerAvailability = computed(() => availability('power'))
 const serviceAvailability = computed(() => availability('service'))
 const timelapseAvailability = computed(() => availability('timelapse'))
+const pauseAvailability = computed(() => availability('pause'))
+const homeAvailability = computed(() => availability('home'))
+const fanAvailability = computed(() => availability('set_fan'))
+const lightAvailability = computed(() => availability('set_light'))
 type Transfer =
   { kind: 'idle' } | { kind: 'busy' | 'done' | 'error'; message: string }
 const transfer = shallowRef<Transfer>({ kind: 'idle' })
@@ -671,7 +683,83 @@ function clearPlayback() {
   if (playback.value) URL.revokeObjectURL(playback.value.url)
   playback.value = undefined
 }
+// Kobra local file picker: an explicit, read-only listing beside the manual
+// name. Selecting only fills the text box; starting stays the signed action.
+const kobraPicker = createKobraFilePicker({
+  connect(context, signal) {
+    const current = row.value
+    if (
+      !current ||
+      contextKey(kobraPickerContext.value) !== contextKey(context) ||
+      current.assignment.printerKey !== context.printerKey
+    )
+      return Promise.reject(Error('Unavailable'))
+    return connectFiles(current, signal)
+  },
+  changed(next) {
+    kobraPickerState.value = next
+  },
+  pickerFileRemoved(name) {
+    if (printFile.value === name) printFile.value = ''
+  },
+})
+const kobraPickerState = shallowRef(kobraPicker.state)
+const pickerBinding = computed(() =>
+  filePickerBinding({
+    frame: detailFrame.value,
+    printerKey: printerKey.value,
+    live: live.value,
+  }),
+)
+const kobraPickerContext = computed<KobraFilePickerContext | null>(() => {
+  const current = ready.value
+  const keys = current?.keys
+  const assignment = row.value?.assignment
+  if (
+    !current?.scope ||
+    keys?.kind !== 'available' ||
+    !assignment ||
+    row.value?.connection !== 'authenticated' ||
+    !pauseEnabled.value ||
+    !pickerBinding.value
+  )
+    return null
+  return {
+    farmId: current.scope.farmId,
+    assignmentId: assignment.assignmentId,
+    agentId: assignment.agentId,
+    printerKey: assignment.printerKey,
+    keyId: keys.selected,
+  }
+})
+const kobraListAvailability = computed(() => availability('start_print'))
+watchKobraFilePickerContext({
+  picker: kobraPicker,
+  context: () => kobraPickerContext.value,
+  available: () => kobraListAvailability.value.available,
+  identityChanged() {
+    // A previous printer's name or mapping must never start another's file.
+    printFile.value = ''
+    kobraInputCount.value = 1
+    kobraInputs.value = ['', '', '', '', '', '', '']
+  },
+})
+watch(printFile, (value) => kobraPicker.manualInput(value))
+const canListKobraFiles = computed(
+  () =>
+    !!kobraPickerContext.value &&
+    kobraListAvailability.value.available &&
+    !commandInFlight.value,
+)
+function refreshKobraFiles() {
+  if (canListKobraFiles.value) void kobraPicker.refresh()
+}
+function selectKobraFile(name: string) {
+  const selected = kobraPicker.select(name, printFile.value)
+  if (selected !== undefined) printFile.value = selected
+}
 onBeforeUnmount(() => {
+  kobraPicker.dispose()
   transferAbort?.abort()
   clearPlayback()
   queryAbort?.abort()
@@ -1151,10 +1239,26 @@ watch(
         />
       </template>
     </PrinterDetailDashboard>
+    <p
+      v-if="
+        vendorCatalog &&
+        state?.controls?.includes('pause') &&
+        !pauseAvailability.available
+      "
+      :id="`detail-control-help-${printerKey}-pause`"
+      class="control-help"
+    >
+      {{ pauseAvailability.reason }}
+    </p>
     <Button
       v-if="vendorCatalog && state?.controls?.includes('pause')"
       class="pause-button"
       :disabled="!availability('pause').available || commandInFlight"
+      :aria-describedby="
+        !pauseAvailability.available
+          ? `detail-control-help-${printerKey}-pause`
+          : undefined
+      "
       @click="(event: Event) => control('pause', event)"
     >
       Pausar impressão
@@ -1171,11 +1275,27 @@ watch(
       <p v-if="vendorFrame.detail.print?.progress !== undefined">
         Progresso: {{ Math.round(vendorFrame.detail.print.progress * 100) }}%
       </p>
+      <p
+        v-if="
+          vendorFrame.vendor === 'creality' &&
+          state?.controls?.includes('home') &&
+          !homeAvailability.available
+        "
+        :id="`detail-control-help-${printerKey}-home`"
+        class="control-help"
+      >
+        {{ homeAvailability.reason }}
+      </p>
       <Button
         v-if="
           vendorFrame.vendor === 'creality' && state?.controls?.includes('home')
         "
         :disabled="!availability('home').available || commandInFlight"
+        :aria-describedby="
+          !homeAvailability.available
+            ? `detail-control-help-${printerKey}-home`
+            : undefined
+        "
         @click="
           (event: Event) => control('home', event, { axes: ['x', 'y', 'z'] })
         "
@@ -1187,6 +1307,19 @@ watch(
         class="print-form"
         @submit.prevent="startStoredFile"
       >
+        <KobraFilePicker
+          v-if="vendorFrame.vendor === 'kobra-x'"
+          :id-prefix="`detail-kobra-files-${printerKey}`"
+          :state="kobraPickerState"
+          :can-refresh="canListKobraFiles"
+          :refresh-reason="
+            kobraListAvailability.available
+              ? undefined
+              : kobraListAvailability.reason
+          "
+          @select="selectKobraFile"
+          @refresh="refreshKobraFiles"
+        />
         <label for="detail-print-file">Nome do arquivo na impressora</label>
         <input
           id="detail-print-file"
@@ -1329,6 +1462,15 @@ watch(
       </fieldset>
       <template v-if="vendorFrame.detail.fans?.length">
         <h2>Ventoinhas</h2>
+        <p
+          v-if="
+            state?.controls?.includes('set_fan') && !fanAvailability.available
+          "
+          :id="`detail-control-help-${printerKey}-set_fan`"
+          class="control-help"
+        >
+          {{ fanAvailability.reason }}
+        </p>
         <div v-for="fan in vendorFrame.detail.fans" :key="fan.name">
           <p>
             {{
@@ -1342,6 +1484,11 @@ watch(
           <Button
             v-if="state?.controls?.includes('set_fan')"
             :disabled="!availability('set_fan').available || commandInFlight"
+            :aria-describedby="
+              !fanAvailability.available
+                ? `detail-control-help-${printerKey}-set_fan`
+                : undefined
+            "
             @click="
               (event: Event) => setFan(fan.name, fan.speed > 0 ? 0 : 100, event)
             "
@@ -1357,9 +1504,24 @@ watch(
         <p>
           {{ vendorFrame.detail.lights[0]?.white ? 'Ligada' : 'Desligada' }}
         </p>
+        <p
+          v-if="
+            state?.controls?.includes('set_light') &&
+            !lightAvailability.available
+          "
+          :id="`detail-control-help-${printerKey}-set_light`"
+          class="control-help"
+        >
+          {{ lightAvailability.reason }}
+        </p>
         <Button
           v-if="state?.controls?.includes('set_light')"
           :disabled="!availability('set_light').available || commandInFlight"
+          :aria-describedby="
+            !lightAvailability.available
+              ? `detail-control-help-${printerKey}-set_light`
+              : undefined
+          "
           @click="
             (event: Event) =>
               control('set_light', event, {
@@ -1387,6 +1549,47 @@ watch(
         "
       />
     </section>
+
+    <form
+      v-if="
+        row &&
+        pickerBinding === 'moonraker' &&
+        state?.controls?.includes('start_print')
+      "
+      aria-label="Iniciar arquivo armazenado"
+      class="panel print-form"
+      @submit.prevent="startStoredFile"
+    >
+      <KobraFilePicker
+        :id-prefix="`detail-moonraker-files-${printerKey}`"
+        :state="kobraPickerState"
+        :can-refresh="canListKobraFiles"
+        :refresh-reason="
+          kobraListAvailability.available
+            ? undefined
+            : kobraListAvailability.reason
+        "
+        @select="selectKobraFile"
+        @refresh="refreshKobraFiles"
+      />
+      <label for="detail-print-file">Nome do arquivo na impressora</label>
+      <input
+        id="detail-print-file"
+        v-model.trim="printFile"
+        required
+        maxlength="255"
+      />
+      <Button
+        type="submit"
+        :disabled="
+          !availability('start_print').available ||
+          commandInFlight ||
+          !canStartStoredFile
+        "
+      >
+        Iniciar impressão
+      </Button>
+    </form>
 
     <PrinterDetailMaterials
       v-if="!vendorHasMaterials || row?.observation?.historical || age?.stale"
@@ -1649,6 +1852,11 @@ watch(
 }
 .printer-page :deep(.tabs) {
   margin: 0;
+}
+.control-help {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.9em;
 }
 .pause-button {
   justify-self: start;

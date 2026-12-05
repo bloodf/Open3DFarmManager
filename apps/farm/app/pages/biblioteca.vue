@@ -17,6 +17,8 @@ import LibraryDetail from '../components/library/LibraryDetail.vue'
 import LibraryMetadata from '../components/library/LibraryMetadata.vue'
 import LibraryStorage from '../components/library/LibraryStorage.vue'
 import LibraryUpload from '../components/library/LibraryUpload.vue'
+import OrganizerPreview from '../components/library/OrganizerPreview.vue'
+import type { PreviewContext } from '../utils/library-organizer-preview.ts'
 import {
   compatibleWith,
   emptyFilters,
@@ -93,6 +95,9 @@ const status = ref('')
 const detailOpen = ref(false)
 const detailItem = ref<LibraryItem | null>(null)
 const showUpload = ref(false)
+/** Version chosen for the organizer preview, captured at selection time. */
+const preview = ref<{ context: PreviewContext; label: string } | null>(null)
+const previewHeading = ref<HTMLElement | null>(null)
 let controller: AbortController | undefined
 let unmounted = false
 // A failed load moves focus to the alert so it is announced and reachable.
@@ -318,6 +323,33 @@ function clearFilters() {
   compatPrinter.value = ''
   void search()
 }
+async function openPreview(item: LibraryItem) {
+  preview.value = {
+    context: { farmId: farmId.value, version: { ...item.latest } },
+    label: `${item.title} (v${item.latest.versionNumber})`,
+  }
+  await nextTick()
+  previewHeading.value?.focus()
+}
+// A farm change, a new latest version or a row leaving the list closes the
+// preview: it never shows a proposal for another farm or version.
+watch([farmId, items], () => {
+  const selected = preview.value?.context
+  if (!selected) return
+  const row = items.value.find((item) => item.latest.id === selected.version.id)
+  if (
+    selected.farmId !== farmId.value ||
+    !row ||
+    row.latest.sha256 !== selected.version.sha256 ||
+    row.latest.storageLocation !== selected.version.storageLocation ||
+    row.latest.deletedAt !== selected.version.deletedAt ||
+    row.latest.purgedAt !== selected.version.purgedAt
+  ) {
+    preview.value = null
+    status.value =
+      'A prévia de organização foi fechada porque a versão mudou ou saiu da lista.'
+  }
+})
 function openItem(item: LibraryItem) {
   detailItem.value = item
   detailOpen.value = true
@@ -543,13 +575,22 @@ onBeforeUnmount(() => {
                 <p v-if="item.tags.length" class="line">
                   Etiquetas: {{ item.tags.join(', ') }}
                 </p>
-                <Button
-                  class="details"
-                  :aria-label="`Ver detalhes de ${item.title}`"
-                  @click="openItem(item)"
-                >
-                  Ver detalhes
-                </Button>
+                <div class="actions details">
+                  <Button
+                    :aria-label="`Ver detalhes de ${item.title}`"
+                    @click="openItem(item)"
+                  >
+                    Ver detalhes
+                  </Button>
+                  <Button
+                    v-if="item.latest.kind === '3mf'"
+                    :aria-label="`Prévia de organização de ${item.title}, versão ${item.latest.versionNumber}`"
+                    aria-controls="library-organizer"
+                    @click="openPreview(item)"
+                  >
+                    Prévia de organização
+                  </Button>
+                </div>
               </div>
             </article>
           </Card>
@@ -562,6 +603,30 @@ onBeforeUnmount(() => {
       >
         {{ loadingMore ? 'Carregando…' : 'Carregar mais' }}
       </Button>
+
+      <section
+        v-if="preview"
+        id="library-organizer"
+        class="ops-panel"
+        aria-labelledby="library-organizer-title"
+      >
+        <div class="toolbar">
+          <h2
+            id="library-organizer-title"
+            ref="previewHeading"
+            class="ops-title"
+            tabindex="-1"
+          >
+            Prévia de organização
+          </h2>
+          <Button @click="preview = null">Fechar prévia</Button>
+        </div>
+        <OrganizerPreview
+          :key="`${preview.context.farmId}/${preview.context.version.id}`"
+          :context="preview.context"
+          :label="preview.label"
+        />
+      </section>
 
       <LibraryStorage
         v-if="settings"

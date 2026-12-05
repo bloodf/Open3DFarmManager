@@ -7,11 +7,14 @@ import type { SpoolItem } from './spool-library-types.ts'
 import type { SpoolSummary } from '../../../../packages/farm-protocol/src/inventory.ts'
 import type { ActiveSpool } from '../../../../packages/farm-protocol/src/status.ts'
 import {
+  observationAge,
   spoolInventoryStale,
   type FarmRow,
   type FarmSpoolObservation,
 } from './farm-view.ts'
 import { safeReadStored } from './spool-form-state.ts'
+import { readConfirmedSpools } from './confirmed-spool-storage.ts'
+import { clockNotBefore } from './farm-control.ts'
 
 export function activeSpoolStorageKey(farmId: string, printerKey: string) {
   return `openfarm.active-spool.${farmId}.${printerKey}`
@@ -71,30 +74,74 @@ export function activeSlotSpools({
     row.connection !== 'authenticated' ||
     !row.observation ||
     row.observation.historical ||
+    observationAge(row.observation, clockNotBefore(row.observation, now))
+      .stale ||
     moonrakerManagesSpool(row)
   )
     return []
 
-  const current = inventory.find(
+  const candidates = inventory.filter(
     (item) => item.agentId === row.assignment.agentId,
   )
+  const current = candidates.length === 1 ? candidates[0] : undefined
   const byId = new Map<number, SpoolSummary>()
+  const counts = new Map<number, number>()
   if (current?.inventory?.serviceId && !spoolInventoryStale(current, now)) {
-    for (const spool of current.inventory.spools)
-      if (spool.spoolId !== undefined) byId.set(spool.spoolId, spool)
+    for (const spool of current.inventory.spools) {
+      if (spool.spoolId === undefined) continue
+      counts.set(spool.spoolId, (counts.get(spool.spoolId) ?? 0) + 1)
+      byId.set(spool.spoolId, spool)
+    }
   }
-  return Object.entries(
+  // Numeric overrides are display-only, even when confirmed storage exists.
+  let confirmed: ReturnType<typeof readConfirmedSpools> = { kind: 'absent' }
+  if (assignments === undefined && typeof window !== 'undefined') {
+    try {
+      confirmed = readConfirmedSpools(window.localStorage, {
+        farmId,
+        printerKey: row.assignment.printerKey,
+        assignmentId: row.assignment.assignmentId,
+        agentId: row.assignment.agentId,
+      })
+    } catch {
+      confirmed = { kind: 'invalid', reason: 'read' }
+    }
+  }
+  const selections =
     assignments ??
-      readActiveSpoolAssignments(farmId, row.assignment.printerKey),
-  ).map(([slot, spoolId]) => {
-    const spool = byId.get(spoolId)
+    (confirmed.kind === 'confirmed'
+      ? Object.fromEntries(
+          Object.entries(confirmed.envelope.slots).map(([slot, binding]) => [
+            slot,
+            binding.spoolId,
+          ]),
+        )
+      : confirmed.kind === 'legacy-unconfirmed'
+        ? confirmed.slots
+        : {})
+  return Object.entries(selections).map(([slot, spoolId]) => {
+    const binding =
+      confirmed.kind === 'confirmed'
+        ? confirmed.envelope.slots[slot]
+        : undefined
+    const candidate = byId.get(spoolId)
+    const eligible =
+      binding?.spoolId === spoolId &&
+      binding.serviceId === current?.inventory?.serviceId &&
+      counts.get(spoolId) === 1 &&
+      candidate !== undefined &&
+      !candidate.archived
+    const spool = eligible ? candidate : undefined
+    const amount = spool?.remainingGrams
     return {
       slot,
       spoolId,
       name: spool?.name ?? undefined,
       material: spool?.material ?? undefined,
       colorHex: spool?.colorHex ?? undefined,
-      remainingPercent: spool?.remainingPercent,
+      // A percentage cannot turn an unknown inventory amount into a known one.
+      remainingPercent: amount != null ? spool?.remainingPercent : undefined,
+      ...(amount != null ? { remainingGrams: amount } : {}),
     }
   })
 }

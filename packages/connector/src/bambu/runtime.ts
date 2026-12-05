@@ -241,7 +241,12 @@ export function createBambuRuntimeSubscription(input: {
           delete times.lastJob
           const print = (raw as { print?: { gcode_state?: unknown } })?.print
           const state = print?.gcode_state
-          if (state === 'RUNNING' || state === 'PREPARE' || state === 'PAUSE') {
+          if (
+            state === 'RUNNING' ||
+            state === 'PREPARE' ||
+            state === 'SLICING' ||
+            state === 'PAUSE'
+          ) {
             if (!activeJob) filamentUsage = usage
             activeJob = true
           } else if (

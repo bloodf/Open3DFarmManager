@@ -1,6 +1,8 @@
 import { checkCompatibility } from '../../../../packages/shared/src/print-file/compatibility.ts'
 import type { LibraryPrintArgs } from '../../../../packages/farm-protocol/src/control-actions.ts'
 import { RESULT_CODE_HINTS } from './farm-control.ts'
+import { amsTrayIndex } from './slot-spools.ts'
+import type { MatchedSlot } from './filament-match.ts'
 import type { LibraryMetadata, StorageMode } from './library-view.ts'
 
 /** One library version as the replay dialog needs it. */
@@ -26,6 +28,8 @@ export type ReplayMaterial = {
   remainingPercent?: number
   /** Percentage Spoolman reports for the spool active in the slot, 0 to 100. */
   spoolmanRemainingPercent?: number
+  /** Confirmed remaining amount in grams. */
+  spoolmanRemainingGrams?: number
   /** `rrggbb` of the spool Spoolman reports active in the slot. */
   spoolmanColorHex?: string
 }
@@ -157,9 +161,37 @@ export function defaultPrinter(
 export const usesAms = (source: ReplaySource, printer: ReplayPrinter) =>
   printer.backend === 'bambu' && source.kind === '3mf'
 
-/** AMS value for a loaded slot: its own number when numeric, else its position. */
-const slotValue = (m: ReplayMaterial, index: number) =>
-  /^\d{1,3}$/.test(m.slot) ? Number(m.slot) : index
+/** Physical tray identity; unsupported and external slots stay unavailable. */
+export function slotValue(m: ReplayMaterial, _index?: number): number {
+  const tray = amsTrayIndex(m.slot)
+  if (tray !== undefined) return tray
+  if (!/^(?:0|[1-9]\d{0,2})$/.test(m.slot)) return -1
+  const numeric = Number(m.slot)
+  return numeric <= 15 || (numeric >= 128 && numeric <= 135) ? numeric : -1
+}
+
+/** The selected slot as presented by the filament match view. */
+export function chosenReplaySlot(
+  printer: ReplayPrinter | undefined,
+  mapping: readonly number[],
+  index: number,
+): MatchedSlot | null {
+  if (!printer || !Number.isInteger(mapping[index]) || mapping[index]! < 0)
+    return null
+  const at = printer.materials.findIndex(
+    (material, slot) => slotValue(material, slot) === mapping[index],
+  )
+  const material = printer.materials[at]
+  if (!material) return null
+  return {
+    label: `Slot ${material.slot || at + 1}`,
+    materialType: material.materialType,
+    colorHex: effectiveSlotColour(material),
+    remainingPercent: material.remainingPercent,
+    spoolmanRemainingPercent: material.spoolmanRemainingPercent,
+    spoolmanRemainingWeight: material.spoolmanRemainingGrams,
+  }
+}
 
 /** Suggests one slot per filament: colour and type, then type; -1 when none fits. */
 export function suggestMapping(
@@ -171,7 +203,10 @@ export function suggestMapping(
     const type = tool.filamentType?.toLowerCase()
     const want = tool.filamentColour?.toLowerCase()
     const fits = (match: (m: ReplayMaterial) => boolean) =>
-      printer.materials.findIndex((m, i) => !taken.has(i) && !!type && match(m))
+      printer.materials.findIndex(
+        (m) =>
+          slotValue(m) >= 0 && !taken.has(slotValue(m)) && !!type && match(m),
+      )
     const sameType = (m: ReplayMaterial) =>
       m.materialType?.toLowerCase() === type
     let index = fits(
@@ -180,7 +215,7 @@ export function suggestMapping(
     )
     if (index < 0) index = fits(sameType)
     if (index < 0) return -1
-    taken.add(index)
+    taken.add(slotValue(printer.materials[index]!))
     return slotValue(printer.materials[index]!, index)
   })
 }
@@ -196,7 +231,15 @@ export type ReplayChoice = {
 /** Why the print cannot be confirmed yet; undefined when it can. */
 export function confirmationError(choice: ReplayChoice): string | undefined {
   const { printer, source } = choice
-  if (usesAms(source, printer) && choice.mapping.some((slot) => slot < 0))
+  if (
+    usesAms(source, printer) &&
+    choice.mapping.some(
+      (slot) =>
+        !Number.isInteger(slot) ||
+        slot < 0 ||
+        !printer.materials.some((material) => slotValue(material) === slot),
+    )
+  )
     return 'Associe cada filamento do arquivo a um slot carregado.'
   if (!choice.bedClear) return 'Confirme que a mesa está limpa.'
   return undefined
@@ -205,6 +248,10 @@ export function confirmationError(choice: ReplayChoice): string | undefined {
 /** The `start_library_print` arguments; plate and AMS apply only to Bambu. */
 export function buildArgs(choice: ReplayChoice): LibraryPrintArgs {
   const { printer, source } = choice
+  if (usesAms(source, printer)) {
+    const error = confirmationError({ ...choice, bedClear: true })
+    if (error) throw new Error(error)
+  }
   const bambu = printer.backend === 'bambu'
   return {
     sha256: source.sha256,

@@ -1,0 +1,41 @@
+# Revisão do delta de publicação
+
+Candidato examinado: `cee3593500943655e8e627223b8e331db1cfe051`. Base exata informada como `origin/main`: `7cb022dae958c8afa70f62e3daeda8d53ae2b1f4`. Comparação restrita aos 163 caminhos alterados entre esses objetos Git, com 28.253 linhas adicionadas e 389 removidas. Não constitui autorização de publicação nem aceitação do projeto.
+
+## Achados e privacidade
+
+- P2, pendente: `docs/architecture/library-organizer-preview-api-review.md:3`, `docs/roadmap/next-klipper-read-api.md:9` e `docs/roadmap/next-u1-runtime-slice.md:7` incluem referências internas de ramificação da orquestração. Os valores foram omitidos. Remover esses identificadores antes da publicação e conferir o novo SHA.
+- O achado anterior de caminho privado em `next-u1-runtime-slice.md` foi corrigido, mas a referência interna permanece. A revisão anterior, `publication-scope-audit.md`, examinava somente `d773f05f6687933f3419f63590b85af9365ae7e1` e 44 caminhos. Suas conclusões não cobrem este candidato.
+- A inspeção das linhas adicionadas não identificou credenciais reais, endereços de e-mail, caminhos absolutos privados, nomes privados de hosts ou identificadores de conversa. Os endereços de rede examinados pertencem a constantes de protocolo, classificação de endereços e fixtures. As duas ocorrências semelhantes a credenciais estão em fixtures de testes, não em configuração de conta.
+- Não foi identificada atribuição de autoria automatizada no texto adicionado nem nas mensagens dos commits de `base..candidato`. A palavra técnica de paginação não é atribuição. Textos externos de PRs e issues não foram examinados. Não foi identificado planejamento privado original, mas os documentos privados originais não foram fornecidos para comparação de identidade.
+
+## Reavaliação dos achados anteriores
+
+- API: `packages/connector/src/runtime/api-query-moonraker.ts:38` agora mapeia `server.files.metadata`, com validação do nome, autenticação existente e limite de resposta. O P2 de `moonraker-page-estimates-review.md:13` descreve uma revisão histórica, não este candidato. `tests/node/api-query-moonraker-metadata.test.ts` integra o inventário abaixo; não foi executado nesta revisão.
+- Mesh: `packages/shared/src/print-file/3mf-mesh-read-model.ts:118` e `apps/farm/server/utils/library/organizer-mesh.ts:185` implementam a leitura estrita e a associação à origem verificada. A lacuna descrita em `library-mesh-read-model.md` não deve ser apresentada como ausência desses módulos neste candidato. Isso não comprova escrita, aplicação ou aceitação do organizador.
+- Replay: os encerramentos F1–F4 de `replay-provenance-slot-closure.md` permanecem limitados à procedência e identidade física examinadas. `replay-live.ts` acrescenta projeção de gramas; a comparação com a base não altera seu ramo de repetição. Recuperação durável continua distinta de certeza de envio. Nenhuma aprovação geral de comandos é inferida.
+- Uso: `apps/farm/app/utils/spool-usage-query-state.ts:56` captura a consulta aplicada e recusa respostas antigas por geração; `uso.vue:188` exporta a consulta aplicada. O diagnóstico de `usage-period-consistency-review.md` pertence ao seu SHA histórico. Não se declara que todos os oito achados foram encerrados. A lacuna de identidade histórica em `spool-statistics-product-consumer.md` permanece distinta desses ajustes.
+- Armazenamento: o blob de `confirmed-spool-storage.ts` coincide com o blob explicitamente encerrado em `spool-repair-closure.md`. O rollback de recibos ausentes usa `VersionWriteFailed` em `store.ts`, sem converter uma confirmação incerta de COMMIT em sucesso comprovado. A correção de baseline em `next-estimate-integration.md` explicita a falta de verificação da fonte primária e as decisões pendentes de preço e moeda.
+- RFID: este delta acrescenta o contrato `rfid-offer-product-binding.md`, não a implementação posterior de `spoolman/rfid-offer.ts`. Head observado durante a revisão: `ad677d016ac8fb1c909108beedf456e061b0b43b`. O delta exato `cee3593500943655e8e627223b8e331db1cfe051..ad677d016ac8fb1c909108beedf456e061b0b43b` altera somente `packages/connector/src/spoolman/rfid-offer.ts` e `tests/unit/spoolman-rfid-offer.test.ts`; ambos permanecem não auditados aqui. Este relatório também fica fora do candidato.
+
+## Licenças e integridade das verificações
+
+`LICENSE`, `LICENSES/orca-plugins-MIT.txt`, `notices/orca-ui-foundation-MIT.txt` e `THIRD_PARTY_NOTICES.md` têm blobs idênticos na base e no candidato. Os dois novos ports Kobra mantêm SPDX GPL-3.0-only e seus arquivos LICENSE e NOTICE em `third_party/orca-ports/kobra-discovery-replies/` e `third_party/orca-ports/kobra-mqtt-framing/`. O novo leitor compartilhado de mesh declara AGPL-3.0-or-later. Nenhum manifesto, lockfile, configuração de compilador, runner, CI, infraestrutura ou script de serviço mudou neste delta.
+
+Há quatro linhas removidas em testes: duas unem imports ao entrypoint público em `tests/unit/orca-ports/shared-plugin-public-api.test.ts`; duas em `tests/node/moonraker-upload.test.ts` ajustam a fixture ao campo multipart `path` e ao basename separado. A asserção das chaves foi substituída por variantes com e sem diretório; o novo caso exige caminho, conteúdo, checksum e ausência de impressão para ambas. A reconstrução do caminho preserva a verificação do recibo. Não se identificou remoção de cenário de segurança ou perda de dados. A única nova supressão de lint, `tests/unit/library-organizer.test.ts:535`, permite um array esparso deliberado que deve ser recusado, não enfraquece o compilador ou o gate.
+
+## Inventário exato de testes alterados
+
+São 43 arquivos, oito Node e 35 Vitest. Cada nome abaixo é relativo ao prefixo indicado. Não há teste RFID neste inventário.
+
+`tests/node/`: `api-query-file-metadata.test.ts`, `api-query-moonraker-metadata.test.ts`, `kobra-x-file-list.test.ts`, `kobra-x-file-targets.test.ts`, `moonraker-files.test.ts`, `moonraker-upload.test.ts`, `replay-connector-retry-certainty.test.ts`, `ui-history-view-boundaries.test.ts`.
+
+`tests/unit/orca-ports/`: `kobra-discovery-replies.test.ts`, `kobra-mqtt-framing.test.ts`, `shared-plugin-public-api.test.ts`, `u1-materials-view.test.ts`.
+
+`tests/unit/`: `active-spool-confirmation.test.ts`, `bobinas-usage-period.test.ts`, `confirmed-spool-storage.test.ts`, `filament-match-amount.test.ts`, `kobra-file-list-wire.test.ts`, `kobra-file-picker.test.ts`, `kobra-file-setup-revocation.test.ts`, `library-organizer-mesh.test.ts`, `library-organizer-preview-route.test.ts`, `library-organizer-preview-ui.test.ts`, `library-organizer-source.test.ts`, `library-organizer.test.ts`, `library-version-transaction.test.ts`, `moonraker-file-picker-availability.test.ts`, `port-u1-tool-observations.test.ts`, `print-file-3mf-mesh-read-model.test.ts`, `print-file-3mf-plate-model.test.ts`, `print-file-plate-arrangement.test.ts`, `print-file-xml-strict.test.ts`, `print-file-zip-rewrite.test.ts`, `replay-ams-slot-identities.test.ts`, `replay-retry-certainty.test.ts`, `replay-spool-amount.test.ts`, `replay-spool-provenance.test.ts`, `slot-spools.test.ts`, `spool-feature-page-message-lifetime.test.ts`, `spool-features-ui.test.ts`, `spool-usage-query-state.test.ts`, `spool-usage-write-state.test.ts`, `u1-filament-inlet-state.test.ts`, `ui-job-history-boundaries.test.ts`.
+
+## Evidência e limites
+
+O Gortex informou uma view em construção e resultado inexato da base. A revisão usou diferenças e leituras limitadas dos blobs Git fixados, sem indexação. A busca por padrões produziu apenas referências de caminho e linha nos achados, com valores privados omitidos. `git diff --check base candidato` passou. O inventário e as quatro remoções foram conferidos no diff, sem executar testes ou importar módulos do produto nesta tarefa documental.
+
+Lint, typecheck e build pertencem ao gate nativo e continuam pendentes de qualificação no SHA apropriado. Integração, banco de dados, segurança, browser, e2e e aceitação final permanecem adiados pela política do projeto. Nenhum serviço, simulador, hardware ou recurso de produção foi acionado. Esta revisão não cobre edições não commitadas, o delta RFID posterior ou futuros heads. A publicação continua pendente dos achados acima, da qualificação final e da revisão do delta posterior.

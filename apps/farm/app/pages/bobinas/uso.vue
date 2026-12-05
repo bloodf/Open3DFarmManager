@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import Button from '../../components/ui/Button.vue'
 import Dialog from '../../components/ui/Dialog.vue'
 import EmptyState from '../../components/ui/EmptyState.vue'
@@ -23,25 +23,68 @@ import {
   parseAmount,
 } from '../../utils/spool-features-format.ts'
 import type {
-  PrinterRef,
   UsageGroupBy,
+  UsagePeriod,
   UsageListResponse,
   UsageRecord,
   UsageReport,
   UsageReportRow,
 } from '../../utils/spool-features-types.ts'
-import { spoolDisplayTitle } from '../../utils/spool-library-format.ts'
-import type { SpoolItem } from '../../utils/spool-library-types.ts'
+import { runUsageWrite } from '../../utils/spool-usage-write-state.ts'
+import {
+  extractApiError,
+  spoolDisplayTitle,
+} from '../../utils/spool-library-format.ts'
+import {
+  appliedUsageExport,
+  createUsageQueryState,
+  usageQueryParams,
+  usageReportParams,
+} from '../../utils/spool-usage-query-state.ts'
+import type { UsageQuery } from '../../utils/spool-usage-query-state.ts'
 
-const printers = ref<PrinterRef[]>([])
-const spools = ref<SpoolItem[]>([])
-const records = ref<UsageRecord[]>([])
-const report = ref<UsageReport | null>(null)
-const currency = ref('USD')
-const canWrite = ref(false)
+const usage = createUsageQueryState({
+  fetchMetadata: async (id: string) => {
+    const [printers, spools] = await Promise.all([
+      fetchPrinters(id),
+      fetchSpools(id),
+    ])
+    return { printers, spools }
+  },
+  fetchUsage: async (query: UsageQuery) => {
+    const [list, report] = await Promise.all([
+      featureFetch<UsageListResponse>(query.farmId, 'usage', {
+        query: usageQueryParams(query),
+      }),
+      featureFetch<UsageReport>(query.farmId, 'reports/usage', {
+        query: usageReportParams(query),
+      }),
+    ])
+    return { list, report }
+  },
+})
+let loadedFarm = ''
+let farmGeneration = 0
+const { result, filterErrors } = usage
+const printers = computed(() => usage.metadata.value?.printers ?? [])
+const spools = computed(() => usage.metadata.value?.spools.items ?? [])
+const canWrite = computed(() => usage.metadata.value?.spools.canWrite ?? false)
+const records = computed(() =>
+  result.value.kind === 'ready' ? result.value.data.list.records : [],
+)
+const report = computed(() =>
+  result.value.kind === 'ready' ? result.value.data.report : null,
+)
+const currency = computed(() =>
+  result.value.kind === 'ready' ? result.value.data.list.currency : 'USD',
+)
+const appliedQuery = computed(() =>
+  result.value.kind === 'ready' ? result.value.query : null,
+)
 const busy = ref(false)
 const filters = reactive({ printerId: '', spoolId: '', jobId: '' })
 const groupBy = ref<UsageGroupBy>('job')
+const period = ref<UsagePeriod>('day')
 
 const correcting = ref<UsageRecord | null>(null)
 const correctOpen = ref(false)
@@ -52,36 +95,20 @@ const manualOpen = ref(false)
 const manual = reactive({ spoolId: '', grams: '', printerId: '' })
 const manualError = ref('')
 
-function usageQuery(): Record<string, string> {
-  const query: Record<string, string> = {}
-  if (filters.printerId) query.printerId = filters.printerId
-  if (/^\d+$/.test(filters.spoolId)) query.spoolId = filters.spoolId
-  if (/^\d+$/.test(filters.jobId)) query.jobId = filters.jobId
-  return query
+function draftQuery(farmId: string): UsageQuery {
+  return {
+    farmId,
+    groupBy: groupBy.value,
+    period: period.value,
+    filters: { ...filters },
+  }
 }
 
-async function loadUsage(farmId: string) {
-  const query = usageQuery()
-  const [list, summary] = await Promise.all([
-    featureFetch<UsageListResponse>(farmId, 'usage', { query }),
-    featureFetch<UsageReport>(farmId, 'reports/usage', {
-      query: { ...query, groupBy: groupBy.value },
-    }),
-  ])
-  records.value = list.records
-  currency.value = list.currency
-  report.value = summary
-}
-
-async function load(farmId: string) {
-  const [printerList, spoolList] = await Promise.all([
-    fetchPrinters(farmId),
-    fetchSpools(farmId),
-  ])
-  printers.value = printerList
-  spools.value = spoolList.items
-  canWrite.value = spoolList.canWrite
-  await loadUsage(farmId)
+async function load(id: string, current = () => farmId.value === id) {
+  resetFarm(id)
+  const query =
+    appliedQuery.value?.farmId === id ? appliedQuery.value : draftQuery(id)
+  await usage.refresh(query, current)
 }
 
 const page = useSpoolFeaturePage(load)
@@ -98,6 +125,80 @@ const {
   actionError,
   selectFarm,
 } = page
+function resetFarm(id: string) {
+  if (loadedFarm === id) return
+  farmGeneration++
+  loadedFarm = id
+  usage.clear()
+  Object.assign(filters, { printerId: '', spoolId: '', jobId: '' })
+  Object.assign(manual, { spoolId: '', grams: '', printerId: '' })
+  manualOpen.value = false
+  manualError.value = ''
+  correctOpen.value = false
+  correcting.value = null
+  correctGrams.value = ''
+  correctError.value = ''
+  busy.value = false
+}
+watch(farmId, (next) => resetFarm(next), { flush: 'sync' })
+onBeforeUnmount(() => {
+  farmGeneration++
+  usage.clear()
+})
+
+async function saveUsage(options: {
+  write: (id: string) => Promise<unknown>
+  saved: () => void
+  failed: (message: string) => void
+  success: string
+  failure: string
+}) {
+  const id = farmId.value
+  if (!id || busy.value) return
+  const generation = farmGeneration
+  const current = () => farmGeneration === generation && farmId.value === id
+  busy.value = true
+  statusMessage.value = ''
+  actionError.value = ''
+  try {
+    await runUsageWrite({
+      current,
+      write: () => options.write(id),
+      saved: () => {
+        options.saved()
+        statusMessage.value = options.success
+      },
+      failed: (cause) => {
+        const message = extractApiError(cause, options.failure).message
+        actionError.value = message
+        options.failed(message)
+      },
+      refresh: () => load(id, current),
+      refreshFailed: () => {
+        actionError.value =
+          'Consumo salvo. Não foi possível atualizar os dados exibidos.'
+      },
+    })
+  } finally {
+    if (current()) busy.value = false
+  }
+}
+
+const exportHref = computed(() =>
+  appliedQuery.value ? appliedUsageExport(appliedQuery.value) : '',
+)
+const appliedGroup = computed(() => appliedQuery.value?.groupBy)
+const summaryCaption = computed(() => {
+  const label =
+    GROUP_BY_OPTIONS.find(
+      (option) => option.value === appliedGroup.value,
+    )?.label.toLowerCase() ?? ''
+  const periodLabel =
+    appliedQuery.value?.groupBy === 'period'
+      ? { day: 'dia', week: 'semana', month: 'mês' }[appliedQuery.value.period]
+      : ''
+  return `Resumo ${label}${periodLabel ? ` (${periodLabel})` : ''}`
+})
 
 const spoolById = computed(
   () => new Map(spools.value.map((spool) => [spool.id, spool])),
@@ -122,7 +223,7 @@ const SOURCE_LABELS: Record<string, string> = {
   api: 'API',
 }
 const summaryColumns = computed(() => {
-  const first = GROUP_BY_OPTIONS.find((o) => o.value === groupBy.value)
+  const first = GROUP_BY_OPTIONS.find((o) => o.value === appliedGroup.value)
   return [
     { id: 'group', label: first?.label.replace('Por ', '') ?? 'Grupo' },
     { id: 'records', label: 'Registros' },
@@ -137,11 +238,11 @@ function spoolText(id: number): string {
 }
 
 function groupLabel(row: UsageReportRow): string {
-  if (groupBy.value === 'job')
+  if (appliedGroup.value === 'job')
     return row.jobId == null ? 'Sem trabalho' : `Trabalho #${row.jobId}`
-  if (groupBy.value === 'printer')
+  if (appliedGroup.value === 'printer')
     return row.printerKey ?? row.printerId ?? 'Sem impressora'
-  if (groupBy.value === 'filament')
+  if (appliedGroup.value === 'filament')
     return [row.filamentName ?? `Filamento #${row.filamentId}`, row.material]
       .filter(Boolean)
       .join(' · ')
@@ -157,11 +258,13 @@ function costText(value: number | null, unpriced = 0): string {
 
 async function applyFilters() {
   if (!farmId.value) return
-  await page.act(
-    () => loadUsage(farmId.value),
-    'Uso atualizado.',
-    'Não foi possível filtrar o uso.',
-  )
+  const id = farmId.value
+  statusMessage.value = ''
+  actionError.value = ''
+  const outcome = await usage.apply(draftQuery(id), () => farmId.value === id)
+  if (outcome.kind === 'ready') statusMessage.value = 'Uso atualizado.'
+  if (outcome.kind === 'error')
+    actionError.value = 'Não foi possível filtrar o uso.'
 }
 
 function openCorrect(record: UsageRecord) {
@@ -179,27 +282,31 @@ async function submitCorrect() {
     correctError.value = parsed.error
     return
   }
-  busy.value = true
-  const ok = await page.act(
-    async () => {
-      await featureFetch(farmId.value, `usage/${record.id}`, {
+  if (!correctOpen.value) return
+  await saveUsage({
+    write: (id) =>
+      featureFetch(id, `usage/${record.id}`, {
         method: 'PATCH',
         body: { grams: parsed.value },
-      })
-      await load(farmId.value)
+      }),
+    saved: () => {
+      correctOpen.value = false
+      correcting.value = null
+      correctGrams.value = ''
+      correctError.value = ''
     },
-    `Consumo corrigido para ${formatGrams(parsed.value)} na bobina #${record.spoolId}.`,
-    'Não foi possível corrigir o consumo.',
-  )
-  busy.value = false
-  if (ok) correctOpen.value = false
-  else correctError.value = actionError.value
+    failed: (message) => {
+      correctError.value = message
+    },
+    success: `Consumo corrigido para ${formatGrams(parsed.value)} na bobina #${record.spoolId}.`,
+    failure: 'Não foi possível corrigir o consumo.',
+  })
 }
 
 async function submitManual() {
   const grams = parseAmount(manual.grams, { min: 0.1, max: 1_000_000 })
   const spoolId = Number(manual.spoolId)
-  if (busy.value) return
+  if (busy.value || !manualOpen.value) return
   if (!Number.isSafeInteger(spoolId) || spoolId < 1) {
     manualError.value = 'Escolha uma bobina.'
     return
@@ -208,27 +315,28 @@ async function submitManual() {
     manualError.value = grams.error
     return
   }
-  busy.value = true
-  const ok = await page.act(
-    async () => {
-      await featureFetch(farmId.value, 'usage', {
+  const printerId = manual.printerId
+  await saveUsage({
+    write: (id) =>
+      featureFetch(id, 'usage', {
         method: 'POST',
         body: {
           spoolId,
           grams: grams.value,
-          ...(manual.printerId ? { printerId: manual.printerId } : {}),
+          ...(printerId ? { printerId } : {}),
         },
-      })
-      await load(farmId.value)
+      }),
+    saved: () => {
+      manualOpen.value = false
+      Object.assign(manual, { spoolId: '', grams: '', printerId: '' })
+      manualError.value = ''
     },
-    `Consumo de ${formatGrams(grams.value)} registrado na bobina #${spoolId}.`,
-    'Não foi possível registrar o consumo.',
-  )
-  busy.value = false
-  if (ok) {
-    manualOpen.value = false
-    manual.grams = ''
-  } else manualError.value = actionError.value
+    failed: (message) => {
+      manualError.value = message
+    },
+    success: `Consumo de ${formatGrams(grams.value)} registrado na bobina #${spoolId}.`,
+    failure: 'Não foi possível registrar o consumo.',
+  })
 }
 </script>
 
@@ -284,7 +392,13 @@ async function submitManual() {
           </label>
           <label class="feature-field">
             Bobina
-            <select v-model="filters.spoolId">
+            <select
+              v-model="filters.spoolId"
+              :aria-invalid="!!filterErrors.spoolId"
+              :aria-describedby="
+                filterErrors.spoolId ? 'usage-spool-error' : undefined
+              "
+            >
               <option value="">Todas</option>
               <option
                 v-for="spool in spools"
@@ -294,15 +408,29 @@ async function submitManual() {
                 {{ spoolText(spool.id) }}
               </option>
             </select>
+            <span
+              v-if="filterErrors.spoolId"
+              id="usage-spool-error"
+              role="alert"
+            >
+              {{ filterErrors.spoolId }}
+            </span>
           </label>
           <label class="feature-field">
             Trabalho (ID)
             <input
               v-model="filters.jobId"
+              :aria-invalid="!!filterErrors.jobId"
+              :aria-describedby="
+                filterErrors.jobId ? 'usage-job-error' : undefined
+              "
               type="text"
               inputmode="numeric"
               placeholder="Ex.: 42"
             />
+            <span v-if="filterErrors.jobId" id="usage-job-error" role="alert">
+              {{ filterErrors.jobId }}
+            </span>
           </label>
           <label class="feature-field">
             Agrupar resumo
@@ -316,6 +444,14 @@ async function submitManual() {
               </option>
             </select>
           </label>
+          <label v-if="groupBy === 'period'" class="feature-field">
+            Período
+            <select v-model="period">
+              <option value="day">Dia</option>
+              <option value="week">Semana</option>
+              <option value="month">Mês</option>
+            </select>
+          </label>
           <Button type="submit">Aplicar</Button>
         </form>
       </FeaturePanel>
@@ -324,14 +460,22 @@ async function submitManual() {
         title="Resumo de consumo e custo"
         description="Custo = preço da bobina (ou do filamento) ÷ peso inicial × gramas usadas."
       >
+        <p v-if="exportHref"><a :href="exportHref">Exportar CSV</a></p>
+        <p v-if="result.kind === 'loading'" role="status" aria-busy="true">
+          Carregando uso…
+        </p>
+        <p v-else-if="result.kind === 'error'" role="alert">
+          Não foi possível carregar o resumo. Tente aplicar os filtros
+          novamente.
+        </p>
         <EmptyState
-          v-if="!report || !report.rows.length"
+          v-else-if="report && !report.rows.length"
           title="Sem consumo registrado"
           description="Nenhum consumo corresponde aos filtros escolhidos."
         />
         <FeatureTable
-          v-else
-          :caption="`Resumo ${GROUP_BY_OPTIONS.find((o) => o.value === groupBy)?.label.toLowerCase() ?? ''}`"
+          v-else-if="report"
+          :caption="summaryCaption"
           :columns="summaryColumns"
         >
           <tr v-for="(row, index) in report.rows" :key="index">
@@ -350,13 +494,20 @@ async function submitManual() {
         <div v-if="canWrite" class="feature-actions">
           <Button @click="manualOpen = true">Registrar consumo manual</Button>
         </div>
+        <p v-if="result.kind === 'loading'" role="status" aria-busy="true">
+          Carregando registros…
+        </p>
+        <p v-else-if="result.kind === 'error'" role="alert">
+          Não foi possível carregar os registros. Tente aplicar os filtros
+          novamente.
+        </p>
         <EmptyState
-          v-if="!records.length"
+          v-else-if="result.kind === 'ready' && !records.length"
           title="Nenhum registro de uso"
           description="O consumo aparece aqui quando um trabalho termina em uma impressora com bobina atribuída."
         />
         <FeatureTable
-          v-else
+          v-else-if="result.kind === 'ready'"
           caption="Registros de uso de filamento"
           :columns="recordColumns"
         >

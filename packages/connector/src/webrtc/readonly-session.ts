@@ -16,6 +16,10 @@ import {
   decodeRtcProof,
 } from '../../../farm-protocol/src/rtc-session-binding.ts'
 import { boundRtcApplicationFrame } from './rtc-proof-inbox.ts'
+import {
+  RFID_OFFERS_PROTOCOL,
+  isRfidOffersAcceptWire,
+} from '../../../farm-protocol/src/rfid-read-negotiation.ts'
 
 /** Callback contracts are synchronous; a returned promise is rejected and never awaited. */
 export function runSynchronous(callback: () => unknown): void {
@@ -465,4 +469,90 @@ export class ReadonlyRtcSession {
       commands_enabled: false,
     }
   }
+}
+
+/** Per-peer advisory RFID offer support. Read-only observation; no authority. */
+export type RfidOfferSupport = Readonly<{
+  /** The actual application channel reports the exact negotiation token. */
+  advertised: boolean
+  /** The browser sent the exact acceptance literal after verification. */
+  accepted: boolean
+}>
+
+/** Instance-local advisory RFID offer negotiation for one application channel.
+ * Starts off, never shares state across peers and stays off after close. */
+export class RfidOfferNegotiation {
+  #advertised: boolean
+  #accepted = false
+  #closed = false
+  /** `actualProtocol` is the channel's own reported DCEP protocol string. */
+  constructor(actualProtocol: unknown) {
+    this.#advertised = actualProtocol === RFID_OFFERS_PROTOCOL
+  }
+  /** True when `wire` was the acceptance literal and was consumed here.
+   * Duplicates are idempotent; every other frame is left to existing rules. */
+  receive(wire: string, verified: boolean): boolean {
+    if (
+      this.#closed ||
+      !this.#advertised ||
+      verified !== true ||
+      !isRfidOffersAcceptWire(wire)
+    )
+      return false
+    this.#accepted = true
+    return true
+  }
+  accepted(): boolean {
+    return !this.#closed && this.#advertised && this.#accepted
+  }
+  support(): RfidOfferSupport {
+    return Object.freeze({
+      advertised: !this.#closed && this.#advertised,
+      accepted: this.accepted(),
+    })
+  }
+  close() {
+    this.#closed = true
+    this.#accepted = false
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+function withoutRawRfidEvidence(printer: unknown): unknown {
+  if (!isRecord(printer) || !Array.isArray(printer.materials)) return printer
+  if (!printer.materials.some((m) => isRecord(m) && 'rfidEvidence' in m))
+    return printer
+  return {
+    ...printer,
+    materials: printer.materials.map((material: unknown) => {
+      if (!isRecord(material) || !('rfidEvidence' in material)) return material
+      const { rfidEvidence: _local, ...rest } = material
+      return rest
+    }),
+  }
+}
+/** Final per-session status projection, applied before validation, sizing and
+ * coalescing. Always removes raw material `rfidEvidence`; removes inventory
+ * `rfidOffers` unless this session accepted them. Returns fresh containers and
+ * never mutates the shared source. Absent fields keep legacy bytes unchanged. */
+export function projectReadonlyStatusForSession(
+  input: unknown,
+  offersAccepted: boolean,
+): unknown {
+  if (!isRecord(input)) return input
+  const projected: Record<string, unknown> = { ...input }
+  if (Array.isArray(input.printers) && input.printers.length <= 100)
+    projected.printers = input.printers.map(withoutRawRfidEvidence)
+  const inventory = input.inventory
+  if (
+    offersAccepted !== true &&
+    isRecord(inventory) &&
+    'rfidOffers' in inventory
+  ) {
+    const { rfidOffers: _offers, ...legacy } = inventory
+    projected.inventory = legacy
+  }
+  return projected
 }

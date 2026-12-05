@@ -180,3 +180,36 @@ it('observes up to 64 HMS entries and keeps printing observable on an oversized 
       },
     })
   }))
+
+it('updates textual remaining time and keeps SLICING in the active job', () =>
+  withBambuRuntime(({ peer, report, events }) => {
+    peer.onConnection('connected')
+    report({ gcode_state: 'RUNNING', mc_percent: 10, mc_remaining_time: 12 })
+    expect(events.at(-1)).toMatchObject({
+      kind: 'snapshot',
+      printer: { estimatedRemainingSeconds: 720 },
+    })
+    report({ gcode_state: 'SLICING', mc_remaining_time: '13' })
+    expect(events.at(-1)).toMatchObject({
+      kind: 'snapshot',
+      printer: { state: 'printing', estimatedRemainingSeconds: 780 },
+    })
+    expect(events.at(-1)).not.toHaveProperty('printer.lastJob')
+    report({ gcode_state: 'FINISH' })
+    expect(events.at(-1)).toMatchObject({
+      kind: 'snapshot',
+      printer: { lastJob: { outcome: 'completed' } },
+    })
+  }))
+
+it('starts an active job from SLICING and withdraws unsupported state', () =>
+  withBambuRuntime(({ peer, report, events }) => {
+    peer.onConnection('connected')
+    report({ gcode_state: 'SLICING', mc_percent: 10 })
+    expect(events.at(-1)).toMatchObject({
+      kind: 'snapshot',
+      printer: { state: 'printing' },
+    })
+    report({ gcode_state: 'UNKNOWN_CUSTOM_STATE' })
+    expect(events.at(-1)).toMatchObject({ kind: 'unavailable' })
+  }))

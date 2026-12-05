@@ -11,6 +11,7 @@ import {
   mapSnapmakerU1Tools,
   snapmakerU1Materials,
 } from '../../packages/connector/src/moonraker/u1-tools.ts'
+import { PrinterState } from '../../packages/farm-protocol/src/state.ts'
 
 /**
  * All frames below are made up from the field names u1control reads
@@ -181,9 +182,25 @@ describe('U1 projection', () => {
         colorHex: 'FF8800FF',
         active: false,
         rfid: { tag: '01AB00FF', sku: 'SKU-1' },
+        rfidEvidence: {
+          kind: 'observed',
+          identities: [
+            { field: 'CARD_UID', literal: [1, 171, 0, 255], physicalHead: 0 },
+          ],
+        },
       },
       { slot: 'T1', active: false },
-      { slot: 'T2', active: true, rfid: { tag: '04A1B2' } },
+      {
+        slot: 'T2',
+        active: true,
+        rfid: { tag: '04A1B2' },
+        rfidEvidence: {
+          kind: 'observed',
+          identities: [
+            { field: 'CARD_UID', literal: '04A1B2', physicalHead: 2 },
+          ],
+        },
+      },
       { slot: 'T3', active: false },
     ])
     expect(snapmakerU1Materials({})).toEqual([
@@ -208,7 +225,138 @@ describe('U1 projection', () => {
       slot: 'T0',
       colorHex: '000000FF',
       rfid: { tag: '01' },
+      rfidEvidence: {
+        kind: 'observed',
+        identities: [{ field: 'CARD_UID', literal: '01', physicalHead: 0 }],
+      },
     })
+  })
+
+  test('CARD_UID evidence keeps the original literal per physical head', () => {
+    const bytes = Array.from({ length: 32 }, (_, i) => i + 1)
+    const materials = snapmakerU1Materials({
+      filament_detect: {
+        info: [
+          { CARD_UID: bytes },
+          { CARD_UID: ' 04:aa:11 ' },
+          { CARD_UID: [4, 170, 256] },
+          { CARD_UID: Array.from({ length: 33 }, () => 1) },
+          // Logical filament indices beyond the four heads are never read.
+          { CARD_UID: [9, 9, 9, 9] },
+        ],
+      },
+    })
+    expect(materials.map((m) => m.rfidEvidence)).toEqual([
+      {
+        kind: 'observed',
+        identities: [{ field: 'CARD_UID', literal: bytes, physicalHead: 0 }],
+      },
+      {
+        kind: 'observed',
+        identities: [
+          { field: 'CARD_UID', literal: ' 04:aa:11 ', physicalHead: 1 },
+        ],
+      },
+      { kind: 'unavailable', reason: 'malformed' },
+      { kind: 'unavailable', reason: 'oversized' },
+    ])
+    // The display tag is unchanged: masked hex, or none past its bound.
+    expect(materials.map((m) => m.rfid)).toEqual([
+      {
+        tag: bytes
+          .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
+          .join(''),
+      },
+      { tag: '04:aa:11' },
+      { tag: '04AA00' },
+      undefined,
+    ])
+    expect(PrinterState.shape.materials.safeParse(materials).success).toBe(true)
+  })
+
+  test('absent, zero or unusable CARD_UID gives no identity', () => {
+    const heads = (info: unknown[]) =>
+      snapmakerU1Materials({ filament_detect: { info } }).map(
+        (m) => m.rfidEvidence,
+      )
+    expect(
+      heads([{ CARD_UID: null }, { CARD_UID: [] }, { CARD_UID: 'NONE' }, {}]),
+    ).toEqual([undefined, undefined, undefined, undefined])
+    expect(
+      heads([{ CARD_UID: '0000' }, { CARD_UID: 0 }, { CARD_UID: [0, 0] }]),
+    ).toEqual([undefined, undefined, undefined, undefined])
+    expect(
+      heads([
+        { CARD_UID: 1234 },
+        { CARD_UID: { id: 1 } },
+        { CARD_UID: 'a\u0001b' },
+        { CARD_UID: 'f'.repeat(65) },
+      ]),
+    ).toEqual([
+      { kind: 'unavailable', reason: 'malformed' },
+      { kind: 'unavailable', reason: 'malformed' },
+      { kind: 'unavailable', reason: 'malformed' },
+      { kind: 'unavailable', reason: 'oversized' },
+    ])
+  })
+
+  test('feeder inlet presence follows each physical head, booleans only', () => {
+    const materials = snapmakerU1Materials({
+      'filament_feed left': {
+        extruder0: { filament_detected: true, channel_state: 'wait_insert' },
+        extruder1: { filament_detected: false, channel_state: 'idle' },
+      },
+      'filament_feed right': {
+        extruder2: { filament_detected: false },
+        extruder3: { filament_detected: true },
+      },
+    })
+    expect(materials).toEqual([
+      { slot: 'T0', filamentInlet: true },
+      { slot: 'T1', filamentInlet: false },
+      { slot: 'T2', filamentInlet: false },
+      { slot: 'T3', filamentInlet: true },
+    ])
+  })
+
+  test('absent or malformed feeder channels emit no inlet observation', () => {
+    const materials = snapmakerU1Materials({
+      'filament_feed left': {
+        extruder0: { filament_detected: 'yes' },
+        extruder1: { filament_detected: null },
+      },
+      'filament_feed right': { extruder2: 'garbage' },
+    })
+    expect(materials).toEqual([
+      { slot: 'T0' },
+      { slot: 'T1' },
+      { slot: 'T2' },
+      { slot: 'T3' },
+    ])
+    expect(snapmakerU1Materials({ 'filament_feed left': 'garbage' })).toEqual([
+      { slot: 'T0' },
+      { slot: 'T1' },
+      { slot: 'T2' },
+      { slot: 'T3' },
+    ])
+  })
+
+  test('a generic sensor alone proves no feeder inlet presence', () => {
+    const status = {
+      'filament_switch_sensor e0_filament': { filament_detected: true },
+      'filament_switch_sensor e1_filament': { filament_detected: true },
+      'filament_feed left': { extruder1: { filament_detected: false } },
+    }
+    // The tool projection keeps its generic fallback unchanged.
+    expect(
+      mapSnapmakerU1Tools(status).tools.map((t) => t.filamentDetected),
+    ).toEqual([true, false, null, null])
+    expect(snapmakerU1Materials(status)).toEqual([
+      { slot: 'T0' },
+      { slot: 'T1', filamentInlet: false },
+      { slot: 'T2' },
+      { slot: 'T3' },
+    ])
   })
 
   test('the U1 subscription requests the exact reference objects', () => {
@@ -338,9 +486,25 @@ describe('U1 subscription emits the ported observations', () => {
           colorHex: 'FF8800FF',
           active: true,
           rfid: { tag: '01AB00FF', sku: 'SKU-1' },
+          rfidEvidence: {
+            kind: 'observed',
+            identities: [
+              { field: 'CARD_UID', literal: [1, 171, 0, 255], physicalHead: 0 },
+            ],
+          },
         },
         { slot: 'T1', active: false },
-        { slot: 'T2', active: false, rfid: { tag: '04A1B2' } },
+        {
+          slot: 'T2',
+          active: false,
+          rfid: { tag: '04A1B2' },
+          rfidEvidence: {
+            kind: 'observed',
+            identities: [
+              { field: 'CARD_UID', literal: '04A1B2', physicalHead: 2 },
+            ],
+          },
+        },
         { slot: 'T3', active: false },
       ])
       expect(first.printer.observedAt).toEqual(expect.any(Number))

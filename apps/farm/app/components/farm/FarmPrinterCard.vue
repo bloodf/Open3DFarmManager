@@ -3,7 +3,6 @@ import ProgressRing from '../ui/charts/ProgressRing.vue'
 import { formatDateTime, formatTemperature } from '../../utils/ui-format.ts'
 import { computed } from 'vue'
 import type { ActiveSpool } from '../../../../../packages/farm-protocol/src/status.ts'
-import type { SpoolSummary } from '../../../../../packages/farm-protocol/src/inventory.ts'
 import FarmEnvironment from '../FarmEnvironment.vue'
 import CameraDisplay from '../CameraDisplay.vue'
 import ActiveSpoolAssign from './ActiveSpoolAssign.vue'
@@ -21,6 +20,10 @@ import {
   moonrakerManagesSpool,
   type SlotBinding,
 } from '../../utils/slot-spools.ts'
+import type {
+  ActiveSpoolSelection,
+  SpoolConfirmationContext,
+} from '../../utils/active-spool-confirmation.ts'
 import {
   KOBRA_X_DEVICE_CAPABILITIES,
   isKobraXAssignment,
@@ -35,7 +38,8 @@ const props = defineProps<{
   liveNow: () => { wall: number; mono: number }
   alerts?: readonly FarmAlert[]
   activeSpools?: readonly ActiveSpool[]
-  availableSpools?: readonly SpoolSummary[]
+  /** Current farm, assignment and inventory service for the spool picker. */
+  spoolContext?: () => SpoolConfirmationContext | null
 }>()
 const liveNow = props.liveNow
 const cardAlerts = computed(
@@ -45,31 +49,23 @@ const emit = defineEmits<{
   setup: []
   save: []
   cancel: []
-  spoolAssignments: [Readonly<Record<string, number>>]
+  spoolSelection: [ActiveSpoolSelection]
 }>()
 function temperatureLabel(value: number | undefined): string {
   return formatTemperature(value) ?? 'Indisponível'
 }
 
-const DEFAULT_SPOOL_SLOTS = [
-  'external',
-  'ams:0:0',
-  'ams:0:1',
-  'ams:0:2',
-  'ams:0:3',
-]
-
 function activeSpoolSlots(row: FarmRow): string[] {
   if (
-    row.observation &&
-    (row.observation.historical ||
-      observationAge(row.observation, props.liveNow()).stale)
+    row.connection !== 'authenticated' ||
+    !row.observation ||
+    row.observation.historical ||
+    observationAge(row.observation, props.liveNow()).stale
   )
-    return [...DEFAULT_SPOOL_SLOTS]
-  const fromMaterials = (row.observation?.state.materials ?? []).map(
+    return []
+  return (row.observation.state.materials ?? []).map(
     (material) => material.slot,
   )
-  return fromMaterials.length ? fromMaterials : [...DEFAULT_SPOOL_SLOTS]
 }
 function connectionText(row: FarmRow) {
   switch (row.connection) {
@@ -218,7 +214,7 @@ function dateLabel(time: number) {
             observationAge(row.observation, liveNow()).stale
           "
           :moonraker-managed="moonrakerManagesSpool(row)"
-          @change="emit('spoolAssignments', $event)"
+          @change="emit('spoolSelection', $event)"
           :materials="
             row.observation.historical ||
             observationAge(row.observation, liveNow()).stale
@@ -226,7 +222,7 @@ function dateLabel(time: number) {
               : row.observation.state.materials
           "
           :bindings="bindings"
-          :available-spools="availableSpools"
+          :spool-context="spoolContext"
           :active-spools="
             row.observation.historical ||
             observationAge(row.observation, liveNow()).stale

@@ -136,6 +136,22 @@ export {
 export type { TraySlot, TrayFilament } from './orca-kobra/kobra-auto-ams-map.ts'
 export { kobraCameraArgv } from './orca-kobra/kobra-camera-argv.ts'
 export {
+  searchPacket as kobraDiscoverySearchPacket,
+  lanAddress as kobraDiscoveryLanAddress,
+  headers as kobraDiscoveryHeaders,
+  isPrinterReply as isKobraDiscoveryPrinterReply,
+} from './orca-kobra/kobra-discovery-replies.ts'
+export {
+  MAX_LENGTH as KOBRA_MQTT_MAX_LENGTH,
+  MAX_PACKET as KOBRA_MQTT_MAX_PACKET,
+  MqttError,
+  encodeLength as encodeKobraMqttLength,
+  decodeLength as decodeKobraMqttLength,
+  splitPackets as splitKobraMqttPackets,
+  parsePublish as parseKobraMqttPublish,
+} from './orca-kobra/kobra-mqtt-framing.ts'
+export type { MqttPacket } from './orca-kobra/kobra-mqtt-framing.ts'
+export {
   validName,
   validNames,
   validVideoName,
@@ -480,3 +496,26 @@ export {
 } from './orca-u1/u1-timelapse-files.ts'
 export type { U1TimelapseVideo } from './orca-u1/u1-timelapse-files.ts'
 export { toolChanges } from './orca-u1/u1-toolchange-preview.ts'
+
+export {
+  classifyUsageApplication,
+  describeSpoolmanError,
+} from './orca-spooler/usage-application-evidence.ts'
+export type {
+  UsageResponseEvidence,
+  UsageApplication,
+  SpoolmanErrorEvidence,
+  SpoolmanErrorDescription,
+} from './orca-spooler/usage-application-evidence.ts'
+export type { WriteFailure } from './orca-spooler/spooler-waste.ts'
+
+export {
+  MESH_DISPLAY_LIMITS,
+  parseMeshDisplayResponse,
+} from './print-file/library-mesh-selection.ts'
+export type {
+  MeshDisplayDTO,
+  MeshDisplayRefusalCode,
+  MeshDisplayResponse,
+  MeshSelection,
+} from './print-file/library-mesh-selection.ts'

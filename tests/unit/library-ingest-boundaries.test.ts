@@ -6,6 +6,8 @@ import {
   type RangeSource,
 } from '../../apps/farm/server/utils/library/ingest.ts'
 
+import { readThreeMf } from '../../packages/shared/src/print-file/3mf-meta.ts'
+
 const SHA = 'a'.repeat(64)
 /** Base64 ceiling of a stored thumbnail, and the largest payload that fits it. */
 const CEILING_CHARS = 300_000
@@ -188,6 +190,104 @@ describe('ingest parse failures', () => {
       ok: false,
       reason: 'Os metadados do arquivo são inválidos.',
     })
+  })
+
+  for (const field of ['used_g', 'used_m', 'weight']) {
+    for (const value of [
+      '-.5',
+      '-1e3',
+      '  -1E+3  ',
+      '-.5e-3',
+      '-1e-9999',
+      '-0.0001e-9999',
+      '&#45;&#46;5',
+      '&#x2d;1e&#43;3',
+      '-1e9999',
+      '1e9999',
+    ]) {
+      it(`refuses strict 3MF usage ${field}=${value}`, async () => {
+        const body =
+          field === 'weight'
+            ? `<metadata key="weight" value="${value}"/>`
+            : `<filament id="1" ${field}="${value}"/>`
+        expect(
+          await ingest(
+            '3mf',
+            project({
+              'Metadata/slice_info.config': sliceInfo(body),
+            }),
+          ),
+        ).toEqual({
+          ok: false,
+          reason: 'Os metadados do arquivo são inválidos.',
+        })
+      })
+    }
+  }
+
+  it('keeps zero usage and ignores unrelated names and nonnumeric values', async () => {
+    for (const value of ['0', '-0']) {
+      const source = project({
+        'Metadata/project_settings.config': '{"filament_type":["PLA"]}',
+        'Metadata/slice_info.config': sliceInfo(
+          `<filament id="1" used_g="${value}" used_m="${value}"/>` +
+            '<metadata key="weight" value="-0"/>' +
+            '<metadata key="unrelated_used_g" value="-1e3"/>' +
+            '<object name="-1e3"/>',
+        ),
+      })
+      const result = await metadataOf('3mf', source)
+      expect(result.metadata.tools?.[0]?.filamentGrams === 0).toBe(true)
+    }
+    for (const value of [
+      'not a number',
+      '-PLA',
+      'NaN',
+      'Infinity',
+      '-Infinity',
+      '0x10',
+      '-0e-9999',
+      '-.0e+3',
+    ]) {
+      const result = await metadataOf(
+        '3mf',
+        project({
+          'Metadata/project_settings.config': '{"filament_type":["PLA"]}',
+          'Metadata/slice_info.config': sliceInfo(
+            `<filament id="1" used_g="${value}" used_m="${value}"/>`,
+          ),
+        }),
+      )
+      expect(result.metadata.tools).toEqual([{ filamentType: 'PLA' }])
+    }
+  })
+
+  it('preserves source extraction grammar instead of accepting new positive forms', async () => {
+    for (const value of [
+      '-.5',
+      '-1e3',
+      '-1e-9999',
+      '.5',
+      '+1',
+      '1e3',
+      '&#45;&#46;5',
+    ]) {
+      const source = project({
+        'Metadata/slice_info.config': sliceInfo(
+          `<filament id="1" used_g="${value}" used_m="${value}"/>`,
+        ),
+      })
+      const result = await readThreeMf(source)
+      expect(result.ok).toBe(true)
+      if (!result.ok) throw new Error(result.reason)
+      expect(result.project.plates[0]?.filaments).toEqual([{ id: 1 }])
+      if (!value.startsWith('-') && !value.startsWith('&#45;'))
+        expect(await ingest('3mf', source)).toEqual({
+          ok: true,
+          metadata: {},
+          plateCount: 1,
+        })
+    }
   })
 
   it('does not turn a 3MF source failure into metadata', async () => {

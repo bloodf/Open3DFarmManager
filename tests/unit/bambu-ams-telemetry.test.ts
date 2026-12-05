@@ -10,6 +10,13 @@ const UUID = 'abcdef0123456789abcdef0123456789'
 const CHIP = '1234abcd00000100'
 const ZERO_UUID = '0'.repeat(32)
 const ZERO_CHIP = '0'.repeat(16)
+const observed = (
+  ...identities: { field: 'tray_uuid' | 'tag_uid'; literal: string }[]
+) => ({ kind: 'observed', identities })
+const unavailable = (reason: 'malformed' | 'oversized') => ({
+  kind: 'unavailable',
+  reason,
+})
 
 /** One AMS tray and the same fields on the external spool. */
 function decodeTray(fields: Record<string, unknown>) {
@@ -83,31 +90,71 @@ describe('AMS telemetry', () => {
   it('prefers the tray UUID over the chip UID', () => {
     expect(decodeTray({ tray_uuid: UUID, tag_uid: CHIP })).toStrictEqual({
       rfid: { tag: UUID.toUpperCase() },
+      rfidEvidence: observed(
+        { field: 'tray_uuid', literal: UUID },
+        { field: 'tag_uid', literal: CHIP },
+      ),
+    })
+  })
+  it('keeps both conflicting identities with their original spelling', () => {
+    const uuid = 'AbCdEf0123456789aBcDeF0123456789'
+    const chip = '04bb1122334455AA'
+    expect(decodeTray({ tag_uid: chip, tray_uuid: uuid })).toStrictEqual({
+      rfid: { tag: uuid.toUpperCase() },
+      rfidEvidence: observed(
+        { field: 'tray_uuid', literal: uuid },
+        { field: 'tag_uid', literal: chip },
+      ),
+    })
+  })
+  it('makes all evidence unavailable when one present field is unusable', () => {
+    for (const [tag_uid, reason] of [
+      ['not-a-tag', 'malformed'],
+      ['abc123', 'malformed'],
+      [12345678, 'malformed'],
+      ['a'.repeat(65), 'oversized'],
+    ] as const)
+      expect(decodeTray({ tray_uuid: UUID, tag_uid })).toStrictEqual({
+        rfid: { tag: UUID.toUpperCase() },
+        rfidEvidence: unavailable(reason),
+      })
+  })
+  it('keeps a 64-digit tag whole at the bound', () => {
+    const long = 'c'.repeat(64)
+    expect(decodeTray({ tag_uid: long })).toStrictEqual({
+      rfid: { tag: long.toUpperCase() },
+      rfidEvidence: observed({ field: 'tag_uid', literal: long }),
     })
   })
   it('falls back to the chip UID without a usable tray UUID', () => {
-    for (const tray_uuid of [undefined, '', ZERO_UUID, 'not-a-tag'])
+    for (const tray_uuid of [undefined, '', ZERO_UUID])
       expect(decodeTray({ tray_uuid, tag_uid: CHIP })).toStrictEqual({
         rfid: { tag: CHIP.toUpperCase() },
+        rfidEvidence: observed({ field: 'tag_uid', literal: CHIP }),
       })
+    expect(decodeTray({ tray_uuid: 'not-a-tag', tag_uid: CHIP })).toStrictEqual(
+      {
+        rfid: { tag: CHIP.toUpperCase() },
+        rfidEvidence: unavailable('malformed'),
+      },
+    )
   })
   it('never reports an empty, zero or malformed tag', () => {
-    for (const value of [
-      undefined,
-      null,
-      '',
-      '   ',
-      ZERO_UUID,
-      ZERO_CHIP,
-      'abc123',
-      'zzzzzzzzzzzzzzzz',
-      '1234abcd,5678ef90',
-      'a'.repeat(65),
-      12345678,
-      [UUID],
-      { id: UUID },
-    ])
+    for (const value of [undefined, null, '', ZERO_UUID, ZERO_CHIP])
       expect(decodeTray({ tray_uuid: value, tag_uid: value })).toStrictEqual({})
+    for (const [value, reason] of [
+      ['   ', 'malformed'],
+      ['abc123', 'malformed'],
+      ['zzzzzzzzzzzzzzzz', 'malformed'],
+      ['1234abcd,5678ef90', 'malformed'],
+      ['a'.repeat(65), 'oversized'],
+      [12345678, 'malformed'],
+      [[UUID], 'malformed'],
+      [{ id: UUID }, 'malformed'],
+    ] as const)
+      expect(decodeTray({ tray_uuid: value, tag_uid: value })).toStrictEqual({
+        rfidEvidence: unavailable(reason),
+      })
   })
   it('reads diameter and remaining from numbers or numeric text', () => {
     expect(decodeTray({ tray_diameter: '1.75', remain: '37' })).toStrictEqual({
@@ -166,6 +213,7 @@ describe('AMS telemetry', () => {
       {
         slot: 'external',
         rfid: { tag: UUID.toUpperCase() },
+        rfidEvidence: observed({ field: 'tray_uuid', literal: UUID }),
         filamentDiameterMm: 1.75,
         remainingPercent: 79,
       },

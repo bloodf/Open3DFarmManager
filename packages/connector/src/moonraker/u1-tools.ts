@@ -22,6 +22,7 @@ import {
   U1_FILAMENT_DETECT_OBJECT,
   U1_TASK_MATERIAL_FIELDS,
   describeU1Toolheads,
+  u1CardUidLiterals,
   u1FeedStates,
   u1RfidTags,
 } from './orca-u1-observations.ts'
@@ -205,6 +206,7 @@ export const SNAPMAKER_U1_STATUS_OBJECTS: Readonly<Record<string, string[]>> =
   })
 
 type Material = NonNullable<PrinterState['materials']>[number]
+type RfidEvidence = NonNullable<Material['rfidEvidence']>
 
 function wireText(value: string, max: number): string | undefined {
   return value &&
@@ -213,6 +215,30 @@ function wireText(value: string, max: number): string | undefined {
     isWellFormedJsonString(value)
     ? value
     : undefined
+}
+
+/**
+ * The original CARD_UID of one PHYSICAL head, or why it cannot be kept. Text
+ * the wire cannot carry is unavailable, never trimmed or rebuilt.
+ */
+function cardUidEvidence(
+  uid: ReturnType<typeof u1CardUidLiterals>[number],
+  physicalHead: number,
+): RfidEvidence | undefined {
+  if (!uid) return undefined
+  if (uid.kind === 'unavailable') return uid
+  if (
+    typeof uid.literal === 'string' &&
+    !(
+      REFUSAL_TEXT_PATTERN.test(uid.literal) &&
+      isWellFormedJsonString(uid.literal)
+    )
+  )
+    return { kind: 'unavailable', reason: 'malformed' }
+  return {
+    kind: 'observed',
+    identities: [{ field: 'CARD_UID', literal: uid.literal, physicalHead }],
+  }
 }
 
 /**
@@ -227,19 +253,26 @@ export function snapmakerU1Materials(
   const tools = mapSnapmakerU1Tools(status).tools
   const heads = describeU1Toolheads(status.print_task_config)
   const tags = u1RfidTags(status[U1_FILAMENT_DETECT_OBJECT])
+  const uids = u1CardUidLiterals(status[U1_FILAMENT_DETECT_OBJECT])
+  // Only the feeder's own channel observes the inlet. The tool projection's
+  // `filamentDetected` falls back to generic sensors, which prove no inlet.
+  const feed = u1FeedStates(status)
   return tools.map((tool, index): Material => {
     const head = heads[index]
     const tag = tags[index]
+    const filamentInlet = feed[index]?.detected
     const materialType = head?.loaded ? wireText(head.type, 64) : undefined
     const colorHex =
       head?.loaded && head.colour ? `${head.colour.slice(1)}FF` : undefined
     const rfidTag = tag ? wireText(tag.uid, 64) : undefined
     const sku = tag ? wireText(tag.sku, 64) : undefined
+    const rfidEvidence = cardUidEvidence(uids[index] ?? null, index)
     return {
       slot: tool.tool,
       ...(materialType ? { materialType } : {}),
       ...(colorHex ? { colorHex } : {}),
       ...(tool.active === null ? {} : { active: tool.active }),
+      ...(typeof filamentInlet === 'boolean' ? { filamentInlet } : {}),
       ...(rfidTag || sku
         ? {
             rfid: {
@@ -248,6 +281,7 @@ export function snapmakerU1Materials(
             },
           }
         : {}),
+      ...(rfidEvidence ? { rfidEvidence } : {}),
     }
   })
 }

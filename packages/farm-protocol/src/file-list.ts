@@ -84,6 +84,12 @@ export const PrinterFile = z.strictObject({
     })
     .optional(),
   estimatedTime: z.number().finite().nonnegative().optional(),
+  /**
+   * Layer count reported by the printer. Unknown stays absent. Additive:
+   * older rows stay valid, but an older strict parser rejects this field, so
+   * it ships together with its consumer.
+   */
+  layers: z.number().int().nonnegative().safe().optional(),
 })
 export type PrinterFile = z.infer<typeof PrinterFile>
 export const FileListResponse = z.discriminatedUnion('ok', [

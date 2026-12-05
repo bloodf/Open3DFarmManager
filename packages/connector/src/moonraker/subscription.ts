@@ -352,6 +352,7 @@ export function createMoonrakerSubscription(input: {
                     ? {
                         info: value.status.print_stats.info,
                         print_duration: value.status.print_stats.print_duration,
+                        total_duration: value.status.print_stats.total_duration,
                       }
                     : {}),
                 },
@@ -481,12 +482,14 @@ export function createMoonrakerSubscription(input: {
         const durableChamber = temperatures?.chamberTemperatureCelsius
         const nextFingerprint = JSON.stringify([
           parsed.printer.state,
+          parsed.printer.filename,
           parsed.printer.progress,
           parsed.printer.fans,
           parsed.printer.light,
           parsed.printer.currentLayer,
           parsed.printer.totalLayer,
           parsed.printer.printDuration,
+          parsed.printer.totalDuration,
           stableTemperatures,
           durableChamber !== undefined,
           frameMaterials,

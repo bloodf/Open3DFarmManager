@@ -113,6 +113,8 @@ export async function uploadMoonrakerFile(input: {
   if (!parts) throw new MoonrakerUploadError('offline')
   if (input.signal.aborted) throw new MoonrakerUploadError('aborted')
   const filename = parts.join('/')
+  const directory = parts.slice(0, -1).join('/')
+  const basename = parts.slice(-1).join('')
   const boundary = `----connector-${randomUUID()}`
   const file = createReadStream(input.filePath)
   // An open can fail before the body is read; the body iterator still throws it.
@@ -123,7 +125,10 @@ export async function uploadMoonrakerFile(input: {
   let size = 0
   let streamed = false
   async function* form() {
-    yield `--${boundary}\r\nContent-Disposition: form-data; name="root"\r\n\r\ngcodes\r\n--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: application/octet-stream\r\n\r\n`
+    yield `--${boundary}\r\nContent-Disposition: form-data; name="root"\r\n\r\ngcodes\r\n`
+    if (directory)
+      yield `--${boundary}\r\nContent-Disposition: form-data; name="path"\r\n\r\n${directory}\r\n`
+    yield `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${basename}"\r\nContent-Type: application/octet-stream\r\n\r\n`
     for await (const chunk of file as AsyncIterable<Buffer>) {
       size += chunk.byteLength
       digest.update(chunk)

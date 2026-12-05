@@ -1,0 +1,31 @@
+# Selected-face worker boundary review
+
+Reviewed implementation: `df914a915da3dc633814d077ec5d79c2fc2332de`.
+Inspection checkout: `383c4efcc2debce76c609283dd1e0d5d1ea82123`.
+The executor, protocol, worker, builder, source adapter, mesh reader and shared face helper have identical blobs at both heads. The design `selected-face-worker-executor.md` exists at the inspection head, but not at the implementation head. Findings compare the actual integrated code with that later design and the real mesh API.
+
+## Finding: incomplete aggregate byte ledger, medium severity
+
+`apps/farm/server/utils/library/selected-face-executor.ts:275` charges only the selected instance's plate positions and indices as retained geometry. The real mesh reader separately retains `geometries[].positionsMm`, every instance's `platePositionsMm`, geometry records, identity records and four matrices per instance. These remain reachable through `input.mesh` throughout the job. The ledger never charges the complete bound model. The reader's separate 16 MiB output check does not aggregate that retained output with worker input, conversion and result allocations.
+
+A tiny original probe generated a strict 3MF containing one three-vertex triangle, opened a real verified source, read it through `readVerifiedLibraryMesh`, and executed the actual worker built by the committed builder. The executor's lower-only byte limit was set to its calculated ledger total of **3,189 bytes**, including all three edge entries. It returned `ok`, normal `[0, 0, 1]`, centre `[1, 1, 0]`. The separate retained local positions alone cost **136 additional bytes** under the required logical rules. Thus at least 3,325 bytes were retained or reserved against a 3,189-byte aggregate ceiling, before counting other omitted records. This reproduces the accounting defect without a fabricated mesh or source token. It does not demonstrate an overrun of the production 16,777,216-byte ceiling.
+
+Charge the complete retained model and each planned copy against one ledger before allocation. The binding and copied selection are also constructed before their ledger reservation. Keep the existing source-reader budgets and refusal checks.
+
+## Inspected contracts and actual evidence
+
+- The wire protocol uses the real mesh key: `root` with string object ID, string `rootPartKey`, and direct/component discriminant. Exact selection/binding comparisons cover digest, version, plate, root occurrence/build position, original component position, part/object IDs and original triangle index. This correctly adapts the design's illustrative key types to the actual API. Parent records reject extra fields, accessors and unexpected prototypes; typed inputs require complete non-shared buffers.
+- Parent shape checks precede transferable allocation; all parent vertices and all triangles are scanned. Both sides enforce 10,000 triangles and the shared rounded-edge function. Incidence increments use `2*d + 1`, preserve repeated keys, and accept equality at 1,000,000. Python-style exact halfway handling lives in the helper used by both paths. No independent rounding implementation was introduced. Exact ceiling and rounding probes were not run.
+- The production facade caches one executor, which reserves one slot before preflight and has no queue. Factory instances are internal test seams. The monotonic deadline starts before preparation; scans/fills yield every 256 items. Startup installs a remaining-deadline timer before construction and rechecks before transfer. Reply, pre/post-rehash checks reject expired success even if the timer callback is delayed.
+- One settlement latch handles message, messageerror, error, exit, abort and timeout. `launch` awaits `terminate()` and exit in `finally` before returning. Failed termination keeps the executor broken and occupied. Normal slot release follows the full rehash. The real-worker success probe completed and `close()` returned; hostile-worker error, exit, abort, stalled-host and termination-failure branches were inspected only, not dynamically proven.
+- The actual-worker probe preserved both source coordinate arrays and returned through the real full-source rehash. `rehashVerifiedSource` hashes the entire registered private snapshot and checks size before/after. Mutation detection and concurrent slot refusal were not independently probed here.
+- The committed builder produced self-contained ESM using the existing esbuild dependency. The actual packaged resolver accepted the generated `server/index.mjs` fixture and sibling worker. All nine declared project/helper license and notice copies matched their source bytes. The resolver canonicalizes entry/asset paths, requires regular readable assets within the server directory and returns unavailable for unsupported layouts. No source loader or dev fallback exists. Relocation, symlink escapes and the complete Nitro output were not exercised.
+- The implementation commit changes the farm build command, but introduces no dependency or lockfile changes. Worker imports and builder input allowlist contain only the approved helpers/protocol and Node built-ins. Worker correlation identity grants no command, save, archive-write or pending-journal recovery read/release authority. No route or such authority is added by this unit.
+
+## Limits and cleanup
+
+Gortex symbol navigation timed out; bounded text reads and Git blob comparisons supplied evidence without indexing changes. Existing dependencies were borrowed read-only through a temporary task-owned symlink after initial local resolution failed. No installation or dependency changes occurred.
+
+Only the original probe ran. No unchanged tests or broad suites ran. No unit test files changed. The native gate owns lint, typecheck and build; their results are not claimed here. Integration, security acceptance, database, browser and end-to-end checks remain deferred under repository policy.
+
+Task-owned worker execution ended before cleanup. Temporary probe source, bundle, fixture, blob store and dependency symlink were removed; baseline and bounded diagnostic evidence remain outside the repository. No pre-existing output, dependencies or other task resources were removed. No service, simulator, hardware, production, VM or GitHub action occurred.

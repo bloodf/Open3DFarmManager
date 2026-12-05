@@ -16,6 +16,7 @@ import {
   readCrealityPrinterBinding,
   readSdcpPrinterBinding,
   readPhrozenPrinterBinding,
+  readKobraXPrinterBinding,
 } from '../control/printer-binding.ts'
 import { createKobraLinkFilesTarget } from '../kobralink/runtime.ts'
 import type { KobraLinkFetch } from '../kobralink/client.ts'
@@ -24,7 +25,8 @@ import type { FileUploadOptions, FileUploadTarget } from './file-upload.ts'
 import type { PhrozenQualification } from '../phrozen/qualification.ts'
 
 type Targets = Readonly<{
-  upload: FileUploadTarget
+  /** Absent for a list-only backend. */
+  upload?: FileUploadTarget
   /** Absent when the backend has no file listing wired. */
   list?: FileListTarget
 }>
@@ -51,6 +53,20 @@ export function createFileTargets(input: {
   )?.printer_key
   const targets = (): Targets | undefined => {
     if (controlledKey === undefined) return undefined
+    {
+      // Kobra X is list-only: the exact provisioned handle of this
+      // assignment, never an endpoint or label from elsewhere.
+      const handle = input.config.bindingFor(input.assignmentId)
+      const local = handle && readKobraXPrinterBinding(handle)
+      if (handle && local) {
+        const mapping = readPrinterBinding(handle)
+        return local.printerKey === controlledKey &&
+          mapping?.printer_key === controlledKey &&
+          mapping.assignment_id === input.assignmentId
+          ? { list: { backend: 'kobra-x', binding: handle } }
+          : undefined
+      }
+    }
     if (collection.version === 1) {
       const handle = input.config.bindingFor(input.assignmentId)
       const binding = handle && readPrinterBinding(handle)

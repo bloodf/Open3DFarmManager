@@ -116,6 +116,40 @@ test('a wholly malformed record renders only text', () => {
     filename: 'Arquivo desconhecido',
     endedAt: 'Não informada',
     duration: 'Não informada',
+    filament: 'Não informado',
     library: 'Fora da biblioteca',
   })
+})
+
+test('recorded filament uses only valid reported values for every outcome', () => {
+  for (const outcome of ['completed', 'failed', 'cancelled']) {
+    expect(
+      row({
+        outcome,
+        filamentUsage: [
+          { tool: 'unknown', millimetres: 1234.5 },
+          { tool: 't1', grams: 3.5 },
+        ],
+      }).filament,
+    ).toBe('Filamento registrado: 1,2 m · 3,5 g')
+    expect(
+      row({
+        outcome,
+        filamentUsage: [{ tool: 'unknown', millimetres: 0, grams: 0 }],
+      }).filament,
+    ).toBe('Filamento registrado: 0 m · 0 g')
+    expect(
+      row({ outcome, filamentUsage: [{ tool: 'unknown', grams: 3.5 }] })
+        .filament,
+    ).toBe('Filamento registrado: 3,5 g')
+    expect(
+      row({
+        outcome,
+        filamentUsage: [
+          { tool: 'unknown', grams: -1, millimetres: Infinity },
+          { grams: NaN },
+        ],
+      }).filament,
+    ).toBe('Não informado')
+  }
 })

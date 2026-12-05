@@ -60,9 +60,9 @@ describe('Bambu detail stream frames', () => {
       chamber_temper: 32,
     })
     expect(frame.detail.heaters).toEqual([
-      { name: 'extruder', temperature: 210.5, target: 215, power: 0 },
-      { name: 'bed', temperature: 60, target: 65, power: 0 },
-      { name: 'chamber', temperature: 32, target: 0, power: 0 },
+      { name: 'extruder', temperature: 210.5, target: 215 },
+      { name: 'bed', temperature: 60, target: 65 },
+      { name: 'chamber', temperature: 32 },
     ])
     expect(frame.capabilities).toEqual([...BAMBU_DETAIL_CAPABILITIES])
     for (const unsupported of [
@@ -126,7 +126,6 @@ describe('Bambu detail stream frames', () => {
     expect(frame.detail.print).toEqual({
       state: 'printing',
       message: 'Alertas ainda não informados pela impressora.',
-      elapsedSeconds: 0,
       file: 'benchy',
       currentLayer: 13,
       totalLayers: 240,

@@ -15,6 +15,7 @@ import { awaitAdmittedHandle } from '../files/admission-grace.ts'
 import {
   listMoonrakerFiles,
   createThumbnailDownload,
+  type MoonrakerEstimateSelector,
   type MoonrakerFilesClient,
 } from '../moonraker/files.ts'
 import type {
@@ -23,6 +24,11 @@ import type {
 } from '../kobralink/client.ts'
 import { listBambuFiles, type BambuListOptions } from '../bambu/files.ts'
 import { listAnycubicFiles } from '../anycubic/files.ts'
+import {
+  listKobraXFiles,
+  type KobraXFileConnect,
+} from '../kobra-x/file-list.ts'
+import type { readKobraClientCertMaterial } from '../config/kobra-x-cert.ts'
 import type { PrinterBinding } from '../control/printer-binding.ts'
 import { createBambuSdCard } from '../bambu/printer-detail.ts'
 import { CrealityFileListError, listCrealityFiles } from '../creality/files.ts'
@@ -46,6 +52,14 @@ export type FileListTarget =
       }
     }
   | ({ backend: 'bambu' } & Omit<BambuListOptions, 'signal'>)
+  | {
+      /** List-only: Kobra X has no upload, download or directory target. */
+      backend: 'kobra-x'
+      binding: PrinterBinding
+      /** Test seams; the runtime always uses the real adapter and store. */
+      connect?: KobraXFileConnect
+      readCertificate?: typeof readKobraClientCertMaterial
+    }
 export type FileListOptions = Readonly<{
   targetFor(printerKey: string): FileListTarget | undefined
   /** The earliest cause of a failed listing. The wire reason stays coarse. */
@@ -415,6 +429,8 @@ export async function readPrinterFiles(
     authorized(): boolean
     previews: boolean
     directory?: string | undefined
+    /** Moonraker only: per-entry estimates when previews are off. */
+    estimates?: MoonrakerEstimateSelector | undefined
   },
 ) {
   if (input.directory !== undefined && target.backend !== 'moonraker')
@@ -459,8 +475,22 @@ export async function readPrinterFiles(
                 }
               : {}),
         },
-        { limit: 200, metadata: input.previews, directory: input.directory },
+        {
+          limit: 200,
+          metadata: input.previews,
+          directory: input.directory,
+          estimates: input.previews ? undefined : input.estimates,
+        },
       )
+    case 'kobra-x':
+      return listKobraXFiles({
+        binding: target.binding,
+        signal: input.signal,
+        authorized: input.authorized,
+        previews: input.previews,
+        connect: target.connect,
+        readCertificate: target.readCertificate,
+      })
     case 'bambu':
       return (await listBambuFiles({ ...target, signal: input.signal })).map(
         ({ name, size, modifiedAt }) => ({

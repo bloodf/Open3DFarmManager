@@ -22,13 +22,39 @@ const File = z.object({
   modified: z.number().finite().nonnegative(),
 })
 
+/** Listed entry before optional metadata is attached. */
+export type MoonrakerListedFile = Readonly<{
+  name: string
+  size: number
+  modified: number
+  directory?: true
+}>
+
+/**
+ * Chooses which listed entries (by index) may receive an estimate when full
+ * metadata is off. Each chosen file costs at most one metadata request.
+ */
+export type MoonrakerEstimateSelector = (
+  entries: readonly MoonrakerListedFile[],
+) => Iterable<number>
+
+const Estimate = z.object({
+  estimated_time: z.number().finite().nonnegative().optional(),
+})
+
 export async function listMoonrakerFiles(
   client: MoonrakerFilesClient,
   {
     limit,
     metadata = true,
     directory,
-  }: { limit: number; metadata?: boolean; directory?: string | undefined },
+    estimates,
+  }: {
+    limit: number
+    metadata?: boolean
+    directory?: string | undefined
+    estimates?: MoonrakerEstimateSelector | undefined
+  },
 ): Promise<
   Array<{
     name: string
@@ -104,11 +130,43 @@ export async function listMoonrakerFiles(
     })
     .sort((a, b) => b.modified - a.modified)
     .slice(0, Math.max(0, count - folders.length))
-  if (!metadata)
-    return [
+  if (!metadata) {
+    const listed: Array<MoonrakerListedFile & { estimatedTime?: number }> = [
       ...folders,
       ...files.map(({ name, size, modified }) => ({ name, size, modified })),
     ]
+    if (!estimates) return listed
+    const chosen = new Set(
+      [...estimates(listed)].filter(
+        (index) =>
+          Number.isInteger(index) &&
+          index >= folders.length &&
+          index < listed.length,
+      ),
+    )
+    await Promise.all(
+      [...chosen].map(async (index) => {
+        const file = files[index - folders.length]
+        const entry = listed[index]
+        if (!file || !entry) return
+        try {
+          const estimate = Estimate.safeParse(
+            await client.request('server.files.metadata', {
+              filename: file.path,
+            }),
+          )
+          if (estimate.success && estimate.data.estimated_time !== undefined)
+            listed[index] = {
+              ...entry,
+              estimatedTime: estimate.data.estimated_time,
+            }
+        } catch {
+          /* A refused or failed estimate must not hide the file. */
+        }
+      }),
+    )
+    return listed
+  }
   return [
     ...folders,
     ...(await Promise.all(

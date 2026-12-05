@@ -481,6 +481,7 @@ export function createMoonrakerSubscription(input: {
         const durableChamber = temperatures?.chamberTemperatureCelsius
         const nextFingerprint = JSON.stringify([
           parsed.printer.state,
+          parsed.printer.filename,
           parsed.printer.progress,
           parsed.printer.fans,
           parsed.printer.light,

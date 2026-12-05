@@ -13,11 +13,14 @@ import {
   draftMatchesContext,
   loadActiveSpoolSelection,
   removeSpoolSelection,
+  repairSpoolDraft,
+  unavailableSpoolSlots,
   selectionDisplayAssignments,
   spoolConfirmationContext,
   type ActiveSpoolSelection,
   type SpoolConfirmationContext,
 } from '../../apps/farm/app/utils/active-spool-confirmation.ts'
+import { activeSlotSpools } from '../../apps/farm/app/utils/slot-spools.ts'
 import type { SpoolStorage } from '../../apps/farm/app/utils/confirmed-spool-storage.ts'
 
 const farmA = '00000000-0000-4000-8000-000000000001'
@@ -249,6 +252,7 @@ describe('active spool confirmation guard', () => {
       assignmentId,
       agentId,
       slots: { [slot]: { spoolId: 11, serviceId: s1 } },
+      unconfirmed: {},
     })
   })
 
@@ -423,6 +427,34 @@ describe('legacy selections and local removal', () => {
     expect(storage.getItem(legacyKey(farmA))).toBe(
       JSON.stringify({ [slot]: 11, other: 12 }),
     )
+    expect(loaded(storage, context())).toEqual({
+      scope: context().scope,
+      confirmed: { [slot]: { spoolId: 11, serviceId: s1 } },
+      unconfirmed: { other: 12 },
+    })
+    expect(
+      selectionDisplayAssignments(loaded(storage, context()), {
+        ...context(),
+        slots: [slot, 'other'],
+      }),
+    ).toEqual({
+      [slot]: 11,
+      other: 12,
+    })
+    expect(unavailableSpoolSlots(loaded(storage, context()), [slot])).toEqual([
+      'other',
+    ])
+    const removed = removeSpoolSelection({
+      storage,
+      selection: loaded(storage, context()),
+      scope: context().scope,
+      slot: 'other',
+    })
+    expect(removed.kind).toBe('removed')
+    expect(loaded(storage, context()).unconfirmed).toEqual({})
+    expect(loaded(storage, context()).confirmed).toEqual({
+      [slot]: { spoolId: 11, serviceId: s1 },
+    })
   })
 
   it('the last removal is an authoritative empty record, so legacy does not come back', () => {
@@ -469,19 +501,232 @@ describe('legacy selections and local removal', () => {
       confirmed: { [slot]: { spoolId: 11, serviceId: s1 } },
       unconfirmed: { other: 12 },
     }
-    expect(selectionDisplayAssignments(selection, context())).toEqual({
+    expect(
+      selectionDisplayAssignments(selection, {
+        ...context(),
+        slots: [slot, 'other'],
+      }),
+    ).toEqual({
       [slot]: 11,
       other: 12,
     })
     expect(
-      selectionDisplayAssignments(
-        selection,
-        context({ inventory: [inventory(s2, [spool(11)])] }),
-      ),
+      selectionDisplayAssignments(selection, {
+        ...context({ inventory: [inventory(s2, [spool(11)])] }),
+        slots: [slot, 'other'],
+      }),
     ).toEqual({ other: 12 })
     expect(
       selectionDisplayAssignments(selection, context({ farmId: farmB })),
     ).toBeUndefined()
     expect(selectionDisplayAssignments(undefined, context())).toBeUndefined()
+    // Saved unavailable slots stay in selection state, outside live slot membership.
+    expect(selectionDisplayAssignments(selection, context())).toEqual({
+      [slot]: 11,
+    })
+    expect(selection.unconfirmed).toEqual({ other: 12 })
+    expect(unavailableSpoolSlots(selection, context().slots)).toEqual(['other'])
+  })
+})
+
+describe('deliberate confirmation repair', () => {
+  function repair(
+    storage: Memory,
+    chosen = context(),
+    current: SpoolConfirmationContext | null = chosen,
+  ) {
+    return repairSpoolDraft({
+      storage,
+      draft: createSpoolDraft(chosen, slot, 11),
+      context: current,
+    })
+  }
+
+  it('requires deliberate repair after legitimate reassignment and carries no old bindings', () => {
+    const storage = new Memory()
+    storage.setItem(legacyKey(farmA), JSON.stringify({ [slot]: 11, other: 12 }))
+    expect(confirm(storage, context()).kind).toBe('confirmed')
+    const reassigned = context({ row: row({ assignmentId: reincarnated }) })
+    const before = storage.getItem(v2Key(farmA))
+    expect(loadActiveSpoolSelection(storage, reassigned.scope)).toEqual({
+      kind: 'invalid',
+      reason: 'scope',
+    })
+    expect(storage.getItem(v2Key(farmA))).toBe(before)
+    expect(repair(storage, reassigned)).toEqual({
+      kind: 'confirmed',
+      selection: {
+        scope: reassigned.scope,
+        confirmed: { [slot]: { spoolId: 11, serviceId: s1 } },
+        unconfirmed: {},
+      },
+    })
+    expect(loaded(storage, reassigned)).toEqual({
+      scope: reassigned.scope,
+      confirmed: { [slot]: { spoolId: 11, serviceId: s1 } },
+      unconfirmed: {},
+    })
+    // The old tab still cannot replace the current assignment with its old draft.
+    expect(repair(storage, context(), reassigned)).toEqual({
+      kind: 'blocked',
+      reason: 'context',
+    })
+  })
+
+  it('repairs invalid storage only with a new choice and fresh exact evidence', () => {
+    const storage = new Memory()
+    storage.setItem(v2Key(farmA), '{invalid')
+    const before = storage.getItem(v2Key(farmA))
+    const cases: [SpoolConfirmationContext | null, string][] = [
+      [null, 'context'],
+      [context({ farmId: farmB }), 'context'],
+      [context({ viewGeneration: 2 }), 'context'],
+      [
+        { ...context(), scope: { ...context().scope, agentId: reincarnated } },
+        'context',
+      ],
+      [context({ row: row({ connection: 'closed' }) }), 'observation'],
+      [context({ row: row({ historical: true }) }), 'observation'],
+      [context({ row: row({ status: 'revoked' }) }), 'observation'],
+      [context({ row: row({ externalActive: true }) }), 'moonraker'],
+      [
+        context({ inventory: [inventory(s1, [], { historical: true })] }),
+        'service',
+      ],
+      [context({ inventory: [inventory(s2, [spool(11)])] }), 'service'],
+      [{ ...context(), slots: [] }, 'slot'],
+      [context({ inventory: [inventory(s1, [])] }), 'absent'],
+      [
+        context({ inventory: [inventory(s1, [spool(11), spool(11)])] }),
+        'duplicate',
+      ],
+      [
+        context({
+          inventory: [inventory(s1, [spool(11, { archived: true })])],
+        }),
+        'archived',
+      ],
+    ]
+    for (const [current, reason] of cases) {
+      expect(repair(storage, context(), current)).toEqual({
+        kind: 'blocked',
+        reason,
+      })
+      expect(storage.getItem(v2Key(farmA))).toBe(before)
+    }
+    expect(repair(storage)).toEqual({
+      kind: 'confirmed',
+      selection: {
+        scope: context().scope,
+        confirmed: { [slot]: { spoolId: 11, serviceId: s1 } },
+        unconfirmed: {},
+      },
+    })
+    // A valid record repaired by another tab must survive a stale repair click.
+    expect(repair(storage)).toEqual({ kind: 'blocked', reason: 'context' })
+  })
+
+  it('a failed repair never confirms or grants remaining grams', () => {
+    const storage = new Memory()
+    storage.setItem(v2Key(farmA), '{invalid')
+    storage.failWrites = true
+    expect(repair(storage)).toEqual({ kind: 'failed', reason: 'write' })
+    expect(storage.getItem(v2Key(farmA))).toBe('{invalid')
+    expect(loadActiveSpoolSelection(storage, context().scope)).toEqual({
+      kind: 'invalid',
+      reason: 'data',
+    })
+    expect(
+      activeSlotSpools({
+        farmId: farmA,
+        row: row(),
+        inventory: [inventory(s1, [spool(11)])],
+        now,
+        assignments: {},
+      }),
+    ).toEqual([])
+    expect(
+      repairSpoolDraft({
+        storage: null,
+        draft: createSpoolDraft(context(), slot, 11),
+        context: context(),
+      }),
+    ).toEqual({ kind: 'failed', reason: 'read' })
+    const unreadable: SpoolStorage = {
+      getItem() {
+        throw new Error('denied')
+      },
+      setItem() {
+        throw new Error('must not write')
+      },
+    }
+    expect(
+      repairSpoolDraft({
+        storage: unreadable,
+        draft: createSpoolDraft(context(), slot, 11),
+        context: context(),
+      }),
+    ).toEqual({ kind: 'failed', reason: 'read' })
+  })
+
+  it('retains unconfirmed selections without granting grams or live slot membership', () => {
+    const storage = new Memory()
+    storage.setItem(legacyKey(farmA), JSON.stringify({ [slot]: 11, other: 12 }))
+    expect(confirm(storage, context()).kind).toBe('confirmed')
+    const selection = loaded(storage, context())
+    expect(selection.unconfirmed).toEqual({ other: 12 })
+    expect(unavailableSpoolSlots(selection, [slot])).toEqual(['other'])
+    expect(selectionDisplayAssignments(selection, context())).toEqual({
+      [slot]: 11,
+    })
+    const display = selectionDisplayAssignments(selection, {
+      ...context(),
+      slots: [slot, 'other'],
+    })
+    expect(display).toEqual({ [slot]: 11, other: 12 })
+    if (display === undefined)
+      throw new Error('Missing current-scope display assignments')
+    const active = activeSlotSpools({
+      farmId: farmA,
+      row: row(),
+      inventory: [inventory(s1, [spool(11), spool(12)])],
+      now,
+      assignments: display,
+    })
+    expect(
+      active.map((item) => ({
+        slot: item.slot,
+        remainingGrams: item.remainingGrams,
+      })),
+    ).toEqual([
+      { slot: 'other', remainingGrams: undefined },
+      { slot, remainingGrams: undefined },
+    ])
+    expect(
+      checkSpoolConfirmation(
+        createSpoolDraft(context(), 'other', 12),
+        context(),
+        selection,
+      ),
+    ).toEqual({ kind: 'blocked', reason: 'slot' })
+    const supported = {
+      ...context({ inventory: [inventory(s1, [spool(11), spool(12)])] }),
+      slots: [slot, 'other'],
+    }
+    const result = confirmSpoolDraft({
+      storage,
+      draft: createSpoolDraft(supported, 'other', 12),
+      context: supported,
+      selection,
+    })
+    expect(result.kind).toBe('confirmed')
+    expect(loaded(storage, supported)).toEqual({
+      scope: supported.scope,
+      confirmed: {
+        [slot]: { spoolId: 11, serviceId: s1 },
+        other: { spoolId: 12, serviceId: s1 },
+      },
+      unconfirmed: {},
+    })
   })
 })

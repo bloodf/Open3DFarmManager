@@ -32,6 +32,7 @@ import { wallCardProps } from '../utils/farm-wall-card.ts'
 import { activeSlotSpools } from '../utils/slot-spools.ts'
 import {
   selectionDisplayAssignments,
+  loadActiveSpoolSelection,
   spoolConfirmationContext,
   type ActiveSpoolSelection,
 } from '../utils/active-spool-confirmation.ts'
@@ -109,10 +110,18 @@ watch(
 function spoolContextFor(row: FarmRow, clock = now.value) {
   const current = ready.value
   if (!current?.scope) return null
+  const matches = current.rows.filter(
+    (candidate) =>
+      candidate.assignment.assignmentId === row.assignment.assignmentId &&
+      candidate.assignment.agentId === row.assignment.agentId &&
+      candidate.assignment.printerKey === row.assignment.printerKey,
+  )
+  const liveRow = matches.length === 1 ? matches[0] : undefined
+  if (!liveRow) return null
   return spoolConfirmationContext({
     farmId: current.scope.farmId,
     viewGeneration: current.scope.viewEpoch,
-    row,
+    row: liveRow,
     inventory: current.spools,
     now: clock,
   })
@@ -121,15 +130,37 @@ function spoolsFor(row: FarmRow) {
   const current = ready.value
   const context = spoolContextFor(row)
   if (!current?.scope || !context) return []
-  return activeSlotSpools({
+  let selection: ActiveSpoolSelection | undefined =
+    spoolSelections.value[row.assignment.assignmentId]
+  // Reload through the validated API so untouched unconfirmed slots stay visible.
+  if (import.meta.client) {
+    try {
+      const loaded = loadActiveSpoolSelection(
+        window.localStorage,
+        context.scope,
+      )
+      selection = loaded.kind === 'ready' ? loaded.selection : undefined
+    } catch {
+      selection = undefined
+    }
+  }
+  const input = {
     farmId: current.scope.farmId,
     row,
     inventory: current.spools,
     now: now.value,
-    assignments: selectionDisplayAssignments(
-      spoolSelections.value[row.assignment.assignmentId],
-      context,
-    ),
+  }
+  const assignments = selectionDisplayAssignments(selection, context) ?? {}
+  const confirmed = activeSlotSpools(input)
+  return activeSlotSpools({ ...input, assignments }).map((spool) => {
+    // Only the validated persisted binding may supply grams. Numeric
+    // unconfirmed selections remain display-only, including after reload.
+    if (!selection?.confirmed[spool.slot]) return spool
+    return (
+      confirmed.find(
+        (saved) => saved.slot === spool.slot && saved.spoolId === spool.spoolId,
+      ) ?? spool
+    )
   })
 }
 const lastKnown = useLastKnownStates({
@@ -666,7 +697,7 @@ function cancelPause(event: Event) {
           @spool-selection="
             spoolSelections = {
               ...spoolSelections,
-              [inspectedRow.assignment.assignmentId]: $event,
+              [$event.scope.assignmentId]: $event,
             }
           "
         >

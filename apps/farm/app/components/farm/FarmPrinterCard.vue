@@ -55,25 +55,17 @@ function temperatureLabel(value: number | undefined): string {
   return formatTemperature(value) ?? 'Indisponível'
 }
 
-const DEFAULT_SPOOL_SLOTS = [
-  'external',
-  'ams:0:0',
-  'ams:0:1',
-  'ams:0:2',
-  'ams:0:3',
-]
-
 function activeSpoolSlots(row: FarmRow): string[] {
   if (
-    row.observation &&
-    (row.observation.historical ||
-      observationAge(row.observation, props.liveNow()).stale)
+    row.connection !== 'authenticated' ||
+    !row.observation ||
+    row.observation.historical ||
+    observationAge(row.observation, props.liveNow()).stale
   )
-    return [...DEFAULT_SPOOL_SLOTS]
-  const fromMaterials = (row.observation?.state.materials ?? []).map(
+    return []
+  return (row.observation.state.materials ?? []).map(
     (material) => material.slot,
   )
-  return fromMaterials.length ? fromMaterials : [...DEFAULT_SPOOL_SLOTS]
 }
 function connectionText(row: FarmRow) {
   switch (row.connection) {

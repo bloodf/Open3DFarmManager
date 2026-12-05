@@ -68,7 +68,8 @@ function fixture(keys = ['a', 'b']) {
 test('Moonraker current job fields survive the live provider without leaking terminal history', () => {
   const f = fixture(['a'])
   const observe = (
-    state: 'printing' | 'paused' | 'complete' | 'cancelled' | 'error' | 'standby',
+    state:
+      'printing' | 'paused' | 'complete' | 'cancelled' | 'error' | 'standby',
     stats: Record<string, unknown>,
     epoch = 1,
   ) => {

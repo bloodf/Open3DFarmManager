@@ -594,7 +594,8 @@ test('PreForm host readings expire and cannot return from a withdrawn epoch', ()
 test('Moonraker current job fields survive the live provider without leaking terminal history', () => {
   const f = fixture(['a'])
   const observe = (
-    state: 'printing' | 'paused' | 'complete' | 'cancelled' | 'error' | 'standby',
+    state:
+      'printing' | 'paused' | 'complete' | 'cancelled' | 'error' | 'standby',
     stats: Record<string, unknown>,
     epoch = 1,
   ) => {

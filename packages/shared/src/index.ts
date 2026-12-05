@@ -439,6 +439,15 @@ export {
 export type { U1ExtendedProbeObservation } from './orca-u1/u1-extended-probe.ts'
 export { storedPressureAdvance } from './orca-u1/u1-gcode-pressure-advance.ts'
 export {
+  prepareU1Gcode,
+  U1GcodeRefusal,
+} from './orca-u1/u1-gcode-process-plan.ts'
+export type {
+  PurifierMode as U1GcodePurifierMode,
+  U1GcodePolicy,
+  U1GcodeResult,
+} from './orca-u1/u1-gcode-process-plan.ts'
+export {
   readU1GcodeSettings,
   splitU1GcodeList,
 } from './orca-u1/u1-gcode-summary-settings.ts'

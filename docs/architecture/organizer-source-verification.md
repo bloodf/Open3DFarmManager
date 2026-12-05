@@ -36,8 +36,7 @@ These signatures specify future server code, not current exports. Domain proposa
 declare const authority: unique symbol
 export type VerifiedSource = { readonly [authority]: true }
 export type SourceResult =
-  | { readonly ok: true; readonly source: VerifiedSource }
-  | ArrangeRefusal
+  { readonly ok: true; readonly source: VerifiedSource } | ArrangeRefusal
 
 export function openVerifiedLibrarySource(
   blobs: Pick<BlobStore, 'read'>,
@@ -116,4 +115,4 @@ All result writing still refuses assembly records, sliced selected plates, selec
 
 The streaming hash placement has a concrete existing platform implementation; there is no need to invent a shared crypto facility. The facade is still unimplemented. ZIP review corrections, private transform/check operations, route binding, provenance/transaction work and resource admission remain implementation prerequisites. Portable browser-side streamed verification is deliberately unresolved outside this server profile.
 
-For this documentation change, bounded code/design inspection and `git diff --check` are the evidence. The checkout has no executable owned Prettier; no formatter dependency was installed. No unit file changed, so no unit suite was run. Lint, typecheck and build belong to the gate owner. Browser/e2e, database, security integration, Go/RTSP and final acceptance remain deferred under repository policy. Gortex could not navigate this worktree because no view was bound; bounded text search supplied the evidence without daemon/index changes.
+For this documentation change, bounded code/design inspection and `git diff --check` are the evidence. The owned document passes Prettier 3.10.1 formatting checks; the formatter ran from an isolated temporary cache without repository dependency changes. No unit file changed, so no unit suite was run. Lint, typecheck and build belong to the gate owner. Browser/e2e, database, security integration, Go/RTSP and final acceptance remain deferred under repository policy. Gortex could not navigate this worktree because no view was bound; bounded text search supplied the evidence without daemon/index changes.

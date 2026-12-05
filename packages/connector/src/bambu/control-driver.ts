@@ -305,6 +305,7 @@ export function openFixedBambuControl(input: {
     }
     const preparedSend = transport.preparePublish(payload)
     const capturedSent = sentBambuRequest(payload)
+    const capturedMono = input.clock.monotonicNow()
     const acknowledgement = async () => {
       await preparedSend.completion
       await wait(
@@ -331,14 +332,15 @@ export function openFixedBambuControl(input: {
     )
     let used = false
     return Object.freeze({
-      send(): undefined {
+      send(): undefined | 'not-sent' {
         if (used) throw failure()
         used = true
+        if (preparedSend.cancelled) return 'not-sent'
         action = next
         sent = capturedSent
         reply = 'none'
         sentSequence = sequence
-        sentMono = input.clock.monotonicNow()
+        sentMono = capturedMono
         return preparedSend.send()
       },
       waitForAcknowledgement: () => completion,
@@ -352,7 +354,7 @@ export function openFixedBambuControl(input: {
     const preparedSend = preflight(next, args, request)
     current()
     if (request.signal.aborted || !request.beforeSend()) throw failure()
-    preparedSend.send()
+    if (preparedSend.send() === 'not-sent') throw failure()
     return preparedSend.waitForAcknowledgement()
   }
   const driver: PauseDriver = {

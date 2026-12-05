@@ -349,8 +349,10 @@ export function createBambuControlTransport(
     })
     // Register before exposing the synchronous handoff, including unsent cancellation.
     let used = false
+    let cancelled = false
     pending.add(completion)
     unsent.set(completion, () => {
+      cancelled = true
       used = true
       pending.delete(completion)
       reject(new Error('Bambu request not sent'))
@@ -358,6 +360,9 @@ export function createBambuControlTransport(
     void completion.catch(() => {})
     return Object.freeze({
       completion,
+      get cancelled() {
+        return cancelled
+      },
       send(): undefined {
         if (used) throw new Error('Bambu request already sent')
         if (stopped) throw new Error('Bambu request unavailable')

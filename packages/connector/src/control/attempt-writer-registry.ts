@@ -163,8 +163,8 @@ export function createAttemptWriterRegistry() {
     handoff(
       handle: AttemptWriterHandle,
       permit: HandoffPermit,
-      finalSend: () => undefined,
-    ): void {
+      finalSend: () => undefined | 'not-sent',
+    ): undefined | 'not-sent' {
       const writer = writerOf(handle)
       if (writer.state !== 'active' || permits.get(permit) !== handle)
         throw new Error('handoff unavailable')
@@ -172,7 +172,10 @@ export function createAttemptWriterRegistry() {
       writer.outcome = 'unknown'
       sending = true
       try {
-        finalSend()
+        const result = finalSend()
+        if (result === 'not-sent') writer.outcome = 'not-handed-off'
+        else if (result !== undefined) throw new Error('invalid handoff result')
+        return result
       } finally {
         sending = false
       }

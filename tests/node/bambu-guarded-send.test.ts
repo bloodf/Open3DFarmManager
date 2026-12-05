@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createAttemptWriterRegistry } from '../../packages/connector/src/control/attempt-writer-registry.ts'
 import { test, type TestContext } from 'node:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -77,7 +78,7 @@ test('pinned MQTT forced end leaves a QoS 0 completion on drain after destroying
   socket.removeListener('drain', callback)
 })
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, monotonicNow = () => performance.now()) {
   const directory = mkdtempSync(join(tmpdir(), 'bambu-guarded-send-'))
   let client!: MqttClient
   const socket = new DrainSocket()
@@ -137,7 +138,7 @@ async function fixture(t: TestContext) {
   const fixed = openFixedBambuControl({
     binding,
     connectionGeneration: 7,
-    clock: { monotonicNow: () => performance.now() },
+    clock: { monotonicNow },
     publish() {},
     signal: controller.signal,
   })
@@ -206,6 +207,58 @@ async function fixture(t: TestContext) {
     },
   }
 }
+
+test('handoff does not call the injected clock or reenter the registry', async (t) => {
+  let onClock = () => {}
+  let calls = 0
+  const f = await fixture(t, () => {
+    calls++
+    onClock()
+    return performance.now()
+  })
+  onClock = () => {
+    f.guard.inspect()
+  }
+  const prepared = await f.fixed.driver.guardedExecute!(
+    'set_speed',
+    { level: 'standard' },
+    { binding: f.binding, signal: f.controller.signal },
+  )
+  assert.ok(prepared)
+  const preflightCalls = calls
+  f.guard.handoff(f.writer, f.guard.issuePermit(f.writer), prepared.send)
+  assert.equal(calls, preflightCalls)
+  assert.equal(f.frames.length, 1)
+})
+
+test('registry reentry during handoff still poisons the journal', async (t) => {
+  const f = await fixture(t)
+  assert.throws(
+    () =>
+      f.guard.handoff(f.writer, f.guard.issuePermit(f.writer), () => {
+        f.guard.inspect()
+        return undefined
+      }),
+    /handoff stack active/,
+  )
+  assert.equal(f.guard.inspect().state, 'poisoned')
+})
+
+test('registry retains never handed off outcome for a refused send', async () => {
+  const registry = createAttemptWriterRegistry()
+  const writer = registry.register({
+    journal: 'j',
+    epoch: 'e',
+    attempt: 'a',
+    printer: 'p',
+  })
+  assert.equal(
+    registry.handoff(writer, registry.issuePermit(writer), () => 'not-sent'),
+    'not-sent',
+  )
+  await registry.revoke(writer, { cancel() {}, close: async () => {} })
+  assert.equal(registry.inspect(writer).evidence?.outcome, 'not-handed-off')
+})
 
 test('actual Bambu factory encloses one immutable reference packet in the real guard handoff', async (t) => {
   const f = await fixture(t)
@@ -395,14 +448,32 @@ test('closing an unsent request rejects completion instead of acknowledging it',
   assert.ok(prepared)
   const rejected = assert.rejects(
     prepared.waitForAcknowledgement(),
-    /Bambu request not sent/,
+    new Error('Bambu request not sent'),
   )
   const closing = f.fixed.close()
   await rejected
   await f.socket.destroying.promise
-  assert.throws(prepared.send)
+  const permit = f.guard.issuePermit(f.writer)
+  assert.equal(f.guard.handoff(f.writer, permit, prepared.send), 'not-sent')
+  assert.equal(f.guard.inspect().state, 'active')
   f.finishClose()
   await closing
+  const proof = await f.guard.completeAttempt(f.writer)
+  assert.equal(f.guard.inspect().state, 'active')
+  assert.throws(
+    () =>
+      f.guard.consumeProof(
+        proof,
+        {
+          journal: 'journal',
+          epoch: 'epoch',
+          attempt: 'attempt',
+          printer: 'printer',
+        },
+        () => true,
+      ),
+    /quiescent original writer required/,
+  )
   assert.deepEqual(f.frames, [])
 })
 

@@ -126,13 +126,13 @@ export function createJournalLifetime<Journal>(
     handoff(
       handle: AttemptWriterHandle,
       permit: HandoffPermit,
-      send: () => undefined,
-    ): void {
+      send: () => undefined | 'not-sent',
+    ): undefined | 'not-sent' {
       active()
       if (registry.inspect(handle).state !== 'active')
         throw new Error('handoff unavailable')
       try {
-        registry.handoff(handle, permit, send)
+        return registry.handoff(handle, permit, send)
       } catch (error) {
         lifetime.poison(error)
         throw error

@@ -1,7 +1,16 @@
+import { createJournalLifetime } from './journal-lifetime.ts'
 import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync } from 'node:fs'
-import { join } from 'node:path'
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  realpathSync,
+  statfsSync,
+} from 'node:fs'
+import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import {
   LibraryPrintArgs,
@@ -285,6 +294,11 @@ type State = {
   wallBase: number
   monotonicBase: number
   closed: boolean
+  guarded: boolean
+  sealed: boolean
+  poison?: (error: unknown) => void
+  identity: string
+  directoryIdentity: string
 }
 type Receipt = {
   journal: State
@@ -294,6 +308,16 @@ type Receipt = {
   finishAttempted: boolean
 }
 const journals = new WeakMap<JournalHandle, State>()
+// Strong ownership survives dropped public handles and failed close.
+const openInodes = new Map<string, Set<State>>()
+const failedStartupCloses = new Map<
+  string,
+  { database: DatabaseSyncType; error: unknown }
+>()
+function inode(path: string): string {
+  const stat = lstatSync(path)
+  return `${stat.dev}:${stat.ino}`
+}
 const receipts = new WeakMap<ClaimHandle, Receipt>()
 
 const legacyActionSchema = `CREATE TABLE control_command_actions (cmd_id TEXT PRIMARY KEY, action TEXT NOT NULL CHECK(action IN ('pause','resume','cancel'))) STRICT`
@@ -494,8 +518,18 @@ function privateEntry(path: string, directory: boolean) {
       'Command journal requires current-user private regular storage',
     )
 }
-function privateStorage(state: Pick<State, 'directory' | 'path'>) {
+function privateStorage(
+  state: Pick<State, 'directory' | 'path'> &
+    Partial<Pick<State, 'identity' | 'directoryIdentity'>>,
+) {
   privateEntry(state.directory, true)
+  if (
+    state.identity !== undefined &&
+    (state.identity !== inode(state.path) ||
+      (state.directoryIdentity !== undefined &&
+        state.directoryIdentity !== inode(state.directory)))
+  )
+    throw new Error('Command journal storage replaced')
   for (const suffix of ['', '-wal', '-shm', '-journal'])
     if (lstatSync(state.path + suffix, { throwIfNoEntry: false }))
       privateEntry(state.path + suffix, false)
@@ -503,7 +537,16 @@ function privateStorage(state: Pick<State, 'directory' | 'path'>) {
 function stateOf(handle: unknown): State | null {
   if (!(handle instanceof JournalHandle)) return null
   const state = journals.get(handle)
-  return state && !state.closed ? state : null
+  if (!state || state.closed || state.sealed) return null
+  if (state.guarded) {
+    try {
+      privateStorage(state)
+    } catch (error) {
+      state.poison?.(error)
+      return null
+    }
+  }
+  return state
 }
 function validateWall(now: number): number {
   if (
@@ -559,14 +602,23 @@ function releaseRestartHolds(
     .run(finishedBy)
 }
 function transaction<T>(state: State, run: () => T): T {
-  privateStorage(state)
-  state.database.exec('BEGIN IMMEDIATE')
+  if (!state.guarded) {
+    privateStorage(state)
+    state.database.exec('BEGIN IMMEDIATE')
+  }
   let committed = false
   try {
+    if (state.guarded) {
+      privateStorage(state)
+      state.database.exec('BEGIN IMMEDIATE')
+    }
     const result = run()
     state.database.exec('COMMIT')
     committed = true
     return result
+  } catch (error) {
+    state.poison?.(error)
+    throw error
   } finally {
     if (!committed)
       try {
@@ -577,11 +629,14 @@ function transaction<T>(state: State, run: () => T): T {
   }
 }
 /** Opens only the distinct v2 pause journal. Unknown schemas and unsafe files are not repaired. */
-export function openCommandJournal(input: {
-  directory: string
-  clock: () => number
-  capacity?: number
-}): CommandJournalHandle {
+function openJournal(
+  input: {
+    directory: string
+    clock: () => number
+    capacity?: number
+  },
+  guarded: boolean,
+): CommandJournalHandle {
   const capacity = input.capacity ?? MAX_CAPACITY
   if (
     typeof input.directory !== 'string' ||
@@ -594,7 +649,29 @@ export function openCommandJournal(input: {
     throw new Error('Invalid command journal configuration')
   mkdirSync(input.directory, { recursive: true, mode: 0o700 })
   privateEntry(input.directory, true)
+  if (guarded) {
+    if (
+      process.version !== 'v24.22.2' ||
+      process.platform !== 'linux' ||
+      process.arch !== 'x64' ||
+      realpathSync(input.directory) !== input.directory ||
+      ![0xef53, 0x58465342, 0x9123683e].includes(
+        statfsSync(input.directory).type,
+      )
+    )
+      throw new Error('Unsupported guarded journal storage or runtime')
+  }
   const path = join(input.directory, 'pause-commands.sqlite')
+  for (const states of openInodes.values()) {
+    if (
+      [...states].some(
+        (state) =>
+          resolve(state.path) === resolve(path) && (guarded || state.guarded),
+      )
+    )
+      throw new Error('Command journal inode already owned')
+  }
+  const directoryIdentity = inode(input.directory)
   let created = false
   if (!existsSync(path)) {
     try {
@@ -611,12 +688,34 @@ export function openCommandJournal(input: {
     }
   }
   privateStorage({ directory: input.directory, path })
+  const identity = inode(path)
+  if (failedStartupCloses.has(identity))
+    throw new Error('Journal close failed; ownership retained')
+  const owners = openInodes.get(identity)
+  if (owners && (guarded || [...owners].some((owner) => owner.guarded)))
+    throw new Error('Command journal inode already owned')
   const writerId = randomUUID()
   const database = new DatabaseSync(path, {
     timeout: 100,
     allowExtension: false,
   })
   try {
+    if (guarded) {
+      // Set this before even preparing a version query: prepare may read schema.
+      database.exec('PRAGMA locking_mode=EXCLUSIVE')
+      const version = database
+        .prepare(
+          'SELECT sqlite_version() AS version, sqlite_source_id() AS source',
+        )
+        .get()
+      if (
+        version?.version !== '3.53.4' ||
+        version.source !==
+          '2026-07-24 19:02:57 bf7c7f30031888f4e796e429ab3978879485813aaca6f641c7b33e4e09459bcc'
+      )
+        throw new Error('Unsupported guarded SQLite build')
+      database.exec('BEGIN EXCLUSIVE; COMMIT')
+    }
     // Inspect identity before any persistent pragma can alter an unrelated database.
     const initialVersion = database
       .prepare('PRAGMA user_version')
@@ -861,9 +960,13 @@ export function openCommandJournal(input: {
       database.prepare('PRAGMA synchronous').get()?.synchronous !== 2
     )
       throw new Error('Command journal durability unavailable')
-    privateStorage({ directory: input.directory, path })
+    privateStorage({
+      directory: input.directory,
+      path,
+      ...(guarded ? { identity, directoryIdentity } : {}),
+    })
     const handle = new JournalHandle()
-    journals.set(handle, {
+    const state: State = {
       database,
       directory: input.directory,
       path,
@@ -873,10 +976,22 @@ export function openCommandJournal(input: {
       wallBase: validateWall(input.clock()),
       monotonicBase: performance.now(),
       closed: false,
-    })
+      guarded,
+      sealed: false,
+      identity,
+      directoryIdentity,
+    }
+    journals.set(handle, state)
+    const registered = openInodes.get(identity) ?? new Set<State>()
+    registered.add(state)
+    openInodes.set(identity, registered)
     return handle
   } catch (error) {
-    database.close()
+    try {
+      database.close()
+    } catch (closeError) {
+      failedStartupCloses.set(identity, { database, error: closeError })
+    }
     throw error
   }
 }
@@ -1442,11 +1557,51 @@ export function readCommandOutcome(
     return null
   }
 }
-export function closeCommandJournal(handle: CommandJournalHandle): void {
-  const state = stateOf(handle)
-  if (!state) return
-  state.closed = true
+function closeState(state: State): void {
   state.database.close()
+  state.closed = true
+  const owners = openInodes.get(state.identity)
+  owners?.delete(state)
+  if (owners?.size === 0) openInodes.delete(state.identity)
+}
+export function closeCommandJournal(handle: CommandJournalHandle): void {
+  const state = journals.get(handle)
+  if (!state || state.closed) return
+  if (state.guarded)
+    throw new Error('Guarded journal requires revoke and drain')
+  state.closed = true
+  closeState(state)
+}
+export function openCommandJournal(input: {
+  directory: string
+  clock: () => number
+  capacity?: number
+}): CommandJournalHandle {
+  return openJournal(input, false)
+}
+/**
+ * INACTIVE. Node 24.22.2 / SQLite 3.53.4 / Linux x64 default VFS,
+ * local ext/XFS/Btrfs only, per sqlite-exclusive-lifetime-contract.md.
+ * The private directory must stay mounted and unchanged. All cooperating
+ * journal users must use this module, with no independent file descriptors or
+ * separately linked SQLite copies. This does not defend against privileged
+ * replacement, mount aliases, detached work, or broken filesystem locking.
+ * Runtime pause-control has deliberately not adopted this API yet.
+ */
+export function openGuardedJournal(
+  input: Parameters<typeof openCommandJournal>[0],
+) {
+  const handle = openJournal(input, true)
+  const state = journals.get(handle)!
+  const lifetime = createJournalLifetime(
+    handle,
+    () => closeState(state),
+    () => {
+      state.sealed = true
+    },
+  )
+  state.poison = lifetime.poison
+  return lifetime
 }
 
 export function readCommandAction(

@@ -188,17 +188,19 @@ export function statsProjection(input: StatsProjectionInput): StatsProjection {
   const raw = histHere(historyEntries(input.history), input.spoolmanUrl)
   const calendar = statsCalendar(input.now, input.timeZone)
   const history = raw.map(typedEntry)
-  if (raw.length) requireKey(raw[0], 'time')
+  const first = raw[0]
+  if (first) requireKey(first, 'time')
   const start =
     period === 'all'
       ? 0
       : period === 'year'
         ? calendar.yearStart
         : input.now - (period === '90' ? 90 : 30) * DAY
-  for (const [i, entry] of history.entries())
-    if ((entry.time || 0) >= start)
+  raw.forEach((entry, i) => {
+    if ((history[i]?.time || 0) >= start)
       for (const key of ['time', 'name', 'printer', 'result'])
-        requireKey(raw[i], key)
+        requireKey(entry, key)
+  })
   return statsData({
     history,
     origin,

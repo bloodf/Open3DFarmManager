@@ -141,6 +141,18 @@ describe('spool feature links', () => {
     expect(usageReportHref(FARM, 'printer')).toBe(
       `/api/farms/${FARM}/spool-library/reports/usage?groupBy=printer&format=csv`,
     )
+    expect(usageReportHref(FARM, 'period')).toBe(
+      `/api/farms/${FARM}/spool-library/reports/usage?groupBy=period&format=csv&period=day`,
+    )
+    expect(usageReportHref(FARM, 'period', 'csv', 'week')).toBe(
+      `/api/farms/${FARM}/spool-library/reports/usage?groupBy=period&format=csv&period=week`,
+    )
+    expect(usageReportHref(FARM, 'period', 'json', 'month')).toBe(
+      `/api/farms/${FARM}/spool-library/reports/usage?groupBy=period&format=json&period=month`,
+    )
+    expect(usageReportHref(FARM, 'job', 'csv', 'week')).toBe(
+      `/api/farms/${FARM}/spool-library/reports/usage?groupBy=job&format=csv`,
+    )
     expect(inventoryReportHref(FARM, 'low-stock')).toBe(
       `/api/farms/${FARM}/spool-library/reports/inventory?format=csv&view=low-stock`,
     )

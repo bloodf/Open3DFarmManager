@@ -35,6 +35,7 @@ export interface UsageListResponse {
 }
 
 export type UsageGroupBy = 'job' | 'printer' | 'filament' | 'period'
+export type UsagePeriod = 'day' | 'week' | 'month'
 
 export interface UsageReportRow {
   jobId?: number | null

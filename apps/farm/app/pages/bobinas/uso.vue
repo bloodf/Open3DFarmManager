@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import Button from '../../components/ui/Button.vue'
 import Dialog from '../../components/ui/Dialog.vue'
 import EmptyState from '../../components/ui/EmptyState.vue'
@@ -21,10 +21,12 @@ import {
   formatStamp,
   GROUP_BY_OPTIONS,
   parseAmount,
+  usageReportHref,
 } from '../../utils/spool-features-format.ts'
 import type {
   PrinterRef,
   UsageGroupBy,
+  UsagePeriod,
   UsageListResponse,
   UsageRecord,
   UsageReport,
@@ -42,6 +44,8 @@ const canWrite = ref(false)
 const busy = ref(false)
 const filters = reactive({ printerId: '', spoolId: '', jobId: '' })
 const groupBy = ref<UsageGroupBy>('job')
+const period = ref<UsagePeriod>('day')
+let requestId = 0
 
 const correcting = ref<UsageRecord | null>(null)
 const correctOpen = ref(false)
@@ -60,28 +64,43 @@ function usageQuery(): Record<string, string> {
   return query
 }
 
-async function loadUsage(farmId: string) {
+async function loadUsage(farmId: string, current = () => true) {
+  const id = ++requestId
+  records.value = []
+  report.value = null
   const query = usageQuery()
   const [list, summary] = await Promise.all([
     featureFetch<UsageListResponse>(farmId, 'usage', { query }),
     featureFetch<UsageReport>(farmId, 'reports/usage', {
-      query: { ...query, groupBy: groupBy.value },
+      query: {
+        ...query,
+        groupBy: groupBy.value,
+        ...(groupBy.value === 'period' ? { period: period.value } : {}),
+      },
     }),
   ])
+  if (id !== requestId || !current()) return
   records.value = list.records
   currency.value = list.currency
   report.value = summary
 }
 
-async function load(farmId: string) {
+async function load(farmId: string, current = () => true) {
+  const id = ++requestId
+  records.value = []
+  report.value = null
+  printers.value = []
+  spools.value = []
+  canWrite.value = false
   const [printerList, spoolList] = await Promise.all([
     fetchPrinters(farmId),
     fetchSpools(farmId),
   ])
+  if (id !== requestId || !current()) return
   printers.value = printerList
   spools.value = spoolList.items
   canWrite.value = spoolList.canWrite
-  await loadUsage(farmId)
+  await loadUsage(farmId, current)
 }
 
 const page = useSpoolFeaturePage(load)
@@ -98,6 +117,25 @@ const {
   actionError,
   selectFarm,
 } = page
+watch(
+  farmId,
+  (next) => {
+    if (next) return
+    requestId++
+    records.value = []
+    report.value = null
+    printers.value = []
+    spools.value = []
+    canWrite.value = false
+  },
+  { flush: 'sync' },
+)
+
+const exportHref = computed(() => {
+  const href = usageReportHref(farmId.value, groupBy.value, 'csv', period.value)
+  const filtersQuery = new URLSearchParams(usageQuery()).toString()
+  return filtersQuery ? `${href}&${filtersQuery}` : href
+})
 
 const spoolById = computed(
   () => new Map(spools.value.map((spool) => [spool.id, spool])),
@@ -316,6 +354,14 @@ async function submitManual() {
               </option>
             </select>
           </label>
+          <label v-if="groupBy === 'period'" class="feature-field">
+            Período
+            <select v-model="period">
+              <option value="day">Dia</option>
+              <option value="week">Semana</option>
+              <option value="month">Mês</option>
+            </select>
+          </label>
           <Button type="submit">Aplicar</Button>
         </form>
       </FeaturePanel>
@@ -324,6 +370,7 @@ async function submitManual() {
         title="Resumo de consumo e custo"
         description="Custo = preço da bobina (ou do filamento) ÷ peso inicial × gramas usadas."
       >
+        <p><a :href="exportHref">Exportar CSV</a></p>
         <EmptyState
           v-if="!report || !report.rows.length"
           title="Sem consumo registrado"

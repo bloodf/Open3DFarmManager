@@ -1,4 +1,8 @@
-import type { SpoolReadAuthorizationDecision } from '../utils/spool-read-authorization.ts'
+import type {
+  InventoryServerObservationInput,
+  InventoryServerObservationDecision,
+  SpoolReadAuthorizationDecision,
+} from '../utils/spool-read-authorization.ts'
 import {
   readSignallingCredentialRecords,
   readSignallingSuccessorRecords,
@@ -97,6 +101,16 @@ export type ConnectorCurrentDecision =
 export type SignallingReadDecision =
   | { ok: true; authority: SignallingAuthority; observedAt: number }
   | { ok: false; reason: 'denied' | 'invalid-input' | 'storage-unavailable' }
+type LockedFactsDecision =
+  | {
+      ok: true
+      authority: SignallingAuthority
+      observedAt: number
+      farmRole: 'viewer' | 'operator' | 'admin' | 'owner'
+      assignments: RtcAssignmentRef[]
+    }
+  | { ok: false; reason: 'denied' | 'invalid-input' | 'storage-unavailable' }
+
 /** No bearer/session-cookie parsing or network authority is supplied by this adapter.
  * The expiry-only function owns session locks and uses DB time; callers supply neither clock nor policy.
  * Denial is a normal committed transaction so observed session expiry remains terminal. */
@@ -189,7 +203,13 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
     return time.parse(rows[0]?.observed_at)
   }
   async authorize(input: unknown): Promise<SignallingReadDecision> {
-    return this.authorizeScope(input, false)
+    const result = await this.authorizeScope(input, false)
+    if (!result.ok) return result
+    return {
+      ok: true,
+      authority: result.authority,
+      observedAt: result.observedAt,
+    }
   }
   /** Inactive server-only foundation. No transport or browser ACK consumes this result. */
   async authorizeExpandedSpoolRead(
@@ -207,10 +227,72 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
       observedAt: result.observedAt,
     }
   }
+  /** Inactive, server-only final observation. Callers must separately verify service proof. */
+  async observeInventoryIssuance(
+    input: InventoryServerObservationInput,
+  ): Promise<InventoryServerObservationDecision> {
+    try {
+      const scope = Scope.safeParse(input.scope)
+      if (!scope.success) return { ok: false, reason: 'denied' }
+      const start = signallingClockSample(this.clock)
+      const result = await this.authorizeScope(scope.data, true)
+      if (!result.ok || result.farmRole === 'viewer')
+        return { ok: false, reason: 'denied' }
+      const expected = input.expectedBoundBinding
+      const actual = result.authority
+      const fields = [
+        'farm_id',
+        'agent_id',
+        'account_id',
+        'key_id',
+        'browser_thumbprint',
+        'connector_public_key_spki',
+        'connector_fingerprint',
+        'credential_jti',
+        'origin',
+        'audience',
+        'assignment_count',
+        'assignment_digest',
+      ] as const
+      if (fields.some((field) => actual[field] !== expected[field]))
+        return { ok: false, reason: 'denied' }
+      const browser = await validateBrowserDevicePublicKey(
+        expected.browser_public_key,
+      )
+      if (browser.thumbprint !== actual.browser_thumbprint)
+        return { ok: false, reason: 'denied' }
+      const selector = RtcAssignmentRef.safeParse(input.selectedAssignment)
+      const selected = selector.success
+        ? result.assignments.find(
+            (ref) =>
+              ref.assignmentId === selector.data.assignmentId &&
+              ref.agentId === selector.data.agentId &&
+              ref.printerKey === selector.data.printerKey,
+          )
+        : undefined
+      if (!selected) return { ok: false, reason: 'denied' }
+      return {
+        ok: true,
+        farmRole: result.farmRole,
+        scope: scope.data,
+        selectedAssignment: selected,
+        authority: actual,
+        finalObservedAt: result.observedAt,
+        aggregateAuthorityBudget: signallingReadBudget({
+          start,
+          end: signallingClockSample(this.clock),
+          observedAt: result.observedAt,
+          validUntil: actual.validUntil,
+        }),
+      }
+    } catch {
+      return { ok: false, reason: 'denied' }
+    }
+  }
   private async authorizeScope(
     input: unknown,
     expandedSpoolRead: boolean,
-  ): Promise<SignallingReadDecision> {
+  ): Promise<LockedFactsDecision> {
     const parsed = Scope.safeParse(input)
     if (!parsed.success) return { ok: false, reason: 'invalid-input' }
     const scope = parsed.data
@@ -278,12 +360,19 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
             ok: false,
             reason: 'denied',
           } satisfies SignallingReadDecision
-        const { credentialExpiresAt: _, ...authority } = candidate
+        const {
+          credentialExpiresAt: _,
+          farmRole,
+          assignments,
+          ...authority
+        } = candidate
         return {
           ok: true,
           authority: { ...authority, validUntil },
           observedAt: final,
-        } satisfies SignallingReadDecision
+          farmRole,
+          assignments,
+        } satisfies LockedFactsDecision
       })
     } catch {
       return { ok: false, reason: 'storage-unavailable' }
@@ -306,6 +395,8 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
   ): Promise<
     | (Omit<SignallingAuthority, 'validUntil'> & {
         credentialExpiresAt: number
+        farmRole: 'viewer' | 'operator' | 'admin' | 'owner'
+        assignments: RtcAssignmentRef[]
       })
     | null
   > {
@@ -321,6 +412,9 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
       ).includes(members[0].role)
     )
       return null
+    const farmRole = z
+      .enum(['owner', 'admin', 'operator', 'viewer'])
+      .parse(members[0].role)
     const keys =
       await tx`SELECT public_key, thumbprint, status, revoked_at, approved_at FROM farm.browser_device_keys WHERE key_id = ${scope.keyId}::uuid AND farm_id = ${scope.farmId}::uuid AND account_id = ${accountId} FOR SHARE`
     const key = keys[0]
@@ -364,6 +458,12 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
       })),
     )
     return {
+      farmRole,
+      assignments: assignments.data.map((row) => ({
+        assignmentId: row.id,
+        agentId: row.agent_id,
+        printerKey: row.printer_key,
+      })),
       assignment_count: assignmentSet.count,
       assignment_digest: assignmentSet.digest,
       farm_id: scope.farmId,

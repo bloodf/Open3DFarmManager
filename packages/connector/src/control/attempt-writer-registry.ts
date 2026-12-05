@@ -1,7 +1,8 @@
 /**
- * INACTIVE foundation used by the guarded journal, never by a dispatcher.
- * This controlled synchronous callback boundary is a future integration seam,
- * not proof of adapter participation, process/SQLite exclusion or physical safety.
+ * Writer registry used by the guarded journal and guarded dispatcher path.
+ * That path requires a supplied guarded driver to participate. This synchronous
+ * callback boundary does not prove adapter participation, process/SQLite
+ * exclusion or physical safety.
  * Callers must register before claim/preparation, retain every child operation,
  * and provide the actual driver-close barrier. Public replies, abort requests,
  * deadlines, rows and browser evidence cannot establish quiescence here.

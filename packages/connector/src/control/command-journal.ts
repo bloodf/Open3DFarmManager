@@ -1456,7 +1456,9 @@ export function hasReadyReleasableHold(
   try {
     const held = (finishedBy: number) =>
       !!state.database
-        .prepare(`SELECT 1 FROM pause_commands WHERE ${READY_HOLD} LIMIT 1`)
+        .prepare(
+          `SELECT 1 FROM pause_commands WHERE ${NOT_INSPECTED} AND ${READY_HOLD} LIMIT 1`,
+        )
         .get(finishedBy, ...scopeParams(scope))
     if (!held(Number.MAX_SAFE_INTEGER)) return false
     return transaction(state, () => {

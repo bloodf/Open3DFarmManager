@@ -6,7 +6,8 @@ import {
   type QuiescentWriter,
 } from './attempt-writer-registry.ts'
 
-// INACTIVE. This barrier requires all descendants and the real driver close to
+// The guarded dispatcher path requires a supplied guarded driver to participate.
+// This barrier requires all descendants and the real driver close to
 // participate. Rows, replies, deadlines and read evidence never register writers.
 const retained = new Set<object>()
 export function createJournalLifetime<Journal>(

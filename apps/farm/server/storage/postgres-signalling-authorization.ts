@@ -1,3 +1,4 @@
+import type { SpoolReadAuthorizationDecision } from '../utils/spool-read-authorization.ts'
 import {
   readSignallingCredentialRecords,
   readSignallingSuccessorRecords,
@@ -188,6 +189,28 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
     return time.parse(rows[0]?.observed_at)
   }
   async authorize(input: unknown): Promise<SignallingReadDecision> {
+    return this.authorizeScope(input, false)
+  }
+  /** Inactive server-only foundation. No transport or browser ACK consumes this result. */
+  async authorizeExpandedSpoolRead(
+    input: unknown,
+  ): Promise<SpoolReadAuthorizationDecision> {
+    const parsed = Scope.safeParse(input)
+    if (!parsed.success) return { ok: false, reason: 'denied' }
+    const result = await this.authorizeScope(parsed.data, true)
+    if (!result.ok) return { ok: false, reason: 'denied' }
+    return {
+      ok: true,
+      permission: 'expanded-current-spool-read',
+      scope: parsed.data,
+      authority: result.authority,
+      observedAt: result.observedAt,
+    }
+  }
+  private async authorizeScope(
+    input: unknown,
+    expandedSpoolRead: boolean,
+  ): Promise<SignallingReadDecision> {
     const parsed = Scope.safeParse(input)
     if (!parsed.success) return { ok: false, reason: 'invalid-input' }
     const scope = parsed.data
@@ -218,7 +241,13 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
           this.config,
         )
         const candidate = initial.ok
-          ? await this.snapshot(tx, scope, initial.accountId, first)
+          ? await this.snapshot(
+              tx,
+              scope,
+              initial.accountId,
+              first,
+              expandedSpoolRead,
+            )
           : null
         // Even a denied snapshot may have waited for a row. Expiry observed after that wait commits.
         const final = await this.observe(tx, scope.sessionRecordId)
@@ -273,6 +302,7 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
     scope: SignallingScope,
     accountId: string,
     observedAt: number,
+    expandedSpoolRead: boolean,
   ): Promise<
     | (Omit<SignallingAuthority, 'validUntil'> & {
         credentialExpiresAt: number
@@ -284,7 +314,11 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
     if (
       !members[0] ||
       members[0].revoked_at !== null ||
-      !['owner', 'admin', 'operator', 'viewer'].includes(members[0].role)
+      !(
+        expandedSpoolRead
+          ? ['owner', 'admin', 'operator']
+          : ['owner', 'admin', 'operator', 'viewer']
+      ).includes(members[0].role)
     )
       return null
     const keys =

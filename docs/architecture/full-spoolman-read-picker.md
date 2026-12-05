@@ -2,7 +2,7 @@
 
 ## Decision and existing gap
 
-Proposed contract, not an implemented feature. Add explicit, bounded page, search,
+Inactive contract and trusted server authorization foundation, not an activated feature. Add explicit, bounded page, search,
 and current-row reads on the existing verified browser-to-Connector read session.
 Keep the eight-row status summary unchanged. Selection records operator intent in
 this browser; it neither installs a spool nor changes Spoolman.
@@ -34,8 +34,10 @@ It resolves the configured service internally, using the existing provisioning,
 credential, and origin validation. A request's serviceId is an equality check,
 never a routing key, URL, sourceId alias, or new credential. Preserve ongoing
 session revocation, credential expiry, and assignment-set invalidation checks.
-No role permission is widened. A viewer's read authority does not add confirmation
-or command rights; existing manual eligibility remains necessary.
+Legacy viewer read authority remains unchanged. Expanded current-row RFID suggestions
+and bounded page/search/current-row reads require current operator, admin, or owner
+membership. Viewer membership is denied. Existing manual eligibility remains necessary;
+this permission adds no confirmation, write, or command rights.
 
 `packages/farm-protocol/src/api-query.ts` currently supports printer files, macros,
 dispatch, and farm/service-bound `spool-membership`. `createSpoolMembershipReader`
@@ -47,15 +49,25 @@ is not browser farm-read authority. Neither that caller nor historical inventory
 snapshots authorize a new browser route. Do not extend the integration scopes,
 reuse `start_library_print`, borrow journal grants, or add an HTTP proxy endpoint.
 
-Existing farm read authority establishes the principal and assignment context.
-It does not currently accept these full-inventory DTOs. No inspected contract
-explicitly authorizes extending the eight-row browser projection to full rows.
-Activation therefore requires this exact owner decision: may existing authorized
-farm readers explicitly read projected current inventory rows from their already
-configured service, within the limits below, under the same farm read context?
-Until that decision, keep the extension unavailable. Approval changes neither
-role eligibility nor service, command, or recovery authority. Do not interpret
-approval of this design or an unrelated command grant as that decision.
+Owner approval sets the expanded-read role ceiling to OPERATOR/ADMIN/OWNER,
+excluding VIEWER and other farm readers. It covers expanded current-row RFID
+suggestions and bounded page/search/current-row reads of existing SpoolSummary
+projections only. It authorizes no arbitrary URLs, extras, history, writes or commands.
+
+`PostgresSignallingAuthorization.authorizeExpandedSpoolRead` is an inactive trusted
+server method. It parses the sealed scope and reuses the existing session evaluation,
+DB observation time, membership/key/enrollment locks, credential validation, and
+complete active assignment-set digest. Its separate server result binds the exact
+session scope to account, browser key, Connector credential, farm, assignment set,
+origin, audience, and finite validUntil. Validity ends at the earliest session absolute,
+session idle, or credential deadline. Current role revocation and context changes
+require fresh authorization. All denials return the same context-free result.
+Browser-supplied roles and parser acknowledgements are never authority.
+
+No transport, handlers, offers, or capability negotiation consume this method yet.
+The legacy viewer read path and strict RTC binding fields are unchanged. Activation
+still requires reviewed capability and dispatch integration that enforces this result
+for the exact verified context and current lifetime, including revocation checks.
 
 ## Exact proposed read DTOs
 
@@ -208,7 +220,7 @@ needs a reviewed independent capability and bounded dispatch integration in both
 `apps/farm/app/utils/webrtc/readonly-peer.ts`. Browser consumption then belongs in
 `apps/farm/app/pages/farm.vue`, `components/farm/ActiveSpoolAssign.vue`, and
 `utils/active-spool-confirmation.ts`. Those are dependent work, not ready parallel
-units. The owner decision above must be resolved before activation.
+units. The approved operator-only ceiling must be enforced before activation.
 
 Literal fixture: one configured service has IDs 1, 2, 3, 4, 5, 6, 7, 8, and 9;
 status contains only 1..8. Empty search with limit 2 returns [1,2], [3,4], [5,6],
@@ -223,9 +235,11 @@ in any changed exact test file.
 
 ## Validation and limits
 
-This change adds documentation only: no code, endpoints, UI, dependencies, or
-permission changes. Owned formatting and diff checks apply. No executable test
-file changes, so no unit tests run. Native gates own lint, typecheck, and build;
-integration, database, browser, e2e, hardware, and final acceptance remain deferred.
-Gortex could not navigate this unbound worktree view; bounded text reads supplied
-the source evidence. No daemon, index, simulator, or host setting changed.
+This foundation adds no endpoints, UI, dependencies, migrations, or active transport.
+The exact owned unit file exercises the actual production authorization method with a
+controlled transaction adapter and real key validation, including role denial, revoked
+and wrong context, expiry, and unchanged legacy viewer authority. It does not validate
+Postgres lock behavior against a running database. Native gates own lint, typecheck,
+and build; integration, database, browser, e2e, hardware, and final acceptance remain
+deferred. The existing two-row page, byte, TTL, cursor, and SpoolSummary limits above
+remain unchanged.

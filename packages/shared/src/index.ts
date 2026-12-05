@@ -422,6 +422,16 @@ export {
 } from './orca-spooler/usage-action-plan.ts'
 export type { UsageActionPlan } from './orca-spooler/usage-action-plan.ts'
 export {
+  classifyUsageApplication,
+  describeSpoolmanError,
+} from './orca-spooler/usage-application-evidence.ts'
+export type {
+  UsageResponseEvidence,
+  UsageApplication,
+  SpoolmanErrorEvidence,
+  SpoolmanErrorDescription,
+} from './orca-spooler/usage-application-evidence.ts'
+export {
   cleanU1Dashboard,
   cleanU1Printers,
 } from './orca-u1/u1-dashboard-settings.ts'
@@ -438,6 +448,15 @@ export {
 } from './orca-u1/u1-extended-probe.ts'
 export type { U1ExtendedProbeObservation } from './orca-u1/u1-extended-probe.ts'
 export { storedPressureAdvance } from './orca-u1/u1-gcode-pressure-advance.ts'
+export {
+  prepareU1Gcode,
+  U1GcodeRefusal,
+} from './orca-u1/u1-gcode-process-plan.ts'
+export type {
+  PurifierMode as U1GcodePurifierMode,
+  U1GcodePolicy,
+  U1GcodeResult,
+} from './orca-u1/u1-gcode-process-plan.ts'
 export {
   readU1GcodeSettings,
   splitU1GcodeList,

@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest'
 import {
+  classifyUsageApplication,
+  describeSpoolmanError,
+  prepareU1Gcode,
+  U1GcodeRefusal,
+  rfidSkip,
+  rfidUnskip,
   filamentDensity,
   history_export_period_start,
   history_period_start,
@@ -76,5 +82,53 @@ describe('shared package entrypoint', () => {
       true,
     )
     expect(sameU1Printer('printer.local:80', 'printer.local')).toBe(false)
+  })
+  it('classifies usage evidence and describes spoolman errors', () => {
+    expect(
+      classifyUsageApplication({
+        kind: 'failure',
+        failure: { kind: 'http', status: 400 },
+      }),
+    ).toBe('refused')
+    expect(
+      classifyUsageApplication({
+        kind: 'failure',
+        failure: { kind: 'http', status: 500 },
+      }),
+    ).toBe('uncertain')
+    expect(
+      describeSpoolmanError({ kind: 'runtime', message: 'denied' }),
+    ).toEqual({ kind: 'refusal', message: 'denied' })
+  })
+
+  it('prepares U1 whole-bed mesh and probing fan policies', () => {
+    expect(
+      prepareU1Gcode(
+        ['PRINT_START', 'BED_MESH_CALIBRATE MESH_MIN=0,0 Z_OFFSET=-.25'],
+        {
+          purifier: 'off',
+          version: '1',
+          wholeBedMesh: true,
+          fanOffProbing: true,
+        },
+      ).lines,
+    ).toEqual([
+      '; u1control: version 1',
+      'PRINT_START',
+      '; u1control: whole-bed mesh (was: BED_MESH_CALIBRATE MESH_MIN=0,0 Z_OFFSET=-.25)',
+      'M107 ; u1control: fan off while probing',
+      'BED_MESH_CALIBRATE PROBE_COUNT=11,11 Z_OFFSET=-.25',
+    ])
+    expect(() =>
+      prepareU1Gcode(['PRINT_START\nG28 Z'], { purifier: 'off', version: '1' }),
+    ).toThrow(U1GcodeRefusal)
+  })
+
+  it('skips and clears RFID tags through the root', () => {
+    expect(rfidSkip({}, 'p', 'aa:aa:aa:aa')).toEqual({
+      rfid_skip: { p: ['AAAAAAAA'] },
+    })
+    expect(rfidSkip({}, '', 'AAAAAAAA')).toBeNull()
+    expect(rfidUnskip()).toEqual({ rfid_skip: {} })
   })
 })

@@ -163,6 +163,9 @@ export const MAX_TAG_SUGGESTION_LIMIT = 50
 /** Session lapsed or the clock regressed while the action ran; rejects the transaction. */
 class AuthorityLost extends Error {}
 
+/** A missing write receipt must abort addVersion before reporting failure. */
+class VersionWriteFailed extends Error {}
+
 const ITEM_COLUMNS = (tx: Sql) =>
   tx`id, title, tags, archived, created_at::float8 AS "createdAt"`
 /** `lite` drops the thumbnail payload (up to 256 KiB per version) from lists. */
@@ -258,6 +261,8 @@ export class PostgresLibrary {
         return result
       })
     } catch (error) {
+      if (error instanceof VersionWriteFailed)
+        return { ok: false, reason: 'storage-unavailable' }
       if (error instanceof AuthorityLost)
         return { ok: false, reason: 'unauthorized' }
       // The transaction already rolled back; only the guard's exact signal is a conflict.
@@ -602,15 +607,13 @@ export class PostgresLibrary {
           VALUES (${randomUUID()}::uuid, ${farm}::uuid, ${title!}, ${tags}, ${v.notes ?? ''}, ${accountId}, ${now})
           RETURNING id, title, tags, archived, created_at::float8 AS "createdAt"`
         )[0]
-        if (!item)
-          return { ok: false as const, reason: 'storage-unavailable' as const }
+        if (!item) throw new VersionWriteFailed()
         const next = (
           await tx<
             { n: number }[]
           >`SELECT COALESCE(max(version_number), 0)::int + 1 AS n FROM farm.library_versions WHERE item_id=${item.id}::uuid`
         )[0]?.n
-        if (!next)
-          return { ok: false as const, reason: 'storage-unavailable' as const }
+        if (!next) throw new VersionWriteFailed()
         const id = randomUUID()
         await tx`INSERT INTO farm.library_versions (id, farm_id, item_id, version_number, sha256, size_bytes, storage_location, agent_id, original_name, kind, plate_count, metadata, notes, uploaded_by, created_at)
         VALUES (${id}::uuid, ${farm}::uuid, ${item.id}::uuid, ${next}, ${v.sha256}, ${v.sizeBytes}, ${targetLocation}, ${targetAgentId}, ${v.originalName}, ${v.kind}, ${v.plateCount}, ${tx.json(metadata.data as never)}, ${v.notes ?? ''}, ${accountId}, ${now})`
@@ -619,8 +622,7 @@ export class PostgresLibrary {
             LibraryVersion[]
           >`SELECT ${VERSION_COLUMNS(tx)} FROM farm.library_versions v JOIN farm.library_blobs b ON ${VERSION_BLOB_JOIN(tx)} WHERE v.id=${id}::uuid`
         )[0]
-        if (!stored)
-          return { ok: false as const, reason: 'storage-unavailable' as const }
+        if (!stored) throw new VersionWriteFailed()
         return {
           ok: true as const,
           item,

@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { describe, expect, it } from 'vitest'
-import { period_start, type LocalClock } from '../../../packages/shared/src/orca-spooler/history-period'
+import {
+  period_start,
+  type LocalClock,
+} from '../../../packages/shared/src/orca-spooler/history-period'
 
 const clock: LocalClock = {
-  localtime: () => ({ year: 2024, month: 12, day: 31, hour: 23, minute: 59, second: 59 }),
-  year_start: (year) => year === 2024 ? 1704085200 : 1735707600,
+  localtime: () => ({
+    year: 2024,
+    month: 12,
+    day: 31,
+    hour: 23,
+    minute: 59,
+    second: 59,
+  }),
+  year_start: (year) => (year === 2024 ? 1704085200 : 1735707600),
 }
 
 describe('period_start', () => {
@@ -31,7 +41,14 @@ describe('period_start', () => {
   it('uses the local year at the boundary', () => {
     const boundaryClock: LocalClock = {
       ...clock,
-      localtime: (now) => ({ year: now < 1735707600 ? 2024 : 2025, month: 1, day: 1, hour: 0, minute: 0, second: 0 }),
+      localtime: (now) => ({
+        year: now < 1735707600 ? 2024 : 2025,
+        month: 1,
+        day: 1,
+        hour: 0,
+        minute: 0,
+        second: 0,
+      }),
     }
     expect(period_start('year', 1735707599, boundaryClock)).toBe(1704085200)
     expect(period_start('year', 1735707600, boundaryClock)).toBe(1735707600)

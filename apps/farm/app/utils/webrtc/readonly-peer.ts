@@ -1,4 +1,8 @@
 import {
+  RFID_OFFERS_PROTOCOL,
+  RFID_OFFERS_ACCEPT_WIRE,
+} from '../../../../../packages/farm-protocol/src/rfid-read-negotiation.ts'
+import {
   assemblePrinterDetailFrames,
   decodePrinterDetailFrame,
   type PrinterDetailStreamCapability,
@@ -71,6 +75,8 @@ export class ReadonlyBrowserPeer {
   #peer: RTCPeerConnection
   #proof: RTCDataChannel | undefined
   #application: RTCDataChannel | undefined
+  #rfidAcceptanceAttempted = false
+  #rfidAcceptedChannel: RTCDataChannel | undefined
   #inbox: RtcProofInbox
   #options: Readonly<Options>
   #binding: Promise<RtcSessionBinding>
@@ -242,6 +248,7 @@ export class ReadonlyBrowserPeer {
         !this.#application
       ) {
         this.#application = channel
+        channel.onopen = () => this.acceptRfidOffers()
         let requestedGcodeHelp = false
         let detailChunks: string[] = []
         const queries = this.#options.webcamDetail?.onQuery
@@ -359,6 +366,30 @@ export class ReadonlyBrowserPeer {
     }
     this.#peer.onnegotiationneeded = () => {
       if (this.#answer) this.close('renegotiation-forbidden')
+    }
+  }
+  private acceptRfidOffers() {
+    const channel = this.#application
+    if (
+      this.#rfidAcceptanceAttempted ||
+      !this.current() ||
+      this.#session?.snapshot().state !== 'verified' ||
+      !channel ||
+      channel.readyState !== 'open' ||
+      channel.protocol !== RFID_OFFERS_PROTOCOL
+    )
+      return
+    this.#rfidAcceptanceAttempted = true
+    try {
+      channel.send(RFID_OFFERS_ACCEPT_WIRE)
+      if (
+        this.current() &&
+        this.#application === channel &&
+        channel.readyState === 'open'
+      )
+        this.#rfidAcceptedChannel = channel
+    } catch {
+      // An uncertain send is never retried.
     }
   }
   private current() {
@@ -503,7 +534,32 @@ export class ReadonlyBrowserPeer {
             genuineStatus: {
               ...genuineStatus,
               onStatus: (message) => {
-                genuineStatus.onStatus?.(message)
+                if (!this.current()) return
+                const inventory = message.inventory
+                if (inventory?.rfidOffers) {
+                  const allowed =
+                    this.current() &&
+                    this.#application === this.#rfidAcceptedChannel &&
+                    this.#application?.readyState === 'open' &&
+                    this.#application.protocol === RFID_OFFERS_PROTOCOL &&
+                    this.#session?.snapshot().state === 'verified'
+                  const { rfidOffers, ...legacyInventory } = inventory
+                  const offers = allowed
+                    ? rfidOffers.filter((offer) =>
+                        genuineStatus.assignmentRefs.some(
+                          (ref) =>
+                            ref.assignmentId === offer.assignmentId &&
+                            ref.printerKey === offer.printerKey,
+                        ),
+                      )
+                    : []
+                  genuineStatus.onStatus?.({
+                    ...message,
+                    inventory: offers.length
+                      ? { ...legacyInventory, rfidOffers: offers }
+                      : legacyInventory,
+                  })
+                } else genuineStatus.onStatus?.(message)
                 // A validated status confirms that the Connector has verified our proof.
                 if (
                   !subscribed &&
@@ -549,6 +605,7 @@ export class ReadonlyBrowserPeer {
         this.#application.send(wire)
       },
       onVerified: () => {
+        this.acceptRfidOffers()
         clearTimeout(this.#authTimer)
         if (this.current())
           runSynchronous(() =>
@@ -596,6 +653,7 @@ export class ReadonlyBrowserPeer {
   close(reason = 'closed') {
     if (this.#terminal) return
     this.#terminal = reason.slice(0, 64) || 'closed'
+    this.#rfidAcceptedChannel = undefined
     this.#resolveClosed()
     try {
       this.#options.fixtureOnlyVideo?.stop()

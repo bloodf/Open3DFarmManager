@@ -13,11 +13,34 @@ type WebSocket = InstanceType<typeof WebSocket>
 type Inventory = Awaited<
   ReturnType<ReturnType<typeof createBoundedSpoolmanReader>>
 >
+/** Local evidence only: offset pagination does not establish an atomic snapshot. */
+export type SpoolmanInventoryQualification =
+  | Readonly<{ kind: 'unavailable' }>
+  | Readonly<{
+      kind: 'observed-exhaustive'
+      farmId: string
+      serviceId: string
+      lifecycle: Readonly<object>
+      generation: number
+      startedAt: number
+      finishedAt: number
+      startedMonotonicMs: number
+      finishedMonotonicMs: number
+      pagingAssumption: 'upstream-honors-requested-slices'
+      /** Retained descriptors must pass this live check at the point of use. */
+      isCurrent: () => boolean
+    }>
 export type SpoolmanSnapshot = Readonly<{
   kind: 'unavailable' | 'stale' | 'observed'
   inventory: Inventory | null
   ageMs: number | null
 }>
+/** Only the real provider carries lifecycle evidence; summary inputs remain compatible. */
+export type SpoolmanProviderSnapshot = SpoolmanSnapshot &
+  Readonly<{
+    /** Resample at use; a saved callback is not a durable freshness assertion. */
+    qualification: SpoolmanInventoryQualification
+  }>
 const Event = z.object({
   type: z.enum(['added', 'updated', 'deleted']),
   resource: z.enum(['spool', 'filament', 'vendor']),
@@ -29,7 +52,7 @@ const Event = z.object({
 export function createSpoolmanProvider(input: {
   config: SpoolmanConfig
   signal: AbortSignal
-  onSnapshot?: (value: SpoolmanSnapshot) => void
+  onSnapshot?: (value: SpoolmanProviderSnapshot) => void
   transport?: {
     fetch?: typeof fetch
     socket?: (url: string) => WebSocket
@@ -60,6 +83,14 @@ export function createSpoolmanProvider(input: {
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
   let heartbeat: ReturnType<typeof setInterval> | undefined
   let active: Promise<void> | undefined
+  const lifecycle = Object.freeze({})
+  let observation: {
+    startedAt: number
+    finishedAt: number
+    startedMonotonicMs: number
+    finishedMonotonicMs: number
+    generation: number
+  } | null = null
   let inventory: Inventory | null = null
   let observedAt: number | null = null
   let stale = true,
@@ -74,9 +105,10 @@ export function createSpoolmanProvider(input: {
   const done = new Promise<void>((resolve) => {
     finish = resolve
   })
-  function snapshot(): SpoolmanSnapshot {
+  function snapshot(): SpoolmanProviderSnapshot {
     const ageMs = observedAt === null ? null : Math.max(0, now() - observedAt)
-    return structuredClone({
+    const savedObservation = observation
+    const value = structuredClone<SpoolmanSnapshot>({
       kind:
         inventory === null
           ? 'unavailable'
@@ -86,6 +118,49 @@ export function createSpoolmanProvider(input: {
       inventory,
       ageMs,
     })
+    function isCurrent() {
+      if (!savedObservation || observation !== savedObservation) return false
+      const time = now()
+      const age = time - savedObservation.startedMonotonicMs
+      return (
+        !closed &&
+        !signal.aborted &&
+        connected &&
+        !stale &&
+        savedObservation.generation === generation &&
+        Number.isFinite(time) &&
+        Number.isFinite(age) &&
+        age >= 0 &&
+        age < 30_000 &&
+        time >= savedObservation.finishedMonotonicMs &&
+        Number.isFinite(savedObservation.startedMonotonicMs) &&
+        Number.isFinite(savedObservation.finishedMonotonicMs) &&
+        savedObservation.finishedMonotonicMs >=
+          savedObservation.startedMonotonicMs &&
+        Number.isFinite(savedObservation.startedAt) &&
+        Number.isFinite(savedObservation.finishedAt) &&
+        savedObservation.finishedAt >= savedObservation.startedAt
+      )
+    }
+    const result = {
+      ...value,
+      get qualification(): SpoolmanInventoryQualification {
+        if (!savedObservation || !isCurrent())
+          return Object.freeze({ kind: 'unavailable' })
+        return Object.freeze({
+          kind: 'observed-exhaustive',
+          farmId: config.farmId,
+          serviceId: config.serviceId,
+          lifecycle,
+          ...savedObservation,
+          pagingAssumption: 'upstream-honors-requested-slices',
+          isCurrent,
+        })
+      },
+    }
+    // Local lifecycle evidence must not enter ordinary snapshot serialization.
+    Object.defineProperty(result, 'qualification', { enumerable: false })
+    return result
   }
   function publish() {
     try {
@@ -105,10 +180,21 @@ export function createSpoolmanProvider(input: {
         nextRead = now() + 1000
         active = (async () => {
           try {
+            const startedMonotonicMs = now()
+            const startedAt = Date.now()
             const value = await reader(signal)
+            const finishedMonotonicMs = now()
+            const finishedAt = Date.now()
             if (closed || epoch !== generation || dirty || !connected) return
             inventory = value
-            observedAt = now()
+            observation = {
+              startedAt,
+              finishedAt,
+              startedMonotonicMs,
+              finishedMonotonicMs,
+              generation: epoch,
+            }
+            observedAt = finishedMonotonicMs
             stale = false
             failures = 0
             publish()
@@ -183,9 +269,18 @@ export function createSpoolmanProvider(input: {
           perMessageDeflate: false,
           ...(authorization ? { headers: { authorization } } : {}),
         })
-      socket.on('error', disconnected)
-      socket.on('close', disconnected)
+      const connection = socket
+      const epoch = generation
+      const current = () =>
+        !closed && socket === connection && epoch === generation
+      socket.on('error', () => {
+        if (current()) disconnected()
+      })
+      socket.on('close', () => {
+        if (current()) disconnected()
+      })
       socket.on('open', () => {
+        if (!current() || connected) return
         connected = true
         pongAt = now()
         invalidate()
@@ -199,9 +294,11 @@ export function createSpoolmanProvider(input: {
         }, 5000)
       })
       socket.on('pong', () => {
+        if (!current()) return
         pongAt = now()
       })
       socket.on('message', (data, binary) => {
+        if (!current() || !connected) return
         try {
           if (binary) throw Error()
           const bytes = Array.isArray(data)

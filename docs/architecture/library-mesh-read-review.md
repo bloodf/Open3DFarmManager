@@ -22,13 +22,13 @@ As fixtures são XML e JSON originais, empacotados com a biblioteca padrão do P
 
 O triângulo local tem vértices `(0,0,0), (2,0,0), (0,3,0)` e índices `[0,1,2]`. Todas as matrizes abaixo têm ordem por linhas. A placa selecionada tem origem `(0,0)`.
 
-| Caso | Cálculo e resultado observado |
-| --- | --- |
-| Direto | Build, componente, mundo e placa são a identidade `[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]`. Posições locais e de placa coincidem. |
-| Componente | `C=[1,0,0,4, 0,1,0,0, 0,0,1,0, 0,0,0,1]`; `B=[0,-1,0,20, 1,0,0,10, 0,0,1,0, 0,0,0,1]`. Logo `B·C=[0,-1,0,20, 1,0,0,14, 0,0,1,0, 0,0,0,1]`, com vértices `(20,14,0), (20,16,0), (17,14,0)`, confirmados por asserção. |
-| Repetições | Dois componentes iguais em cada um de dois builds produzem quatro instâncias e uma geometria. As tuplas `(buildIndex, occurrence, componentIndex, geometryIndex)` são `(0,0,0,0), (0,0,1,0), (1,1,0,0), (1,1,1,0)`. O segundo build desloca os três valores x para `40,40,37`. |
-| Reflexão e escala | `B=[-1,0,0,10, 0,2,0,0, 0,0,1,0, 0,0,0,1]` produz `(10,0,0), (8,0,0), (10,6,0)`, com os mesmos índices. O produto vetorial literal é `(0,0,-12)`, normal unitária `(0,0,-1)`. O leitor não publica normais; a orientação decorre dos vértices publicados. |
-| Colapso | Anular a escala x produz triângulo sem área e recusa `degenerate-geometry`, sem malha parcial. |
+| Caso              | Cálculo e resultado observado                                                                                                                                                                                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Direto            | Build, componente, mundo e placa são a identidade `[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]`. Posições locais e de placa coincidem.                                                                                                                                                |
+| Componente        | `C=[1,0,0,4, 0,1,0,0, 0,0,1,0, 0,0,0,1]`; `B=[0,-1,0,20, 1,0,0,10, 0,0,1,0, 0,0,0,1]`. Logo `B·C=[0,-1,0,20, 1,0,0,14, 0,0,1,0, 0,0,0,1]`, com vértices `(20,14,0), (20,16,0), (17,14,0)`, confirmados por asserção.                                                           |
+| Repetições        | Dois componentes iguais em cada um de dois builds produzem quatro instâncias e uma geometria. As tuplas `(buildIndex, occurrence, componentIndex, geometryIndex)` são `(0,0,0,0), (0,0,1,0), (1,1,0,0), (1,1,1,0)`. O segundo build desloca os três valores x para `40,40,37`. |
+| Reflexão e escala | `B=[-1,0,0,10, 0,2,0,0, 0,0,1,0, 0,0,0,1]` produz `(10,0,0), (8,0,0), (10,6,0)`, com os mesmos índices. O produto vetorial literal é `(0,0,-12)`, normal unitária `(0,0,-1)`. O leitor não publica normais; a orientação decorre dos vértices publicados.                      |
+| Colapso           | Anular a escala x produz triângulo sem área e recusa `degenerate-geometry`, sem malha parcial.                                                                                                                                                                                 |
 
 No código, `plateMatrix` subtrai a origem apenas dos termos de translação x e y. A origem não nula e a seleção entre placas não foram executadas no probe próprio.
 
@@ -52,6 +52,6 @@ O contraexemplo procurado foi uma alteração de um byte no comentário ZIP, pre
 
 Gortex não respondeu dentro da tentativa limitada de cinco segundos. A navegação usou buscas `rg` restritas e leituras dos arquivos indicados, sem indexação, embeddings ou serviços. As leituras iniciais tiveram saída comprimida; os trechos críticos foram relidos.
 
-Não foram executados testes existentes inalterados, suítes amplas, navegador, integração ou aceitação. Lint, typecheck e build pertencem ao gate nativo. A tentativa de Prettier restrita ao documento não executou porque o checkout não tem o binário local. Não houve instalação. A verificação de espaços com `git diff --check` passou; a formatação por Prettier permanece pendente no gate nativo. Esta revisão não infere autoridade de embedding, gravação, recuperação, aplicação ou impressão.
+Não foram executados testes existentes inalterados, suítes amplas, navegador, integração ou aceitação. Lint, typecheck e build pertencem ao gate nativo. O gate nativo passou em typecheck e build, mas recusou a formatação deste documento. A correção usou o Prettier já instalado no checkout principal, sem instalação. A verificação restrita ao documento e `git diff --check` passaram após a correção. O lint completo depende da nova execução do gate nativo. Esta revisão não infere autoridade de embedding, gravação, recuperação, aplicação ou impressão.
 
 O baseline de Git estava limpo. O ledger, as fixtures e o probe reproduzível com seus resultados ficam em diretório local de evidências fora do repositório. Todos os tokens foram descartados; nenhum serviço, simulador, container ou worktree foi criado. O snapshot temporário foi removido pela API real. Permanecem apenas evidências pequenas da revisão, sem dados de produto ou credenciais.

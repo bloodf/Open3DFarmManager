@@ -248,7 +248,10 @@ test('literal contract: list, correlated details, millisecond timestamps', async
   assert.equal(options?.printerKey, 'synthetic')
   assert.equal(options?.pinSha256, 'a'.repeat(64))
   assert.equal(options?.reconnectMs, 0)
-  assert.equal(options?.signal, signal)
+  assert.ok(options?.signal instanceof AbortSignal)
+  assert.notEqual(options.signal, signal)
+  assert.equal(options.signal.aborted, true)
+  assert.equal(signal.aborted, false)
   assert.deepEqual(options?.expectedIdentity, DEVICE)
   assert.deepEqual(options?.clientIdentity, {
     cert: 'synthetic-certificate',
@@ -259,6 +262,68 @@ test('literal contract: list, correlated details, millisecond timestamps', async
   assert.equal(fixture.closes(), 1)
   assertReadsOnly(fixture)
 })
+
+for (const stage of ['setup', 'list'] as const) {
+  test(`caller abort during ${stage} propagates through the wrapper and closes once`, async () => {
+    const controller = new AbortController()
+    const reason = new Error('caller cancelled file listing')
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const fixture = printer(() => {
+      entered.resolve()
+      return undefined
+    })
+    let suppliedSignal: AbortSignal | undefined
+    let aborts = 0
+    let transportCloses = 0
+    const pending = listKobraXFiles({
+      binding: kobraBinding(),
+      signal: controller.signal,
+      authorized: () => true,
+      previews: true,
+      readCertificate: fixture.readCertificate,
+      connect: async (options) => {
+        suppliedSignal = options.signal
+        assert.ok(suppliedSignal)
+        const onAbort = () => {
+          aborts++
+        }
+        suppliedSignal.addEventListener('abort', onAbort)
+        const session = await fixture.connect(options)
+        if (stage === 'setup') {
+          entered.resolve()
+          await resume.promise
+        }
+        return {
+          ...session,
+          async close() {
+            suppliedSignal?.removeEventListener('abort', onAbort)
+            transportCloses++
+            await session.close()
+          },
+        }
+      },
+    })
+    const rejected = assert.rejects(pending)
+    await entered.promise
+    assert.ok(suppliedSignal)
+    assert.notEqual(suppliedSignal, controller.signal)
+    assert.equal(suppliedSignal.aborted, false)
+    controller.abort(reason)
+    assert.equal(suppliedSignal.aborted, true)
+    assert.equal(suppliedSignal.reason, reason)
+    assert.equal(aborts, 1)
+    resume.resolve()
+    await rejected
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.deepEqual(fixture.actions(), stage === 'setup' ? [] : ['listLocal'])
+    assert.equal(fixture.connects.length, 1)
+    assert.equal(fixture.closes(), 1)
+    assert.equal(transportCloses, 1)
+    assert.equal(aborts, 1)
+    assertReadsOnly(fixture)
+  })
+}
 
 test('previews false lists only, with no details read', async () => {
   const fixture = printer(

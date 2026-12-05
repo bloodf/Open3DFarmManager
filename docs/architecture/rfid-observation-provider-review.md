@@ -1,5 +1,47 @@
 # Revisão da qualificação de inventário e das recusas RFID
 
+## Adjudicação após a correção da fronteira do provedor
+
+Revisão do head `3597d680fb82be7863344714896204bf6184a779`, incluindo a correção `8d50f8934202deaac4735e9774648c1c9df47754`.
+A revisão original de `01daa872137f33dada8f442f4709d7378bf87e92` permanece abaixo como histórico, com suas contraprovas e blobs.
+Os rótulos P1 históricos não estabelecem um desvio atual de autorização remota.
+
+### Classificação atual
+
+- O primeiro achado descreve o limite de uma API pura e um risco de composição futura. `offerRfidSpool` calcula sobre dados fornecidos pelo chamador. Uma flag `observed-exhaustive`, UUIDs válidos ou timestamps antigos podem produzir um resultado local, mas não concedem leitura, comando nem identidade física confirmada. O contrato original aceita entrada bruta e não contém autoridade de execução.
+- O segundo achado expunha o risco de um consumidor futuro qualificar um subconjunto mutável. A correção fecha esse caminho na fronteira atual de consumo. `snapshot()` continua sendo uma cópia de apresentação, cujo descritor não autentica suas linhas. `consumeCurrent()` fornece as linhas completas pertencentes ao provedor, congeladas recursivamente, e verifica fazenda, serviço e observação vigente. Após o callback, verifica novamente a identidade do inventário e `isCurrent()`, inclusive na conclusão de uma Promise. O callback deve produzir apenas resultados consultivos, sem efeitos irreversíveis.
+- O terceiro achado está corrigido na entrada do matcher. Bytes fora de 0 a 255 e uma identidade não vazia inválida junto de outra válida são recusados. As contraprovas antigas documentam o comportamento anterior, não o resultado atual.
+
+### Chamadores e autoridade
+
+A busca limitada por `offerRfidSpool`, `createRfidOfferProvider` e `consumeCurrent` em `apps` e `packages`, excluindo testes, encontra a função pura sem chamador de produção e o produtor local `runtime/rfid-offer-provider.ts` sem instanciação de produção.
+Esse produtor usa `consumeCurrent`, confere contexto, geração, ciclo de vida e prazo, e prepara a correspondência com todas as linhas recebidas nessa fronteira.
+Sua interface local admite observações do coletor, não mensagens RPC. Forjar uma implementação de `Source` em código interno não demonstra acesso remoto.
+
+O chamador real `runtime/collect.ts` instancia `createSpoolmanProvider` e entrega snapshots a `summarizeSpoolman` e `onInventory`.
+O transporte de status `webrtc/farm-status-sender.ts` filtra propostas conforme a negociação do peer. A aceitação de propostas consultivas não instancia o produtor nem autoriza comandos.
+O fluxo de leitura usa `spoolman/inventory-read-session.ts`, com contexto próprio de sessão, geração e provedor. O executor `runtime/api-command.ts` exige assinatura do emissor, identidade, validade, concessão, proteção contra repetição e verificações locais de segurança.
+Não foi encontrado um caminho de entrada HTTP ou RTC que leve dados arbitrários aos dois construtores RFID para obter leitura ou comando não autorizado. Assim, esta revisão não estabelece os passos de uma exploração remota. Também não prova a segurança de toda a aplicação.
+
+A ativação das linhas extras continua sem ligação de produção e depende da decisão do proprietário. Recuperação histórica continua proibida.
+Qualquer integração futura deve consumir a fronteira vigente, descartar resultados invalidados e manter as autorizações próprias de leitura e comando. Esta classificação não dispensa esses requisitos.
+
+### Evidência limitada e verificações pendentes
+
+Uma sondagem local independente usou o construtor real `createSpoolmanProvider`, respostas HTTP em memória e um socket falso, sem conexão externa.
+Com linhas 17 e 18 da mesma tag, remover 18 da cópia de apresentação não alterou as duas linhas consumidas. O array e os extras estavam congelados, e tentativas de mutação foram recusadas.
+A sondagem recusou serviço divergente, descartou o resultado assíncrono após expiração monotônica e descartou o resultado quando o callback encerrou o provedor. O descritor retido deixou de ser vigente.
+A leitura do construtor confirmou ciclo de vida exclusivo, comparação de geração e invalidação por encerramento, aborto, desconexão e substituição da observação. Esses últimos cenários não foram todos executados pela sondagem.
+A API pura ainda calculou uma oferta sobre entrada local válida com timestamps 1. As entradas com bytes -1, 260, 1.5, NaN e Infinity, e a combinação de `tray_uuid` válido com `tag_uid = 'invalid'`, retornaram `unresolved`.
+
+O Gortex não vinculou este worktree a uma view. A navegação usou buscas textuais limitadas como alternativa, sem indexação.
+Somente este documento foi alterado. Nenhum arquivo de teste alterado exigiu execução de suíte. Foram feitas sondagens locais e verificação de formatação e diff.
+Lint, typecheck e build pertencem ao gate nativo. Integração, banco, segurança e aceitação final permanecem pendentes, sem dispensa.
+
+## Registro histórico da revisão original
+
+O texto seguinte descreve exclusivamente o commit original. Os rótulos de gravidade e as linhas de código referem-se àquela revisão e devem ser lidos com a adjudicação acima.
+
 Revisão estática do commit `01daa872137f33dada8f442f4709d7378bf87e92`.
 A qualificação de `8a4a85c0d62cdeee1e87354cd8ef0112baabb221` está integrada sem alteração no arquivo do provedor.
 Os exemplos abaixo são contraprovas derivadas do código, sem execução de serviços ou testes.

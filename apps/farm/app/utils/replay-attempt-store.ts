@@ -83,7 +83,13 @@ const rowSchema = z
     if (
       row.receipt &&
       (canonicalize(row.receipt.attempt) !== canonicalize(original.attempt) ||
-        row.evidence?.outcome !== 'outcome-unknown' ||
+        !row.evidence ||
+        (row.evidence.outcome !== 'outcome-unknown' &&
+          original.originalOutcome !== 'outcome-unknown' &&
+          !(
+            'version' in row &&
+            row.originalTransportResult?.outcome === 'outcome-unknown'
+          )) ||
         row.evidence.finished_at === null ||
         row.receipt.inspected_at < row.evidence.finished_at ||
         !['pending', 'outcome-unknown'].includes(original.originalOutcome) ||

@@ -85,7 +85,9 @@ type Store = Pick<
   Partial<
     Pick<
       ReturnType<typeof createReplayAttemptStore>,
-      'recordReplayRecovery' | 'beginReplayRecovery'
+      | 'recordReplayRecovery'
+      | 'beginReplayRecovery'
+      | 'recordAuthorizedTerminalRecovery'
     >
   >
 type Timers = Readonly<{
@@ -242,7 +244,24 @@ export function createReplayRecoveryController(
     startEpoch: number,
     proof: AuthenticatedRecoveryRead | null,
     resolveMissing: boolean,
+    currentIdentity: string,
   ): Promise<RecoveryOutcome> {
+    const stillAuthorized = () => {
+      if (!resolveMissing) return epoch === startEpoch
+      const control = verified(
+        request.attempt,
+        request.t === 'control.recovery-read'
+          ? 'start_library_print'
+          : 'clear_hold',
+      )
+      return (
+        !disposed &&
+        epoch === startEpoch &&
+        !!control &&
+        identityOf(control) === currentIdentity
+      )
+    }
+    if (!stillAuthorized()) return { status: 'aborted' }
     if (reply.result.status === 'unavailable') return { status: 'unavailable' }
     const receipt: ReplayInspectionReceipt | null =
       reply.t === 'control.recovery-inspection-result'
@@ -258,12 +277,30 @@ export function createReplayRecoveryController(
         if (resolveMissing) {
           if (!proof || !store.recordReplayRecovery)
             return { status: 'unavailable' }
-          await store.recordReplayRecovery(
-            context,
-            request.attempt,
-            proof,
-            now(),
-          )
+          if (reply.result.evidence.outcome === 'outcome-unknown') {
+            await store.recordReplayRecovery(
+              context,
+              request.attempt,
+              proof,
+              now(),
+            )
+          } else {
+            if (!store.recordAuthorizedTerminalRecovery)
+              return { status: 'unavailable' }
+            await store.recordAuthorizedTerminalRecovery(
+              {
+                context,
+                attempt: request.attempt,
+                outcome: reply.result.evidence.outcome,
+                request_id: request.request_id,
+                transport_id: request.transport_id,
+                seq: request.seq,
+                recovered_at: now(),
+              },
+              now(),
+              proof,
+            )
+          }
         } else
           await store.recordReplayEvidence(
             context,
@@ -271,14 +308,43 @@ export function createReplayRecoveryController(
             reply.result.evidence,
           )
       }
-      if (epoch !== startEpoch) return { status: 'aborted' }
+      if (!stillAuthorized()) return { status: 'aborted' }
+      if (
+        resolveMissing &&
+        reply.t === 'control.recovery-result' &&
+        reply.result.status === 'evidence' &&
+        reply.result.evidence.outcome !== 'outcome-unknown'
+      ) {
+        const loaded = await store.loadReplayAttempts(context)
+        if (!stillAuthorized()) return { status: 'aborted' }
+        if (loaded.status !== 'available') return { status: 'commit-failed' }
+        const row = loaded.records.find(
+          (value) =>
+            canonicalize(value.prepared.attempt) ===
+            canonicalize(request.attempt),
+        )
+        if (
+          !row ||
+          !('authorizedTerminalRecovery' in row) ||
+          row.originalTransportResult !== null ||
+          row.unknownEvidence ||
+          row.evidence?.outcome === 'outcome-unknown' ||
+          row.authorizedTerminalRecovery.request_id !== request.request_id ||
+          row.authorizedTerminalRecovery.transport_id !==
+            request.transport_id ||
+          row.authorizedTerminalRecovery.seq !== request.seq ||
+          row.authorizedTerminalRecovery.outcome !==
+            reply.result.evidence.outcome
+        )
+          return { status: 'aborted' }
+      }
       if (receipt) await store.recordReplayInspection(context, receipt)
     } catch {
       return { status: 'commit-failed' }
     }
-    if (epoch !== startEpoch) return { status: 'aborted' }
+    if (!stillAuthorized()) return { status: 'aborted' }
     const holdReleased = await committedRelease(request.attempt)
-    if (epoch !== startEpoch) return { status: 'aborted' }
+    if (!stillAuthorized()) return { status: 'aborted' }
     if (
       reply.t === 'control.recovery-result' &&
       reply.result.status === 'evidence'
@@ -340,6 +406,7 @@ export function createReplayRecoveryController(
       current.epoch,
       proof,
       current.resolveMissing,
+      current.identity,
     ).then(current.settle, () => current.settle({ status: 'commit-failed' }))
   }
 
@@ -366,7 +433,10 @@ export function createReplayRecoveryController(
     if (typeof row === 'string') return refuse(row)
     if (
       resolveMissing &&
-      (!('originalTransportResult' in row) ||
+      (!('version' in row) ||
+        row.version !== 2 ||
+        row.prepared.originalOutcome !== 'pending' ||
+        !('originalTransportResult' in row) ||
         ('recoveryRead' in row && row.recoveryRead) ||
         !('unknownEvidence' in row) ||
         row.originalTransportResult !== null ||
@@ -416,6 +486,7 @@ export function createReplayRecoveryController(
     if (
       resolveMissing &&
       (!store.recordReplayRecovery ||
+        !store.recordAuthorizedTerminalRecovery ||
         !store.beginReplayRecovery ||
         !prepareAuthenticatedRecoveryRead(transport, request, control))
     )

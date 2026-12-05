@@ -42,7 +42,8 @@ describe('production peer authenticated recovery provenance', () => {
         throw new Error('missing committed row')
       expect(loaded.records[0]).toMatchObject({
         originalTransportResult: null,
-        recoveryResult: { evidence: { outcome } },
+        version: 3,
+        authorizedTerminalRecovery: { outcome },
         receipt: null,
       })
       expect(f.net.wires).toHaveLength(1)
@@ -523,5 +524,136 @@ describe('production peer authenticated recovery provenance', () => {
     ).toEqual({ status: 'refused', reason: 'disposed' })
     expect(f.net.wires).toHaveLength(0)
     expect(f.controller.requestsSent).toBe(0)
+  })
+  it('keeps an original unknown inspection-only without sending a recovery read', async () => {
+    const f = await fixture()
+    await f.store.recordOriginalTransportResult({
+      context: f.context,
+      attempt: f.attempt,
+      handle: f.handoff.handle,
+      result: { outcome: 'outcome-unknown', recordedAt: f.clock.now },
+    })
+    expect(
+      await f.controller.resolvePending(f.attempt.cmd_id, 'user-read'),
+    ).toEqual({ status: 'unavailable' })
+    expect(f.net.wires).toHaveLength(0)
+    await expect(
+      f.store.prepareReplayHandoff(
+        { ...f.prepared, attempt: { ...f.attempt, cmd_id: randomUUID() } },
+        f.clock.now,
+      ),
+    ).rejects.toThrow(/unresolved/)
+  })
+  it.each(['revoked', 'expired', 'view'] as const)(
+    'rejects %s authority during the awaited terminal store operation',
+    async (change) => {
+      const f = await fixture()
+      const record = f.store.recordAuthorizedTerminalRecovery
+      vi.spyOn(f.store, 'recordAuthorizedTerminalRecovery').mockImplementation(
+        async (...args) => {
+          await Promise.resolve()
+          if (change === 'revoked') f.state.authority = null
+          if (change === 'expired') f.clock.now = f.authority.expires_at
+          if (change === 'view')
+            f.state.authority = { ...f.authority, view: 'other-view' }
+          await record(...args)
+        },
+      )
+      const pending = f.controller.resolvePending(f.attempt.cmd_id, 'user-read')
+      await until(() => f.net.wires.length === 1)
+      f.net.receive(
+        f.reply(decodeReplayRecoveryRequest(f.net.wires[0]), 'applied'),
+      )
+      expect(await pending).toEqual({ status: 'commit-failed' })
+      expect(f.net.wires).toHaveLength(1)
+      const loaded = await f.store.loadReplayAttempts(f.context)
+      expect(loaded).toMatchObject({
+        records: [{ originalTransportResult: null, receipt: null }],
+      })
+      if (loaded.status !== 'available') throw new Error('missing row')
+      expect(loaded.records[0]).not.toHaveProperty('authorizedTerminalRecovery')
+      await expect(
+        f.store.prepareReplayHandoff(
+          { ...f.prepared, attempt: { ...f.attempt, cmd_id: randomUUID() } },
+          f.clock.now,
+        ),
+      ).rejects.toThrow(/unresolved/)
+    },
+  )
+  it('refuses terminal recovery when the original unknown arrives during the store await', async () => {
+    const f = await fixture()
+    const record = f.store.recordAuthorizedTerminalRecovery
+    vi.spyOn(f.store, 'recordAuthorizedTerminalRecovery').mockImplementation(
+      async (...args) => {
+        await f.store.recordOriginalTransportResult({
+          context: f.context,
+          attempt: f.attempt,
+          handle: f.handoff.handle,
+          result: { outcome: 'outcome-unknown', recordedAt: f.clock.now },
+        })
+        await record(...args)
+      },
+    )
+    const pending = f.controller.resolvePending(f.attempt.cmd_id, 'user-read')
+    await until(() => f.net.wires.length === 1)
+    f.net.receive(
+      f.reply(decodeReplayRecoveryRequest(f.net.wires[0]), 'applied'),
+    )
+    expect(await pending).toEqual({ status: 'commit-failed' })
+    const loaded = await f.store.loadReplayAttempts(f.context)
+    expect(loaded).toMatchObject({
+      records: [
+        {
+          originalTransportResult: { outcome: 'outcome-unknown' },
+          receipt: null,
+        },
+      ],
+    })
+    if (loaded.status !== 'available') throw new Error('missing row')
+    expect(loaded.records[0]).not.toHaveProperty('authorizedTerminalRecovery')
+    expect(f.net.wires).toHaveLength(1)
+    await expect(
+      f.store.prepareReplayHandoff(
+        { ...f.prepared, attempt: { ...f.attempt, cmd_id: randomUUID() } },
+        f.clock.now,
+      ),
+    ).rejects.toThrow(/unresolved/)
+  })
+
+  it('rechecks the original result after the terminal transaction completes', async () => {
+    const f = await fixture()
+    const record = f.store.recordAuthorizedTerminalRecovery
+    vi.spyOn(f.store, 'recordAuthorizedTerminalRecovery').mockImplementation(
+      async (...args) => {
+        await record(...args)
+        await f.store.recordOriginalTransportResult({
+          context: f.context,
+          attempt: f.attempt,
+          handle: f.handoff.handle,
+          result: { outcome: 'outcome-unknown', recordedAt: f.clock.now },
+        })
+      },
+    )
+    const pending = f.controller.resolvePending(f.attempt.cmd_id, 'user-read')
+    await until(() => f.net.wires.length === 1)
+    f.net.receive(
+      f.reply(decodeReplayRecoveryRequest(f.net.wires[0]), 'applied'),
+    )
+    expect(await pending).toEqual({ status: 'aborted' })
+    expect(f.net.wires).toHaveLength(1)
+    expect(await f.store.loadReplayAttempts(f.context)).toMatchObject({
+      records: [
+        {
+          originalTransportResult: { outcome: 'outcome-unknown' },
+          receipt: null,
+        },
+      ],
+    })
+    await expect(
+      f.store.prepareReplayHandoff(
+        { ...f.prepared, attempt: { ...f.attempt, cmd_id: randomUUID() } },
+        f.clock.now,
+      ),
+    ).rejects.toThrow(/unresolved/)
   })
 })

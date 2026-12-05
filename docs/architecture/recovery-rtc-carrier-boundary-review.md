@@ -15,12 +15,12 @@ No blocking defect was found on the enabled path. One low-severity defect was ac
 
 Enabled vs inactive:
 
-| Surface | State in production |
-| --- | --- |
-| Connector offer line and `recovery-v1` channel plus responder | **Enabled.** `runAssignmentControl` always passes `recovery` (`packages/connector/src/runtime/pause-control.ts:688-691,725`), and the production browser always answers the line. |
-| Connector read path | **Enabled**, for admitted capabilities carrying `start_library_print`. |
-| Connector inspection path | **Inactive.** No `proofFor` is supplied and the production journal is unguarded. |
-| Browser `RecoveryTransport` | **Inactive.** It is exposed through `farm-pause-control.ts:400-408` but has no production consumer. `createReplayRecoveryController` has no caller outside its own module and tests, so the controller still defaults to `unsupportedRecoveryTransport` (`apps/farm/app/utils/replay-recovery-controller.ts:151`). |
+| Surface                                                       | State in production                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Connector offer line and `recovery-v1` channel plus responder | **Enabled.** `runAssignmentControl` always passes `recovery` (`packages/connector/src/runtime/pause-control.ts:688-691,725`), and the production browser always answers the line.                                                                                                                                  |
+| Connector read path                                           | **Enabled**, for admitted capabilities carrying `start_library_print`.                                                                                                                                                                                                                                             |
+| Connector inspection path                                     | **Inactive.** No `proofFor` is supplied and the production journal is unguarded.                                                                                                                                                                                                                                   |
+| Browser `RecoveryTransport`                                   | **Inactive.** It is exposed through `farm-pause-control.ts:400-408` but has no production consumer. `createReplayRecoveryController` has no caller outside its own module and tests, so the controller still defaults to `unsupportedRecoveryTransport` (`apps/farm/app/utils/replay-recovery-controller.ts:151`). |
 
 ## Traced evidence
 
@@ -90,10 +90,10 @@ Today the two are equivalent, for the uniqueness reasons given under Admitted ha
 
 ## Rejected candidates
 
-- *The recovery channel could re-open after closing.* It cannot: `onProofsReady` fires once (`pause-control-session.ts:396-426`).
-- *Browser and Connector could disagree on opt-in after the SDP size limit drops the answer line.* They cannot: both read the same transmitted answer (`apps/farm/app/utils/webrtc/pause-control-peer.ts:392-395`, `packages/connector/src/webrtc/pause-control-peer.ts:340`).
-- *Recovery frames could reach the pause parser or a command slot.* They cannot: the separate channel has its own `onMessage`, and nothing calls `#session.receive` or `onData` from it (`pause-control-peer.ts:413-422`).
-- *An idempotent replay returns a previously recorded inspection receipt without a proof* (`command-journal.ts:1863-1887`). This needs a guarded journal, which is test-only today. It is the approved existing behaviour of the composition and was not introduced by this commit.
+- _The recovery channel could re-open after closing._ It cannot: `onProofsReady` fires once (`pause-control-session.ts:396-426`).
+- _Browser and Connector could disagree on opt-in after the SDP size limit drops the answer line._ They cannot: both read the same transmitted answer (`apps/farm/app/utils/webrtc/pause-control-peer.ts:392-395`, `packages/connector/src/webrtc/pause-control-peer.ts:340`).
+- _Recovery frames could reach the pause parser or a command slot._ They cannot: the separate channel has its own `onMessage`, and nothing calls `#session.receive` or `onData` from it (`pause-control-peer.ts:413-422`).
+- _An idempotent replay returns a previously recorded inspection receipt without a proof_ (`command-journal.ts:1863-1887`). This needs a guarded journal, which is test-only today. It is the approved existing behaviour of the composition and was not introduced by this commit.
 
 ## Limitations
 

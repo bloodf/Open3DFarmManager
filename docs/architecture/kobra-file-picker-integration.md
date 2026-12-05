@@ -44,21 +44,37 @@ Use existing page components/styles. Labels: `Arquivos na impressora`, `Selecion
 These payloads follow the pinned source contract and local parsers; they are mock inputs, not hardware observations. The full adapter report also retains its matching action, request identity and success status.
 
 ```json
-{"type":"file","action":"listLocal","data":{"page_num":1,"page_size":200,"path":"/"}}
+{
+  "type": "file",
+  "action": "listLocal",
+  "data": { "page_num": 1, "page_size": 200, "path": "/" }
+}
 ```
 
 Mock list report data and the correlated details exchange:
 
 ```json
-{"records":[{"filename":"sample.3mf","size":1234,"timestamp":1700000000},{"filename":"sample.gcode","size":500,"timestamp":1700000001}]}
+{
+  "records": [
+    { "filename": "sample.3mf", "size": 1234, "timestamp": 1700000000 },
+    { "filename": "sample.gcode", "size": 500, "timestamp": 1700000001 }
+  ]
+}
 ```
 
 ```json
-{"type":"file","action":"fileDetails","data":{"root":"local","filename":"sample.3mf"}}
+{
+  "type": "file",
+  "action": "fileDetails",
+  "data": { "root": "local", "filename": "sample.3mf" }
+}
 ```
 
 ```json
-{"filename":"sample.3mf","file_details":{"estimated_time_s":3723,"layer_count":218}}
+{
+  "filename": "sample.3mf",
+  "file_details": { "estimated_time_s": 3723, "layer_count": 218 }
+}
 ```
 
 A report with `filename: "sample.gcode"` cannot settle the pending `sample.3mf` details read. The timestamp fixture is interpreted as milliseconds by current `KobraXFile.modifiedAtMs`; do not silently reinterpret it as epoch seconds because its magnitude looks like another unit.
@@ -66,17 +82,38 @@ A report with `filename: "sample.gcode"` cannot settle the pending `sample.3mf` 
 Stable generic request and result (second row has no details):
 
 ```json
-{"type":"files.list","request_id":"request_1","printer_key":"printer_1"}
+{ "type": "files.list", "request_id": "request_1", "printer_key": "printer_1" }
 ```
 
 ```json
-{"type":"files.list.result","request_id":"request_1","printer_key":"printer_1","ok":true,"files":[{"name":"sample.3mf","size":1234,"modified":1700000,"estimatedTime":3723,"layers":218},{"name":"sample.gcode","size":500,"modified":1700000.001}]}
+{
+  "type": "files.list.result",
+  "request_id": "request_1",
+  "printer_key": "printer_1",
+  "ok": true,
+  "files": [
+    {
+      "name": "sample.3mf",
+      "size": 1234,
+      "modified": 1700000,
+      "estimatedTime": 3723,
+      "layers": 218
+    },
+    { "name": "sample.gcode", "size": 500, "modified": 1700000.001 }
+  ]
+}
 ```
 
 Authorization failure retains the existing shape:
 
 ```json
-{"type":"files.list.result","request_id":"request_1","printer_key":"printer_1","ok":false,"reason":"unauthorized"}
+{
+  "type": "files.list.result",
+  "request_id": "request_1",
+  "printer_key": "printer_1",
+  "ok": false,
+  "reason": "unauthorized"
+}
 ```
 
 Selecting `sample.3mf` changes textbox and preview only. An explicit start still supplies `file: "sample.3mf"` plus the existing validated `ams_mapping` to `startStoredFile`'s control path exactly once. No read mock is evidence that this command would be accepted.
@@ -85,12 +122,12 @@ Selecting `sample.3mf` changes textbox and preview only. An explicit start still
 
 One implementation owner must take the shared protocol/runtime files after Moonraker metadata merges. Do not run concurrent authors on those files.
 
-| Owner modules | Exact test files to change for behavior proof |
-| --- | --- |
-| `packages/farm-protocol/src/file-list.ts` | `tests/unit/printer-file-contract.test.ts`: optional layers, invalid/fractional/unsafe values, unchanged strict rejection and literal response |
-| `packages/connector/src/kobra-x/file-list.ts` (new), `kobra-x/files.ts` (raw-name validation), `runtime/file-list.ts`, `runtime/file-targets.ts` | `tests/node/kobra-x-file-list.test.ts` (new): fake adapter list/details, millisecond conversion, binding/key mismatch, no upload target, revocation before each send and reply, deadline/abort/close, partial metadata, duplicate names and unsupported modes |
-| `packages/connector/src/runtime/api-query.ts` only if the merged projection needs adjustment; preserve `packages/farm-protocol/src/api-query.ts` | `tests/node/api-query-bounds-boundaries.test.ts` only if changed: preserve authorization, bounds and Moonraker projection; Kobra preview disabled |
-| `apps/farm/app/pages/impressoras/[printerKey].vue`, `apps/farm/app/utils/kobra-file-picker.ts` (new pure state/format helper if needed) | `tests/unit/kobra-file-picker.test.ts` (new), `tests/unit/printer-detail-page.test.ts`: literal duration/layers, unknown fields, manual fallback, context/generation races, disappeared/replaced row, selection sends no command and explicit start preserves mapping |
-| Existing RTC client files listed above: reuse unchanged unless necessary for the merged contract | If changed, extend only the affected exact unit file, such as `tests/node/pause-control-peer.test.ts`; preserve certificate/admission/correlation checks |
+| Owner modules                                                                                                                                    | Exact test files to change for behavior proof                                                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/farm-protocol/src/file-list.ts`                                                                                                        | `tests/unit/printer-file-contract.test.ts`: optional layers, invalid/fractional/unsafe values, unchanged strict rejection and literal response                                                                                                                        |
+| `packages/connector/src/kobra-x/file-list.ts` (new), `kobra-x/files.ts` (raw-name validation), `runtime/file-list.ts`, `runtime/file-targets.ts` | `tests/node/kobra-x-file-list.test.ts` (new): fake adapter list/details, millisecond conversion, binding/key mismatch, no upload target, revocation before each send and reply, deadline/abort/close, partial metadata, duplicate names and unsupported modes         |
+| `packages/connector/src/runtime/api-query.ts` only if the merged projection needs adjustment; preserve `packages/farm-protocol/src/api-query.ts` | `tests/node/api-query-bounds-boundaries.test.ts` only if changed: preserve authorization, bounds and Moonraker projection; Kobra preview disabled                                                                                                                     |
+| `apps/farm/app/pages/impressoras/[printerKey].vue`, `apps/farm/app/utils/kobra-file-picker.ts` (new pure state/format helper if needed)          | `tests/unit/kobra-file-picker.test.ts` (new), `tests/unit/printer-detail-page.test.ts`: literal duration/layers, unknown fields, manual fallback, context/generation races, disappeared/replaced row, selection sends no command and explicit start preserves mapping |
+| Existing RTC client files listed above: reuse unchanged unless necessary for the merged contract                                                 | If changed, extend only the affected exact unit file, such as `tests/node/pause-control-peer.test.ts`; preserve certificate/admission/correlation checks                                                                                                              |
 
 Use adapter/session mocks only; no live LAN transport. Unit commands name only changed test files explicitly and must report only those files. Existing broad RTC/simulator integration suites are not authorized by this contract. Gate owner runs lint, typecheck and build separately before publication. Browser, hardware, integration and final acceptance checks remain deferred. This design task runs no implementation tests and changes only this document.

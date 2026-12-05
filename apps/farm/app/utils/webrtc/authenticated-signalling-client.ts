@@ -21,12 +21,17 @@ import type { SignallingServerFrame } from '../../../../../packages/farm-protoco
 import {
   SignallingClientChannel,
   type SocketPort,
+  type ReadonlyInventoryAdapter,
+  type SignallingSocketAttempt,
+  LEGACY_SIGNALLING_PROTOCOL,
 } from '../../../../../packages/connector/src/webrtc/signalling-client-channel.ts'
 import { ReadonlyBrowserPeer } from './readonly-peer.ts'
 import type { BrowserCameraHooks } from './camera-media.ts'
 
-const protocol = 'open3dfarm.signalling.v1'
-export function browserSocket(url: string): SocketPort {
+export function browserSocket(
+  url: string,
+  protocol = LEGACY_SIGNALLING_PROTOCOL,
+): SocketPort {
   const expected = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const base = new URL(location.href)
   base.protocol = expected
@@ -42,7 +47,12 @@ export function browserSocket(url: string): SocketPort {
   )
     throw Error('Invalid signalling destination')
   const socket = new WebSocket(target, protocol)
+  const closed = new Promise<void>((resolve) =>
+    socket.addEventListener('close', () => resolve(), { once: true }),
+  )
   return {
+    selectedProtocol: () => socket.protocol,
+    waitClosed: () => closed,
     isOpen: () => socket.readyState === WebSocket.OPEN,
     bufferedBytes: () => socket.bufferedAmount,
     send: (wire, done) => {
@@ -131,6 +141,7 @@ export class AuthenticatedBrowserSignallingClient {
   constructor(
     scope: Scope,
     options: {
+      inventory?: ReadonlyInventoryAdapter
       peerFactory?: (options: PeerOptions) => Peer
       genuineStatus?: GenuineStatusOptions
       onVerifiedAdmission?: (admission: VerifiedRtcAdmission) => void
@@ -174,6 +185,15 @@ export class AuthenticatedBrowserSignallingClient {
     this.#peerFactory =
       options.peerFactory ?? ((input) => new ReadonlyBrowserPeer(input))
     this.#channel = new SignallingClientChannel({
+      ...(options.inventory
+        ? {
+            inventory: {
+              adapter: options.inventory,
+              transportId: () =>
+                this.#phase === 'active' ? this.#transport : undefined,
+            },
+          }
+        : {}),
       onOpen: () => {
         if (this.#phase !== 'open') throw Error('Unexpected open')
         this.#phase = 'challenge'
@@ -200,8 +220,10 @@ export class AuthenticatedBrowserSignallingClient {
     })
   }
   start(
-    factory: () => SocketPort | Promise<SocketPort> = () =>
-      browserSocket('/api/signalling/browser'),
+    factory: (
+      attempt: SignallingSocketAttempt,
+    ) => SocketPort | Promise<SocketPort> = (attempt) =>
+      browserSocket('/api/signalling/browser', attempt.protocol),
   ) {
     if (!this.#started) {
       this.#started = true

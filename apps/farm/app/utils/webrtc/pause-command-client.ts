@@ -275,6 +275,17 @@ export function createPauseCommandClient(
     if (timer === undefined) return
     clearTimeout(timer)
   }
+  function settleHandoff(
+    handoff: PauseCommandHandoff | void,
+    outcome: PauseCommandOutcome,
+  ): void {
+    if (!handoff) return
+    // First settlement is captured synchronously. Storage failure retains the pending hold.
+    try {
+      void track(handoff.settle(outcome)).catch(() => {})
+    } catch {}
+  }
+
   function settleCommand(
     outcome: PauseCommandOutcome,
     code?: ControlResultCode,
@@ -287,12 +298,7 @@ export function createPauseCommandClient(
     resultTimer = undefined
     terminal = true
     current.settle(outcome)
-    if (commandSent && current.handoff) {
-      // First settlement is captured synchronously. Storage failure retains the pending hold.
-      try {
-        void track(current.handoff.settle(outcome)).catch(() => {})
-      } catch {}
-    }
+    if (commandSent) settleHandoff(current.handoff, outcome)
     try {
       options.onOutcome?.(outcome, code, message)
     } catch {
@@ -515,8 +521,10 @@ export function createPauseCommandClient(
         at >= signed.expires_at ||
         at < issued.issued_at ||
         at >= issued.expires_at
-      )
+      ) {
+        settleHandoff(handoff, 'not-sent')
         return 'rejected'
+      }
       // Reserved after persistence and all live fences. No await before the transport call.
       let settle!: (outcome: PauseCommandOutcome) => void
       const reservedCommand = new Promise<PauseCommandOutcome>((resolve) => {

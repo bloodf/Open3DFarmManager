@@ -20,15 +20,15 @@ Reviewed source head: `f65dbd82c6e8126557e773f09e48963f6605cc07` (2026-12-05). D
 
 Node 24 imported the actual TypeScript modules; no copied formatter or existing test suite was used. A failed job literal produced the same `Filamento registrado: 1,2 m` through global, matched-printer and remaining-OpenFarm mappings. An unmatched printer row produced `Sem registro no OpenFarm`.
 
-| Input | Observed output |
-| --- | --- |
-| undefined or empty usage | `Não informado` |
-| 0 mm and 0 g | `Filamento registrado: 0 m · 0 g` |
-| 1234.5 mm / separate 1234.5 g | `Filamento registrado: 1,2 m` / `Filamento registrado: 1.234,5 g` |
-| null record, negative length, string mass, NaN, Infinity | `Não informado` |
-| invalid negative plus valid 1000 mm and 2 g | `Filamento registrado: 1 m · 2 g` |
-| 1 mm and 0.01 g | `Filamento registrado: 0 m · 0 g` |
-| string numeric length and HTML-like mass/tool | `Não informado` |
+| Input                                                    | Observed output                                                   |
+| -------------------------------------------------------- | ----------------------------------------------------------------- |
+| undefined or empty usage                                 | `Não informado`                                                   |
+| 0 mm and 0 g                                             | `Filamento registrado: 0 m · 0 g`                                 |
+| 1234.5 mm / separate 1234.5 g                            | `Filamento registrado: 1,2 m` / `Filamento registrado: 1.234,5 g` |
+| null record, negative length, string mass, NaN, Infinity | `Não informado`                                                   |
+| invalid negative plus valid 1000 mm and 2 g              | `Filamento registrado: 1 m · 2 g`                                 |
+| 1 mm and 0.01 g                                          | `Filamento registrado: 0 m · 0 g`                                 |
+| string numeric length and HTML-like mass/tool            | `Não informado`                                                   |
 
 `ui-format.ts:1,89` fixes locale to pt-BR. Finite nonnegative numeric fields only are accumulated; zero remains known. Invalid entries are skipped, so mixed valid/invalid input yields a partial total without a warning. No arbitrary strings are coerced or echoed.
 

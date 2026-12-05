@@ -17,6 +17,10 @@ import {
   ITEM_METADATA_JSON_LIMITS,
   itemMetadataPatchSchema,
 } from './item-metadata.ts'
+import {
+  selectedFaceAnalysis,
+  readSelectedFaceAnalysisBody,
+} from './selected-face-analysis-route.ts'
 import { meshPreview, readMeshPreviewBody } from './mesh-preview-route.ts'
 import {
   organizerPreview,
@@ -109,6 +113,7 @@ export type LibraryOperation =
   | 'settings-update'
   | 'organize-preview'
   | 'mesh-preview'
+  | 'selected-face-analysis'
 
 const METHOD: Record<LibraryOperation, string> = {
   'item-metadata': 'GET',
@@ -126,6 +131,7 @@ const METHOD: Record<LibraryOperation, string> = {
   'settings-update': 'PUT',
   'organize-preview': 'POST',
   'mesh-preview': 'POST',
+  'selected-face-analysis': 'POST',
 }
 const MUTATIONS: LibraryOperation[] = [
   'replay-request',
@@ -142,6 +148,7 @@ const ORIGIN_CHECKED: LibraryOperation[] = [
   ...MUTATIONS,
   'organize-preview',
   'mesh-preview',
+  'selected-face-analysis',
 ]
 
 const invalid = (message = 'Solicitação inválida.') =>
@@ -556,6 +563,8 @@ export async function libraryRoutes(
   dependencies?: { auth: AuthRuntime; runtime: LibraryRuntime },
 ) {
   authResponse(event)
+  if (operation === 'selected-face-analysis')
+    event.res.headers.set('Cache-Control', 'private, no-store')
   event.res.headers.set('Referrer-Policy', 'no-referrer')
   event.res.headers.set('X-Content-Type-Options', 'nosniff')
   event.res.headers.set('Vary', 'Cookie')
@@ -565,7 +574,8 @@ export async function libraryRoutes(
     operation === 'thumbnail' ||
     operation === 'delete' ||
     operation === 'organize-preview' ||
-    operation === 'mesh-preview'
+    operation === 'mesh-preview' ||
+    operation === 'selected-face-analysis'
   if (
     !inventoryUuid.test(target.farmId) ||
     (needsVersion &&
@@ -761,9 +771,15 @@ export async function libraryRoutes(
     })
   }
 
-  if (operation === 'mesh-preview') {
+  if (operation === 'mesh-preview' || operation === 'selected-face-analysis') {
     // Untrusted input fails before the store and before any blob work.
-    const body = await readMeshPreviewBody(event.req)
+    const parsed =
+      operation === 'mesh-preview'
+        ? ({ operation, body: await readMeshPreviewBody(event.req) } as const)
+        : ({
+            operation,
+            body: await readSelectedFaceAnalysisBody(event.req),
+          } as const)
     // A read: a farm this account is not in stays unknown, and a foreign or
     // missing version is the same not-found.
     const readVersion = async () => {
@@ -775,13 +791,16 @@ export async function libraryRoutes(
       return selected.version
     }
     const version = await readVersion()
-    const result = await meshPreview({
+    const common = {
       signal: event.req.signal,
       blobs: runtime.blobs,
       version,
-      body,
       currentVersion: readVersion,
-    })
+    }
+    const result =
+      parsed.operation === 'mesh-preview'
+        ? await meshPreview({ ...common, body: parsed.body })
+        : await selectedFaceAnalysis({ ...common, body: parsed.body })
     // Geometry of one farm member's session: never stored by any cache.
     event.res.headers.set('Cache-Control', 'private, no-store')
     const headers = new Headers(event.res.headers)

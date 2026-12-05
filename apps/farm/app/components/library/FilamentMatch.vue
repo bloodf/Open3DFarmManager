@@ -7,8 +7,7 @@ import {
   slotPaint,
   type MatchedSlot,
 } from '../../utils/filament-match.ts'
-import { resolveSpoolLevel } from '../../utils/spool-level.ts'
-import { formatPercentage, formatWeight } from '../../utils/ui-format.ts'
+import { filamentAmountView } from '../../utils/filament-amount-view.ts'
 
 /*
  * A filament a file asks for, next to the reel of the slot chosen for it and a
@@ -30,36 +29,9 @@ const result = computed(() =>
 )
 const wantPaint = computed(() => slotPaint(props.required.colour) ?? null)
 const havePaint = computed(() => slotPaint(props.matched?.colorHex) ?? null)
-const level = computed(() => {
-  const m = props.matched
-  const weighed = resolveSpoolLevel({
-    spoolmanRemainingWeight: m?.spoolmanRemainingWeight ?? null,
-    spoolmanInitialWeight: m?.spoolmanInitialWeight ?? null,
-  })
-  if (weighed.kind === 'known') return weighed
-  // Without weights, Spoolman's own percentage still outranks the printer's.
-  const spoolman = resolveSpoolLevel({
-    printerPercent: m?.spoolmanRemainingPercent ?? null,
-  })
-  if (spoolman.kind === 'known')
-    return { ...spoolman, source: 'spoolman' as const, percentOnly: true }
-  return resolveSpoolLevel({ printerPercent: m?.remainingPercent ?? null })
-})
-const fraction = computed(() =>
-  level.value.kind === 'known' ? level.value.fraction : null,
-)
-const amount = computed(() => {
-  const l = level.value
-  if (l.kind === 'unknown') return 'Quantidade desconhecida'
-  const pct = formatPercentage(l.fraction * 100) ?? ''
-  if ('percentOnly' in l) return `${pct}, informado pelo Spoolman`
-  if (l.source === 'spoolman') {
-    const left = formatWeight(props.matched?.spoolmanRemainingWeight)
-    const total = formatWeight(props.matched?.spoolmanInitialWeight)
-    return `${left} de ${total} (${pct})`
-  }
-  return `${pct}, informado pela impressora`
-})
+const amountView = computed(() => filamentAmountView(props.matched))
+const fraction = computed(() => amountView.value.fraction)
+const amount = computed(() => amountView.value.text)
 </script>
 
 <template>

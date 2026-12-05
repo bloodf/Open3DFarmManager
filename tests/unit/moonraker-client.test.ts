@@ -14,6 +14,7 @@ import { createMoonrakerSubscription } from '../../packages/connector/src/moonra
 import { serveWsTestServer, type WsTestSocket } from './ws-serve.ts'
 import { collectStream } from './streams.ts'
 import type {
+  MoonrakerEvent,
   RawMoonrakerObservation,
   RawMoonrakerUnavailable,
 } from '../../packages/connector/src/moonraker/subscription.ts'
@@ -264,6 +265,92 @@ test('Node client uses fixed read-only paths and subscription, merges and dedupl
     ])
     expect(service.sockets.size).toBe(0)
   } finally {
+    await service.close()
+  }
+}, 15000)
+
+test('job filename-only deltas publish changes and removal without republishing duplicates', async () => {
+  const controller = new AbortController()
+  const events: MoonrakerEvent[] = []
+  const service = await fixture({
+    subscribe(socket, _connection, later, request) {
+      socket.send(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: request.id,
+          result: {
+            eventtime: 10,
+            status: {
+              webhooks: { state: 'ready' },
+              print_stats: {
+                state: 'standby',
+                filename: 'a.gcode',
+                print_duration: 0,
+                total_duration: 0,
+              },
+              virtual_sdcard: { progress: 0 },
+            },
+          },
+        }),
+      )
+      later(() => {
+        for (const [eventtime, filename] of [
+          [11, 'b.gcode'],
+          [12, 'b.gcode'],
+          [13, ''],
+        ]) {
+          socket.send(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'notify_status_update',
+              params: [{ print_stats: { filename } }, eventtime],
+            }),
+          )
+        }
+        later(() => controller.abort(), 200)
+      }, 20)
+    },
+  })
+  const deadline = setTimeout(() => controller.abort(), 5000)
+  try {
+    const subscription = createMoonrakerSubscription({
+      assignment: { printerKey: 'fixture-printer', origin: service.origin },
+      allowedOrigins: [service.origin],
+      jobFields: true,
+      limits: {
+        maxMessageBytes: 4096,
+        connectTimeoutMs: 1000,
+        requestTimeoutMs: 1000,
+        staleAfterMs: 2000,
+        reconnectMinMs: 30,
+        reconnectMaxMs: 60,
+      },
+      onEvent(event) {
+        events.push(event)
+      },
+      signal: controller.signal,
+    })
+    await subscription.done
+    const snapshots = events.filter((event) => event.kind === 'snapshot')
+    expect(snapshots.map((event) => event.sourceEventtime)).toEqual([10, 11, 13])
+    expect(snapshots[0]?.printer.filename).toBe('a.gcode')
+    expect(snapshots[1]?.printer.filename).toBe('b.gcode')
+    expect(snapshots[2]?.printer).not.toHaveProperty('filename')
+    expect(snapshots.map((event) => event.printer.state)).toEqual([
+      'idle',
+      'idle',
+      'idle',
+    ])
+    expect(snapshots.map((event) => event.printer.progress)).toEqual([0, 0, 0])
+    expect(service.requests).toEqual([
+      { path: '/server/info', method: 'GET' },
+      { path: '/websocket', method: 'GET' },
+    ])
+    expect(service.rpcs).toHaveLength(1)
+    expect(service.sockets.size).toBe(0)
+  } finally {
+    clearTimeout(deadline)
+    controller.abort()
     await service.close()
   }
 }, 15000)

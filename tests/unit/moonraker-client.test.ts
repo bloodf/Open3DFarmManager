@@ -357,6 +357,94 @@ test('job filename-only deltas publish changes and removal without republishing 
   }
 }, 15000)
 
+test('job total duration deltas publish reported seconds and deduplicate unchanged values', async () => {
+  const controller = new AbortController()
+  const events: MoonrakerEvent[] = []
+  const service = await fixture({
+    subscribe(socket, _connection, later, request) {
+      socket.send(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: request.id,
+          result: {
+            eventtime: 10,
+            status: {
+              webhooks: { state: 'ready' },
+              print_stats: {
+                state: 'printing',
+                filename: 'a.gcode',
+                print_duration: 120,
+              },
+              virtual_sdcard: { progress: 0.25 },
+            },
+          },
+        }),
+      )
+      later(() => {
+        for (const [eventtime, total_duration] of [
+          [11, 180],
+          [12, 180],
+          [13, 0],
+        ]) {
+          socket.send(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'notify_status_update',
+              params: [{ print_stats: { total_duration } }, eventtime],
+            }),
+          )
+        }
+        later(() => controller.abort(), 200)
+      }, 20)
+    },
+  })
+  const deadline = setTimeout(() => controller.abort(), 5000)
+  try {
+    const subscription = createMoonrakerSubscription({
+      assignment: { printerKey: 'fixture-printer', origin: service.origin },
+      allowedOrigins: [service.origin],
+      jobFields: true,
+      limits: {
+        maxMessageBytes: 4096,
+        connectTimeoutMs: 1000,
+        requestTimeoutMs: 1000,
+        staleAfterMs: 2000,
+        reconnectMinMs: 30,
+        reconnectMaxMs: 60,
+      },
+      onEvent(event) {
+        events.push(event)
+      },
+      signal: controller.signal,
+    })
+    await subscription.done
+    const snapshots = events.filter((event) => event.kind === 'snapshot')
+    expect(snapshots.map((event) => event.sourceEventtime)).toEqual([
+      10, 11, 13,
+    ])
+    expect(snapshots[0]?.printer.printDuration).toBe(120)
+    expect(snapshots[0]?.printer).not.toHaveProperty('totalDuration')
+    expect(snapshots[1]?.printer).toMatchObject({
+      printDuration: 120,
+      totalDuration: 180,
+    })
+    expect(snapshots[2]?.printer).toMatchObject({
+      printDuration: 120,
+      totalDuration: 0,
+    })
+    expect(service.requests).toEqual([
+      { path: '/server/info', method: 'GET' },
+      { path: '/websocket', method: 'GET' },
+    ])
+    expect(service.rpcs).toHaveLength(1)
+    expect(service.sockets.size).toBe(0)
+  } finally {
+    clearTimeout(deadline)
+    controller.abort()
+    await service.close()
+  }
+}, 15000)
+
 test('disconnect resubscribes with a fresh baseline and reset source clock', async () => {
   const evidence: RawEvidence = { raw: [], rawUnavailable: [] }
   const service = await fixture({

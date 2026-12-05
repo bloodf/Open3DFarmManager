@@ -5,6 +5,8 @@ import type {
   FarmScope,
   FarmAdmittedSession,
 } from '../farm-view.ts'
+import type { BrowserInventoryChannel } from './browser-inventory-read.ts'
+import type { ReadonlyInventoryAdapter } from '../../../../../packages/connector/src/webrtc/signalling-client-channel.ts'
 import type { LocalDeviceKey } from '../device-key.ts'
 import {
   BrowserDeviceUuid,
@@ -24,7 +26,12 @@ type ResolvedKey = {
   origin: string
   audience: string
 }
-type Client = { start(): Promise<void>; close(): void }
+type Client = {
+  start(): Promise<void>
+  close(): void
+  /** Expanded inventory read surface of the current authenticated transport. */
+  inventoryChannel?(): BrowserInventoryChannel | undefined
+}
 type ClientInput = {
   scope: {
     farmId: string
@@ -46,6 +53,8 @@ type ClientInput = {
   onTerminal: (reason: string) => void
   webcamDetail?: WebcamDetailOptions
   cameraMedia?: (onViolation: (reason: string) => void) => BrowserCameraHooks
+  /** Observed negotiation controls. Controls grant no role, rows or commands. */
+  inventory?: ReadonlyInventoryAdapter
 }
 export type FarmCameraEvent = Readonly<{
   assignmentId: string
@@ -64,6 +73,8 @@ type Options = {
   onCamera?: (event: FarmCameraEvent) => void
   cameraTarget?: () => string | null
   webcamDetail?: WebcamDetailOptions & { onClose: () => void }
+  /** Supplies the observed inventory adapter for an agent's own transport. */
+  inventoryFor?: (agentId: string) => ReadonlyInventoryAdapter | undefined
 }
 function requireSync(callback: () => void) {
   const result: unknown = callback()
@@ -85,9 +96,21 @@ function rateLimited(error: unknown): boolean {
         : undefined
   return status === 429
 }
+/**
+ * The concrete feed. It returns the expanded inventory read surface of the
+ * current authenticated transport, so a parent can bind a read adapter without
+ * widening the shared `FarmStatusFeed` contract used by the view.
+ */
+export type AuthenticatedFarmStatusFeed = {
+  open(input: Parameters<FarmStatusFeed['open']>[0]): {
+    close(): void
+    inventory(): BrowserInventoryChannel | null
+  }
+}
+
 export function createAuthenticatedFarmStatusFeed(
   options: Options,
-): FarmStatusFeed {
+): AuthenticatedFarmStatusFeed {
   const active = new Map<string, () => void>()
   return {
     open(input) {
@@ -137,6 +160,13 @@ export function createAuthenticatedFarmStatusFeed(
           : performance.now() >= session.deadlineMonoMs ||
             Date.now() >= session.expiresAt)
       const stale = () => close(lapsed() ? 'expired' : 'rejected')
+      // The inventory surface belongs to this exact transport; it disappears
+      // with it and never outlives the admitted session.
+      const handle = () => ({
+        close,
+        inventory: (): BrowserInventoryChannel | null =>
+          client?.inventoryChannel?.() ?? null,
+      })
       const webcamDetail = options.webcamDetail
       const hasWebcamDetail =
         webcamDetail &&
@@ -191,13 +221,13 @@ export function createAuthenticatedFarmStatusFeed(
         signal.aborted
       ) {
         close('rejected')
-        return { close }
+        return handle()
       }
       active.get(slot)?.()
       // Local capacity and callback faults are not producer tampering.
       if (active.has(slot) || active.size >= 100) {
         close('disconnected')
-        return { close }
+        return handle()
       }
       active.set(slot, retire)
       try {
@@ -297,8 +327,10 @@ export function createAuthenticatedFarmStatusFeed(
                 ...(value.cameraMedia
                   ? { cameraMedia: value.cameraMedia }
                   : {}),
+                ...(value.inventory ? { inventory: value.inventory } : {}),
               }))
           const onCamera = options.onCamera
+          const inventory = options.inventoryFor?.(agentId)
           const target = options.cameraTarget?.()
           const cameraIds = refs
             .map((ref) => ref.assignmentId)
@@ -373,6 +405,7 @@ export function createAuthenticatedFarmStatusFeed(
                 }
               : {}),
             ...(cameraMedia ? { cameraMedia } : {}),
+            ...(inventory ? { inventory } : {}),
             onVerifiedAdmission(value) {
               if (session) return close('rejected')
               if (!current()) return stale()
@@ -514,7 +547,7 @@ export function createAuthenticatedFarmStatusFeed(
           close(rateLimited(error) ? 'disconnected' : 'rejected')
         }
       })()
-      return { close }
+      return handle()
     },
   }
 }

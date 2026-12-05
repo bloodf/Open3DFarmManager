@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /**
- * INACTIVE browser client for bounded spool inventory reads.
+ * Browser client for bounded spool inventory reads.
  *
- * Nothing mounts or wires this client yet. It never opens a channel, never
- * falls back to HTTP and never sends commands or writes. A future parent must
- * supply the current negotiated transport and a verified operator, admin or
- * owner authority handle; a raw role string, a boolean or a parser
- * acknowledgement is not proof, and the Connector remains authoritative.
+ * It never opens a channel, never falls back to HTTP and never sends commands
+ * or writes. The mounting parent supplies the current negotiated transport and
+ * a verified operator, admin or owner authority handle; a raw role string, a
+ * boolean or a parser acknowledgement is not proof, and the Connector remains
+ * authoritative.
  *
- * Future adapter seam: a WebRTC data-channel adapter implements
- * `SpoolReadTransport.send` and forwards inbound frames to `receive` with the
- * transport they arrived on. Tests drive a fake port only; passing them does
- * not qualify any live RTC path.
+ * Adapter seam: a WebRTC data-channel adapter implements `SpoolReadTransport.send`
+ * and forwards inbound frames to `receive` with the transport they arrived on.
+ * Tests drive a fake port only; passing them does not qualify any live RTC path.
  *
  * Only explicit page, search and current-row requests are sent. One request
  * may be outstanding, each has a 5 s client deadline and nothing retries.
@@ -89,6 +88,18 @@ export type SpoolReadOutcome =
   | 'send-failed'
   | 'error'
   | 'disposed'
+/** Observation interval and cursor of the last accepted page result. */
+export type SpoolReadPageView = Readonly<{
+  observedFrom: number
+  observedTo: number
+  nextCursor: string | null
+}>
+/** Observation interval and row of the last accepted current-row result. */
+export type SpoolReadCurrentView = Readonly<{
+  observedFrom: number
+  observedTo: number
+  row: Readonly<SpoolReadRow> | null
+}>
 export interface SpoolReadClientState {
   readonly status: SpoolReadOutcome | 'idle' | 'pending'
   readonly pendingKind: 'page' | 'row' | null
@@ -99,6 +110,8 @@ export interface SpoolReadClientState {
   readonly currentRow: Readonly<SpoolReadRow> | null
   readonly review: SpoolReadReview | null
   readonly errorReason: ErrorReason | null
+  readonly page: SpoolReadPageView | null
+  readonly current: SpoolReadCurrentView | null
 }
 
 type Tuple = Readonly<{
@@ -210,6 +223,8 @@ const EMPTY: SpoolReadClientState = Object.freeze({
   currentRow: null,
   review: null,
   errorReason: null,
+  page: null,
+  current: null,
 })
 
 export class SpoolInventoryReadClient {
@@ -269,7 +284,23 @@ export class SpoolInventoryReadClient {
   }
 
   clearSelection() {
-    this.#set({ selection: null, currentRow: null, review: null })
+    this.#set({
+      selection: null,
+      currentRow: null,
+      review: null,
+      current: null,
+    })
+  }
+
+  /**
+   * Drops every locally held result and abandons an outstanding request. The
+   * parent calls it when its authority, transport or selection context stops
+   * being current, so no row, cursor or review outlives the context that
+   * produced it. A late reply is then ignored by `receive`.
+   */
+  invalidate() {
+    if (this.#disposed) return
+    this.#reset('reset')
   }
 
   /** Stops waiting locally. It never claims the Connector cancelled or resolved anything. */
@@ -318,6 +349,11 @@ export class SpoolInventoryReadClient {
         search: pending.search,
         hasNextPage: result.nextCursor !== null,
         errorReason: null,
+        page: Object.freeze({
+          observedFrom: result.observedFrom,
+          observedTo: result.observedTo,
+          nextCursor: result.nextCursor,
+        }),
       })
       return this.#finish('ok')
     }
@@ -332,6 +368,11 @@ export class SpoolInventoryReadClient {
           ? compareSpoolReadReview(selection, currentRow)
           : null,
       errorReason: null,
+      current: Object.freeze({
+        observedFrom: result.observedFrom,
+        observedTo: result.observedTo,
+        row: currentRow,
+      }),
     })
     this.#finish('ok')
   }
@@ -429,6 +470,8 @@ export class SpoolInventoryReadClient {
       selection: null,
       currentRow: null,
       review: null,
+      page: null,
+      current: null,
     })
   }
 

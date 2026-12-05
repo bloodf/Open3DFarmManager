@@ -32,6 +32,11 @@ import {
   type GenuineStatusOptions,
 } from './readonly-session.ts'
 import { RFID_OFFERS_PROTOCOL } from '../../../farm-protocol/src/rfid-read-negotiation.ts'
+import {
+  EXPANDED_INVENTORY_CHANNEL_LABEL,
+  EXPANDED_INVENTORY_CHANNEL_PROTOCOL,
+} from '../../../farm-protocol/src/expanded-inventory-negotiation.ts'
+import { InventoryChannelNegotiation } from './readonly-session.ts'
 
 /** Media hooks. Track and channel reservations close before the offer; activate
  * runs only after both RTC role proofs. Fixture hooks grant no camera authority;
@@ -67,7 +72,58 @@ type Options = {
   expectedAgentId: string
   /** One-shot authenticated-signalling context, never a received RTC proof. */
   admittedBinding: Promise<unknown>
+  /** Expanded inventory mount. Absent keeps this peer free of any inventory channel. */
+  inventory?: ConnectorInventoryMount
+  /** Test seam: replaces the native peer connection with an ordered fake. */
+  createPeerConnection?: (
+    label: string,
+    options: ConstructorParameters<typeof PeerConnection>[1],
+  ) => ConnectorPeerConnection
 }
+
+/** The native surface this peer uses. A fake must provide the same contract. */
+export type ConnectorPeerConnection = Pick<
+  PeerConnection,
+  | 'createDataChannel'
+  | 'onGatheringStateChange'
+  | 'onStateChange'
+  | 'setLocalDescription'
+  | 'localDescription'
+  | 'setRemoteDescription'
+  | 'remoteDescription'
+  | 'remoteFingerprint'
+  | 'state'
+  | 'close'
+  | 'addTrack'
+>
+
+/** One bounded read dispatcher created for one authenticated observation. */
+export type ConnectorInventoryDispatcher = Readonly<{
+  dispatch(wire: string): Promise<void>
+  close(): void
+}>
+
+/**
+ * Trusted owner-supplied mount for the expanded inventory read channel.
+ *
+ * Every field is Connector-owned state. No browser frame, role field, ACK,
+ * parser result, public metadata or forged callback can populate it. `supported`
+ * reports mutual support established on this exact admitted transport's
+ * authenticated socket, and `eligible` reports a current authenticated purpose
+ * observation plus its qualified pin; either one returning false keeps the
+ * channel uncreated and closes an existing one.
+ */
+export type ConnectorInventoryMount = Readonly<{
+  supported: () => boolean
+  eligible: () => boolean
+  /** Authenticates the opaque observation and returns a bounded dispatcher, or
+   * null. The peer supplies the ordered channel port and its own identity. */
+  open: (input: {
+    attestation: unknown
+    port: { emit: (wire: string) => void; close: () => void }
+    currentPeer: () => object | null
+  }) => Promise<ConnectorInventoryDispatcher | null>
+}>
 const noop = () => {}
 /** Keep a single status frame bounded while allowing short network stalls. */
 export const READONLY_PENDING_BYTES = 1_048_576
@@ -234,7 +290,7 @@ type PendingStatus =
   | { readonly kind: 'fixture' }
 /** Detached read-only prototype. No enrollment, authorization, media or commands. */
 export class ReadonlyConnectorPeer {
-  #peer: PeerConnection
+  #peer: ConnectorPeerConnection
   #proof: DataChannel
   #application: DataChannel
   #rfid: RfidOfferNegotiation
@@ -249,6 +305,12 @@ export class ReadonlyConnectorPeer {
   #session: ReadonlyRtcSession | undefined
   #terminal: string | undefined
   #detail: ReturnType<typeof createPrinterDetailSession> | undefined
+  #inventory: DataChannel | undefined
+  #inventoryNegotiation: InventoryChannelNegotiation | undefined
+  #inventoryDispatcher: ConnectorInventoryDispatcher | undefined
+  #inventoryPending: string | undefined
+  #inventoryOpening = false
+  #inventoryReason: string | undefined
   #offerStarted = false
   #offer: string | undefined
   #answer: string | undefined
@@ -306,7 +368,10 @@ export class ReadonlyConnectorPeer {
       activate: media.activate.bind(media),
       stop: media.stop.bind(media),
     }
-    this.#peer = new PeerConnection('readonly-connector', {
+    this.#peer = (
+      options.createPeerConnection ??
+      ((label, config) => new PeerConnection(label, config))
+    )('readonly-connector', {
       iceServers: [],
       bindAddress: rtcBindAddress(options.bindAddress),
       enableIceTcp: false,
@@ -469,7 +534,8 @@ export class ReadonlyConnectorPeer {
               this.#offerStarted ||
               this.#mediaChannelAdded ||
               label === 'readonly-proof-v1' ||
-              label === 'readonly-fixture-status-v1'
+              label === 'readonly-fixture-status-v1' ||
+              label === EXPANDED_INVENTORY_CHANNEL_LABEL
             )
               throw Error('Fixture channel reservation closed')
             this.#mediaChannelAdded = true
@@ -520,6 +586,180 @@ export class ReadonlyConnectorPeer {
       }
     }
     return true
+  }
+  /**
+   * Creates the dedicated inventory read channel. Called only from the owner's
+   * mutual-support notification, and only when both mutual support and a current
+   * authenticated observation hold. A refusal, an ineligible state or any
+   * creation failure closes expanded state only; the base read session stays.
+   */
+  mountInventory() {
+    const mount = this.#options.inventory
+    if (!mount || this.#inventory || this.#inventoryOpening || this.#terminal)
+      return
+    if (
+      !this.current() ||
+      this.#session?.snapshot().state !== 'verified' ||
+      !mount.supported() ||
+      !mount.eligible()
+    )
+      return
+    this.#inventoryOpening = true
+    let channel: DataChannel
+    try {
+      channel = this.#peer.createDataChannel(EXPANDED_INVENTORY_CHANNEL_LABEL, {
+        unordered: false,
+        protocol: EXPANDED_INVENTORY_CHANNEL_PROTOCOL,
+      })
+    } catch {
+      this.#inventoryOpening = false
+      this.closeInventory('inventory-create')
+      return
+    }
+    // Trust the channel's own reported protocol, never the requested option.
+    const negotiation = new InventoryChannelNegotiation(channel.getProtocol())
+    if (!negotiation.advertised()) {
+      this.#inventoryOpening = false
+      try {
+        channel.close()
+      } catch {
+        // A refused close cannot grant anything; the channel is unusable.
+      }
+      this.closeInventory('inventory-protocol')
+      return
+    }
+    this.#inventory = channel
+    this.#inventoryNegotiation = negotiation
+    this.#inventoryOpening = false
+    channel.onMessage((raw) => this.receiveInventory(raw))
+    channel.onClosed(() => this.closeInventory('inventory-closed'))
+    channel.onError(() => this.closeInventory('inventory-error'))
+  }
+  private receiveInventory(raw: unknown) {
+    const channel = this.#inventory
+    const negotiation = this.#inventoryNegotiation
+    if (!channel || !negotiation || this.#terminal) return
+    const verified = this.#session?.snapshot().state === 'verified'
+    if (typeof raw !== 'string' || !this.current() || !verified) {
+      this.closeInventory('inventory-frame')
+      return
+    }
+    if (!negotiation.accepted()) {
+      // Exactly one acceptance literal, consumed once, after both role proofs.
+      if (
+        !negotiation.accept(raw, verified) ||
+        !this.#options.inventory?.eligible()
+      ) {
+        this.closeInventory('inventory-acceptance')
+        return
+      }
+      return
+    }
+    if (!negotiation.attested()) {
+      if (!negotiation.attest(raw)) {
+        this.closeInventory('inventory-attestation')
+        return
+      }
+      const mount = this.#options.inventory
+      if (!mount) {
+        this.closeInventory('inventory-attestation')
+        return
+      }
+      void this.openInventory(mount, channel, raw)
+      return
+    }
+    const dispatcher = this.#inventoryDispatcher
+    if (!dispatcher) {
+      // At most one read may wait while the observation is still authenticating;
+      // a second one, or any read after the dispatcher is gone, is a refusal.
+      if (this.#inventoryPending !== undefined) {
+        this.closeInventory('inventory-unavailable')
+        return
+      }
+      this.#inventoryPending = raw
+      return
+    }
+    void dispatcher
+      .dispatch(raw)
+      .catch(() => this.closeInventory('inventory-read'))
+  }
+  private async openInventory(
+    mount: ConnectorInventoryMount,
+    channel: DataChannel,
+    attestation: unknown,
+  ) {
+    const generation = this.#inventoryNegotiation
+    try {
+      const dispatcher = await mount.open({
+        attestation,
+        port: {
+          emit: (wire) => {
+            if (
+              this.#inventory === channel &&
+              this.#inventoryNegotiation === generation &&
+              this.current() &&
+              channel.isOpen()
+            )
+              channel.sendMessage(wire)
+          },
+          close: () => this.closeInventory('inventory-dispatcher'),
+        },
+        currentPeer: () => (this.current() ? this : null),
+      })
+      const pending = this.#inventoryPending
+      this.#inventoryPending = undefined
+      if (
+        !dispatcher ||
+        this.#inventory !== channel ||
+        this.#inventoryNegotiation !== generation ||
+        !generation?.attested() ||
+        this.#terminal
+      ) {
+        dispatcher?.close()
+        this.closeInventory('inventory-authority')
+        return
+      }
+      this.#inventoryDispatcher = dispatcher
+      // Recheck currentness after the await and immediately before the send.
+      if (pending !== undefined && this.current() && generation.attested())
+        void dispatcher
+          .dispatch(pending)
+          .catch(() => this.closeInventory('inventory-read'))
+    } catch {
+      this.#inventoryPending = undefined
+      this.closeInventory('inventory-authority')
+    }
+  }
+  /**
+   * Closes expanded state only. Expected inventory refusals never reach the
+   * base session's fatal paths; the ordinary status and eight-row reads stay
+   * available while base admission remains valid.
+   */
+  closeInventory(reason: string) {
+    if (this.#inventoryReason === reason && !this.#inventory) return
+    this.#inventoryReason = reason.slice(0, 64) || 'inventory-closed'
+    const dispatcher = this.#inventoryDispatcher
+    const channel = this.#inventory
+    this.#inventoryDispatcher = undefined
+    this.#inventoryPending = undefined
+    this.#inventory = undefined
+    this.#inventoryNegotiation?.close()
+    this.#inventoryNegotiation = undefined
+    try {
+      dispatcher?.close()
+    } catch {
+      // A dispatcher that cannot close still cannot deliver anything further.
+    }
+    if (channel) {
+      channel.onMessage(noop)
+      channel.onClosed(noop)
+      channel.onError(noop)
+      try {
+        channel.close()
+      } catch {
+        // The base session already treats a refused close as terminal transport.
+      }
+    }
   }
   async offer() {
     if (!this.current() || this.#offerStarted) throw Error('Offer unavailable')
@@ -697,6 +937,7 @@ export class ReadonlyConnectorPeer {
     }
     clearTimeout(this.#authTimer)
     clearTimeout(this.#lifetimeTimer)
+    this.closeInventory('peer-closed')
     this.#rfid?.close()
     this.#detail?.close()
     this.#status.close()
@@ -732,6 +973,9 @@ export class ReadonlyConnectorPeer {
       receivedProofs: Math.min(1024, this.#receivedProofs),
       terminal: this.#terminal !== undefined,
       readOnly: true as const,
+      inventoryChannel: this.#inventory !== undefined,
+      inventoryAccepted: this.#inventoryNegotiation?.accepted() === true,
+      inventoryReason: this.#inventoryReason,
     })
   }
   snapshot() {

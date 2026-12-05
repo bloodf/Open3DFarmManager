@@ -12,6 +12,7 @@ import {
   type FarmSpoolObservation,
 } from './farm-view.ts'
 import { safeReadStored } from './spool-form-state.ts'
+import { readConfirmedSpools } from './confirmed-spool-storage.ts'
 
 export function activeSpoolStorageKey(farmId: string, printerKey: string) {
   return `openfarm.active-spool.${farmId}.${printerKey}`
@@ -75,19 +76,58 @@ export function activeSlotSpools({
   )
     return []
 
-  const current = inventory.find(
+  const candidates = inventory.filter(
     (item) => item.agentId === row.assignment.agentId,
   )
+  const current = candidates.length === 1 ? candidates[0] : undefined
   const byId = new Map<number, SpoolSummary>()
+  const counts = new Map<number, number>()
   if (current?.inventory?.serviceId && !spoolInventoryStale(current, now)) {
-    for (const spool of current.inventory.spools)
-      if (spool.spoolId !== undefined) byId.set(spool.spoolId, spool)
+    for (const spool of current.inventory.spools) {
+      if (spool.spoolId === undefined) continue
+      counts.set(spool.spoolId, (counts.get(spool.spoolId) ?? 0) + 1)
+      byId.set(spool.spoolId, spool)
+    }
   }
-  return Object.entries(
+  // Numeric overrides are display-only, even when confirmed storage exists.
+  let confirmed: ReturnType<typeof readConfirmedSpools> = { kind: 'absent' }
+  if (assignments === undefined && typeof window !== 'undefined') {
+    try {
+      confirmed = readConfirmedSpools(window.localStorage, {
+        farmId,
+        printerKey: row.assignment.printerKey,
+        assignmentId: row.assignment.assignmentId,
+        agentId: row.assignment.agentId,
+      })
+    } catch {
+      confirmed = { kind: 'invalid', reason: 'read' }
+    }
+  }
+  const selections =
     assignments ??
-      readActiveSpoolAssignments(farmId, row.assignment.printerKey),
-  ).map(([slot, spoolId]) => {
+    (confirmed.kind === 'confirmed'
+      ? Object.fromEntries(
+          Object.entries(confirmed.envelope.slots).map(([slot, binding]) => [
+            slot,
+            binding.spoolId,
+          ]),
+        )
+      : confirmed.kind === 'legacy-unconfirmed'
+        ? confirmed.slots
+        : {})
+  return Object.entries(selections).map(([slot, spoolId]) => {
     const spool = byId.get(spoolId)
+    const binding =
+      confirmed.kind === 'confirmed'
+        ? confirmed.envelope.slots[slot]
+        : undefined
+    const amount =
+      binding?.spoolId === spoolId &&
+      binding.serviceId === current?.inventory?.serviceId &&
+      counts.get(spoolId) === 1 &&
+      !spool?.archived
+        ? spool?.remainingGrams
+        : undefined
     return {
       slot,
       spoolId,
@@ -95,6 +135,7 @@ export function activeSlotSpools({
       material: spool?.material ?? undefined,
       colorHex: spool?.colorHex ?? undefined,
       remainingPercent: spool?.remainingPercent,
+      ...(amount != null ? { remainingGrams: amount } : {}),
     }
   })
 }

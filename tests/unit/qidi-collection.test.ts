@@ -123,16 +123,24 @@ test('collects, withdraws failed sources, and recovers in new read-only epochs',
 
 test('projects the qualified print error message and keeps it absent otherwise', async () => {
   const info = structuredClone(fixture.info)
-  const state = structuredClone(fixture.state) as unknown as {
-    result: { status: Record<string, Record<string, unknown>> }
+  const state = structuredClone(fixture.state)
+  const printStats: { state: string; message?: unknown } = {
+    ...state.result.status.print_stats,
+  }
+  const messageState = {
+    ...state,
+    result: {
+      ...state.result,
+      status: { ...state.result.status, print_stats: printStats },
+    },
   }
   // The literal case from the committed evidence: an error state, the
   // printer's own text and SD progress 0.25.
-  state.result.status.print_stats.state = 'error'
+  printStats.state = 'error'
   const simulator = await startQidiSimulator({
     ...fixture,
     info,
-    state,
+    state: messageState,
     snapshot: new Uint8Array(),
   })
   const directory = await mkdtemp(join(tmpdir(), 'qidi-message-'))
@@ -170,13 +178,17 @@ test('projects the qualified print error message and keeps it absent otherwise',
       { message: 'x'.repeat(129), statusMessage: 'x'.repeat(129) },
     ]
     const setMessage = (value: unknown) => {
-      const { message: _message, ...rest } = state.result.status.print_stats
-      state.result.status.print_stats =
-        value === undefined ? rest : { ...rest, message: value }
+      if (value === undefined) {
+        delete printStats.message
+      } else {
+        printStats.message = value
+      }
     }
     const observations: QidiObservation[] = []
     const withdrawn: number[] = []
-    setMessage(cases[0]!.message)
+    const firstCase = cases[0]
+    if (firstCase === undefined) throw new Error('Missing first message case')
+    setMessage(firstCase.message)
     done = createQidiCollection({
       binding,
       allowedOrigins: [origin],
@@ -197,7 +209,8 @@ test('projects the qualified print error message and keeps it absent otherwise',
     // An unusable message never withdraws the source.
     expect(withdrawn).toEqual([])
     for (const [index, testCase] of cases.entries()) {
-      const observation = observations[index]!
+      const observation = observations[index]
+      if (observation === undefined) throw new Error('Missing observation')
       const printer = observation.printer
       expect(printer).toMatchObject({
         printerKey: 'sim-qidi',
@@ -215,7 +228,8 @@ test('projects the qualified print error message and keeps it absent otherwise',
       // publishes the message, so the collector must not widen it.
       const parsed = PrinterState.safeParse(printer)
       expect(parsed.success).toBe(true)
-      const published = parsed.success ? parsed.data.statusMessage : undefined
+      if (!parsed.success) throw new Error('Invalid printer observation')
+      const published = parsed.data.statusMessage
       if (testCase.statusMessage === undefined) {
         expect(printer).not.toHaveProperty('statusMessage')
         expect(published).toBeUndefined()

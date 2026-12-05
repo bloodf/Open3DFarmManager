@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createSpoolInventoryReadSession } from '../../packages/connector/src/spoolman/inventory-read-session.ts'
-import { compareSpoolReadReview } from '../../packages/farm-protocol/src/spool-inventory-read.ts'
+import {
+  compareSpoolReadReview,
+  type SpoolReadRow,
+  type SpoolInventoryReadReply,
+} from '../../packages/farm-protocol/src/spool-inventory-read.ts'
 const id = '11111111-1111-4111-8111-111111111111'
 const other = '22222222-2222-4222-8222-222222222222'
 const scope = {
@@ -10,7 +14,7 @@ const scope = {
   printerKey: 'printer',
   serviceId: id,
 }
-const row = (spoolId: number) => ({
+const row = (spoolId: number): SpoolReadRow => ({
   spoolId,
   name: `Bobina ${spoolId}`,
   material: 'PLA',
@@ -83,7 +87,9 @@ describe('unmounted local inventory selector', () => {
     let cursor: string | null = null
     const pages: number[][] = []
     do {
-      const result = (await f.session.read(f.request({ cursor }))).result
+      const result: SpoolInventoryReadReply['result'] = (
+        await f.session.read(f.request({ cursor }))
+      ).result
       expect(result.kind).toBe('page')
       if (result.kind !== 'page') throw Error('page expected')
       pages.push(result.rows.map((row) => row.spoolId))
@@ -252,7 +258,7 @@ describe('unmounted local inventory selector', () => {
       context: f.initial,
       currentContext: () => f.initial,
       observation: () =>
-        new Promise((resolve) => {
+        new Promise<typeof f.observation>((resolve) => {
           finish = resolve
         }),
       project: (value: ReturnType<typeof row>) => value,

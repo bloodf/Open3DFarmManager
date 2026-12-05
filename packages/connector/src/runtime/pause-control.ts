@@ -522,7 +522,7 @@ async function runAssignmentControl(
         if (!binding) return []
         const base = browserDriver.controls?.(binding) ?? []
         const mapping = readPrinterBinding(binding)
-        // Offered only while there is something to clear.
+        // Includes terminal normalized unknowns that need exact replay inspection.
         return mapping &&
           hasUncertainHold(journal, {
             assignmentId: mapping.assignment_id,

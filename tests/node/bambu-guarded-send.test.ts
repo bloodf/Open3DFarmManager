@@ -4,34 +4,111 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { Duplex } from 'node:stream'
+import tls from 'node:tls'
+import { syncBuiltinESMExports } from 'node:module'
 import { MqttClient } from 'mqtt'
 import { openFixedBambuControl } from '../../packages/connector/src/bambu/control-driver.ts'
 import { provisionBambuPrinter } from '../../packages/connector/src/control/printer-binding.ts'
 import { openGuardedJournal } from '../../packages/connector/src/control/command-journal.ts'
 
+class DrainSocket extends Duplex {
+  readonly writes: Buffer[] = []
+  readonly destroying = Promise.withResolvers<void>()
+  blocked = false
+  private writeCallback: (() => void) | undefined
+  private destroyCallback: ((error: Error | null) => void) | undefined
+  private closeFinished = false
+  constructor() {
+    super({ writableHighWaterMark: 1 })
+  }
+  _read() {}
+  _write(chunk: Buffer, _encoding: BufferEncoding, callback: () => void) {
+    this.writes.push(Buffer.from(chunk))
+    if (this.blocked) this.writeCallback = callback
+    else callback()
+  }
+  _destroy(_error: Error | null, callback: (error: Error | null) => void) {
+    this.destroyCallback = callback
+    this.destroying.resolve()
+  }
+  drain() {
+    this.blocked = false
+    const callback = this.writeCallback
+    this.writeCallback = undefined
+    callback?.()
+  }
+  finishClose() {
+    if (this.closeFinished) return
+    assert.ok(this.destroyCallback, 'forced end must destroy the real stream')
+    this.closeFinished = true
+    this.destroyCallback(null)
+  }
+}
+
+test('pinned MQTT forced end leaves a QoS 0 completion on drain after destroying its stream', async () => {
+  const socket = new DrainSocket()
+  const client = new MqttClient(() => socket, {
+    manualConnect: true,
+    reconnectPeriod: 0,
+    queueQoSZero: false,
+  })
+  const connected = new Promise<void>((resolve) =>
+    client.once('connect', () => resolve()),
+  )
+  client.connect()
+  socket.push(Buffer.from([0x20, 2, 0, 0]))
+  await connected
+  socket.blocked = true
+  const callback = () =>
+    assert.fail('forced end must not acknowledge a publish')
+  client.publish('synthetic/request', 'synthetic', { qos: 0 }, callback)
+  assert.ok(socket.listeners('drain').includes(callback))
+  const ended = new Promise<void>((resolve, reject) => {
+    client.end(true, {}, (error) => (error ? reject(error) : resolve()))
+  })
+  await socket.destroying.promise
+  socket.finishClose()
+  await ended
+  assert.ok(
+    socket.listeners('drain').includes(callback),
+    'real MQTT retains the callback after forced stream close',
+  )
+  socket.removeListener('drain', callback)
+})
+
 async function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'bambu-guarded-send-'))
   let client!: MqttClient
-  let finishClose: (error?: Error) => void = () => {}
-  let finishPublish: () => void = () => {}
+  const socket = new DrainSocket()
+  const connected = Promise.withResolvers<void>()
   const frames: unknown[][] = []
+  const tlsMock = t.mock.method(tls, 'connect', () => socket)
+  syncBuiltinESMExports()
+  const connect = MqttClient.prototype.connect
   t.mock.method(MqttClient.prototype, 'connect', function (this: MqttClient) {
     client = this
-    this.connected = true
-    return this
-  })
-  t.mock.method(MqttClient.prototype, 'publish', function (...args: unknown[]) {
-    frames.push(args.slice(0, 3))
-    const callback = args.at(-1)
-    assert.equal(typeof callback, 'function')
-    if (typeof callback === 'function') finishPublish = () => callback()
-    return client
-  })
-  t.mock.method(MqttClient.prototype, 'end', function (...args: unknown[]) {
-    const callback = args.at(-1)
-    assert.equal(typeof callback, 'function')
-    if (typeof callback === 'function') finishClose = (error) => callback(error)
-    return client
+    this.on('packetsend', (packet) => {
+      if (packet.cmd === 'publish')
+        frames.push([
+          packet.topic,
+          packet.payload.toString(),
+          { qos: packet.qos, retain: packet.retain },
+        ])
+      if (packet.cmd === 'subscribe') {
+        assert.ok(packet.messageId !== undefined)
+        const messageId = packet.messageId
+        queueMicrotask(() => {
+          socket.push(
+            Buffer.from([0x90, 3, messageId >> 8, messageId & 255, 0]),
+          )
+          connected.resolve()
+        })
+      }
+    })
+    const result = connect.call(this)
+    socket.push(Buffer.from([0x20, 2, 0, 0]))
+    return result
   })
   writeFileSync(
     join(directory, 'credentials'),
@@ -64,6 +141,7 @@ async function fixture(t: TestContext) {
     publish() {},
     signal: controller.signal,
   })
+  await connected.promise
   const guard = openGuardedJournal({ directory, clock: Date.now })
   const writer = guard.register(
     {
@@ -94,12 +172,15 @@ async function fixture(t: TestContext) {
   }
   report('RUNNING')
   await guard.retain(writer, () => fixed.prepare())
+  socket.blocked = true
   t.after(async () => {
     const closing = fixed.close()
-    finishPublish()
-    finishClose()
+    await socket.destroying.promise
+    socket.finishClose()
     await closing.catch(() => {})
     await guard.revokeAndDrain().catch(() => {})
+    tlsMock.mock.restore()
+    syncBuiltinESMExports()
     rmSync(directory, { recursive: true, force: true })
   })
   return {
@@ -110,9 +191,19 @@ async function fixture(t: TestContext) {
     guard,
     writer,
     frames,
+    socket,
+    client,
     report,
-    finishPublish: () => finishPublish(),
-    finishClose: (error?: Error) => finishClose(error),
+    finishPublish: () => socket.drain(),
+    finishClose: (error?: Error) => {
+      if (error)
+        t.mock.method(
+          client.outgoingStore,
+          'close',
+          (callback: (error?: Error) => void) => callback(error),
+        )
+      socket.finishClose()
+    },
   }
 }
 
@@ -154,8 +245,9 @@ test('actual Bambu factory encloses one immutable reference packet in the real g
   assert.equal(f.guard.inspect().state, 'closed')
 })
 
-test('delayed publish callback retains quiescence even after transport close completes', async (t) => {
+test('real MQTT drain callback is removed and unknown completion settles only inside socket-close ownership', async (t) => {
   const f = await fixture(t)
+  const baseline = f.socket.listeners('drain')
   const prepared = await f.guard.retain(f.writer, () =>
     f.fixed.driver.guardedPauseOnce!({
       binding: f.binding,
@@ -172,17 +264,38 @@ test('delayed publish callback retains quiescence even after transport close com
       { qos: 0, retain: false },
     ],
   ])
-  const drain = f.guard.revokeAndDrain()
-  let drained = false
-  void drain.then(() => {
-    drained = true
+  const callbacks = f.socket
+    .listeners('drain')
+    .filter((listener) => !baseline.includes(listener))
+  assert.equal(
+    callbacks.length,
+    1,
+    'MQTT 5.17 must defer the actual publish callback to drain',
+  )
+  const acknowledgement = f.guard.retain(f.writer, async () => {
+    try {
+      return await prepared.waitForAcknowledgement()
+    } catch (error) {
+      return error
+    }
   })
-  await new Promise((resolve) => setImmediate(resolve))
+  const drain = f.guard.revokeAndDrain()
+  await f.socket.destroying.promise
+  assert.equal(f.guard.inspect().state, 'revoking')
+  assert.equal(f.socket.listeners('drain').includes(callbacks[0]!), false)
+  assert.throws(prepared.send)
+  const writes = f.socket.writes.map((chunk) => Buffer.from(chunk))
   f.finishClose()
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(drained, false)
-  f.finishPublish()
+  assert.deepEqual(
+    await acknowledgement,
+    new Error('Bambu request outcome unknown'),
+  )
   await drain
+  assert.equal(f.guard.inspect().state, 'closed')
+  f.socket.emit('drain')
+  f.finishPublish()
+  f.report('PAUSE')
+  assert.deepEqual(f.socket.writes, writes)
   assert.equal(f.frames.length, 1)
 })
 
@@ -217,6 +330,79 @@ test('failed actual transport close poisons guard and never yields quiescence', 
     /already owned/,
   )
   await assert.rejects(f.fixed.close(), /synthetic close failure/)
+  assert.deepEqual(f.frames, [])
+})
+
+test('transport close error surfaces while a real driver child is still held by socket close', async (t) => {
+  const f = await fixture(t)
+  const prepared = await f.fixed.driver.guardedPauseOnce!({
+    binding: f.binding,
+    signal: f.controller.signal,
+  })
+  assert.ok(prepared)
+  f.guard.handoff(f.writer, f.guard.issuePermit(f.writer), prepared.send)
+  const callbacks = f.socket.listeners('drain')
+  assert.equal(callbacks.length, 1)
+  const acknowledgement = f.guard.retain(f.writer, async () => {
+    try {
+      return await prepared.waitForAcknowledgement()
+    } catch (error) {
+      return error
+    }
+  })
+  const end = f.client.end
+  const endMock = t.mock.method(f.client, 'end', () => {
+    throw new Error('synthetic forced-end failure')
+  })
+  const drain = f.guard.revokeAndDrain()
+  const drainRejected = assert.rejects(drain, /synthetic forced-end failure/)
+  await f.socket.destroying.promise
+  // This must reject before finishClose releases the retained acknowledgement.
+  await assert.rejects(f.fixed.close(), /synthetic forced-end failure/)
+  assert.equal(f.guard.inspect().state, 'revoking')
+  assert.equal(f.socket.listeners('drain').includes(callbacks[0]!), false)
+  assert.throws(
+    () => openGuardedJournal({ directory: f.directory, clock: Date.now }),
+    /already owned/,
+  )
+  f.finishClose()
+  assert.deepEqual(
+    await acknowledgement,
+    new Error('Bambu request outcome unknown'),
+  )
+  await drainRejected
+  assert.equal(f.guard.inspect().state, 'poisoned')
+  f.socket.emit('drain')
+  assert.throws(prepared.send)
+  endMock.mock.restore()
+  await new Promise<void>((resolve, reject) =>
+    end.call(f.client, true, {}, (error) =>
+      error ? reject(error) : resolve(),
+    ),
+  )
+})
+
+test('closing an unsent request rejects completion instead of acknowledging it', async (t) => {
+  const f = await fixture(t)
+  const prepared = await f.fixed.driver.guardedExecute!(
+    'set_speed',
+    { level: 'standard' },
+    {
+      binding: f.binding,
+      signal: f.controller.signal,
+    },
+  )
+  assert.ok(prepared)
+  const rejected = assert.rejects(
+    prepared.waitForAcknowledgement(),
+    /Bambu request not sent/,
+  )
+  const closing = f.fixed.close()
+  await rejected
+  await f.socket.destroying.promise
+  assert.throws(prepared.send)
+  f.finishClose()
+  await closing
   assert.deepEqual(f.frames, [])
 })
 

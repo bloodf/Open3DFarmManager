@@ -7,17 +7,12 @@
     },
     {
       "kindHex": "6d646174",
-      "partsHex": [
-        "0001",
-        "ff"
-      ],
+      "partsHex": ["0001", "ff"],
       "expectedHex": "0000000b6d6461740001ff"
     },
     {
       "kindHex": "75726c20",
-      "partsHex": [
-        ""
-      ],
+      "partsHex": [""],
       "expectedHex": "0000000875726c20"
     }
   ],
@@ -33,18 +28,14 @@
       "kindHex": "74666474",
       "version": 1,
       "flags": 0,
-      "partsHex": [
-        "0000000000000000"
-      ],
+      "partsHex": ["0000000000000000"],
       "expectedHex": "0000001474666474010000000000000000000000"
     },
     {
       "kindHex": "7472756e",
       "version": 1,
       "flags": 3841,
-      "partsHex": [
-        "01"
-      ],
+      "partsHex": ["01"],
       "expectedHex": "0000000d7472756e01000f0101"
     },
     {

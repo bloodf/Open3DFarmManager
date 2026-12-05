@@ -33,8 +33,10 @@ function bytesOf(...values: [width: 16 | 32, value: number][]): Uint8Array {
   return out
 }
 
-const u32 = (...values: number[]) => bytesOf(...values.map((v): [32, number] => [32, v]))
-const u16 = (...values: number[]) => bytesOf(...values.map((v): [16, number] => [16, v]))
+const u32 = (...values: number[]) =>
+  bytesOf(...values.map((v): [32, number] => [32, v]))
+const u16 = (...values: number[]) =>
+  bytesOf(...values.map((v): [16, number] => [16, v]))
 
 function concat(parts: readonly Uint8Array[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0))
@@ -57,17 +59,30 @@ function rawFull(
   flags: number,
   parts: readonly Uint8Array[],
 ): Uint8Array {
-  return rawBox(kind, [u32(Number((BigInt(version) << 24n) | BigInt(flags))), ...parts])
+  return rawBox(kind, [
+    u32(Number((BigInt(version) << 24n) | BigInt(flags))),
+    ...parts,
+  ])
 }
 
 const b = (kind: string, ...parts: Uint8Array[]) => rawBox(ascii(kind), parts)
-const f = (kind: string, version: number, flags: number, ...parts: Uint8Array[]) =>
-  rawFull(ascii(kind), version, flags, parts)
+const f = (
+  kind: string,
+  version: number,
+  flags: number,
+  ...parts: Uint8Array[]
+) => rawFull(ascii(kind), version, flags, parts)
 
 const MATRIX = u32(0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000)
 
-function boxRefusal(kind: Uint8Array, parts: readonly Uint8Array[]): Refused | null {
-  if (!(kind instanceof Uint8Array) || !parts.every((p) => p instanceof Uint8Array)) {
+function boxRefusal(
+  kind: Uint8Array,
+  parts: readonly Uint8Array[],
+): Refused | null {
+  if (
+    !(kind instanceof Uint8Array) ||
+    !parts.every((p) => p instanceof Uint8Array)
+  ) {
     return { kind: 'refused', reason: 'invalid-box' }
   }
   const size = 8 + parts.reduce((n, p) => n + p.byteLength, 0)
@@ -79,7 +94,10 @@ function boxRefusal(kind: Uint8Array, parts: readonly Uint8Array[]): Refused | n
  * Source `box`: big-endian uint32 size (8 + payload length), then the kind bytes and payload.
  * Like the source, the kind is copied as given and its length is not checked.
  */
-export function box(kind: Uint8Array, ...parts: Uint8Array[]): KobraFmp4InitResult {
+export function box(
+  kind: Uint8Array,
+  ...parts: Uint8Array[]
+): KobraFmp4InitResult {
   const invalid = boxRefusal(kind, parts)
   return invalid ?? { kind: 'built', bytes: rawBox(kind, parts) }
 }
@@ -103,7 +121,9 @@ export function full(
     return { kind: 'refused', reason: 'invalid-full-header' }
   }
   const invalid = boxRefusal(kind, [new Uint8Array(4), ...parts])
-  return invalid ?? { kind: 'built', bytes: rawFull(kind, version, flags, parts) }
+  return (
+    invalid ?? { kind: 'built', bytes: rawFull(kind, version, flags, parts) }
+  )
 }
 
 const uint16 = (v: number) => Number.isInteger(v) && v >= 0 && v <= 0xffff
@@ -120,8 +140,10 @@ export function initSegment(
   width: number,
   height: number,
 ): KobraFmp4InitResult {
-  if (!(avcc instanceof Uint8Array)) return { kind: 'refused', reason: 'invalid-avcc' }
-  if (avcc.byteLength > MAX_AVCC_BYTES) return { kind: 'refused', reason: 'avcc-too-large' }
+  if (!(avcc instanceof Uint8Array))
+    return { kind: 'refused', reason: 'invalid-avcc' }
+  if (avcc.byteLength > MAX_AVCC_BYTES)
+    return { kind: 'refused', reason: 'avcc-too-large' }
   if (!uint16(width) || !uint16(height)) {
     return { kind: 'refused', reason: 'invalid-dimensions' }
   }
@@ -154,7 +176,15 @@ export function initSegment(
   const mdia = b(
     'mdia',
     f('mdhd', 0, 0, concat([u32(0, 0, TIMESCALE, 0), u16(0x55c4, 0)])),
-    f('hdlr', 0, 0, zero, ascii('vide'), new Uint8Array(12), ascii('VideoHandler\0')),
+    f(
+      'hdlr',
+      0,
+      0,
+      zero,
+      ascii('vide'),
+      new Uint8Array(12),
+      ascii('VideoHandler\0'),
+    ),
     minf,
   )
   const tkhd = f(

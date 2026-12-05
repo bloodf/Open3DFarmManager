@@ -21,9 +21,9 @@ function builtHex(result: KobraFmp4InitResult): string {
 describe('Kobra fragmented MP4 init segment', () => {
   for (const fixture of fixtures.box) {
     it(`box matches pinned Python bytes: ${fixture.kindHex}`, () => {
-      expect(builtHex(box(hex(fixture.kindHex), ...fixture.partsHex.map(hex)))).toBe(
-        fixture.expectedHex,
-      )
+      expect(
+        builtHex(box(hex(fixture.kindHex), ...fixture.partsHex.map(hex))),
+      ).toBe(fixture.expectedHex)
     })
   }
 
@@ -68,7 +68,9 @@ describe('Kobra fragmented MP4 init segment', () => {
     expect(full(ascii('test'), 0, 2 ** 32)).toEqual(refused)
     expect(full(ascii('test'), 0.5, 0)).toEqual(refused)
     expect(full(ascii('test'), 0, Number.NaN)).toEqual(refused)
-    expect(fixtures.errors.slice(0, 4).every((e) => e.raised === 'error')).toBe(true)
+    expect(fixtures.errors.slice(0, 4).every((e) => e.raised === 'error')).toBe(
+      true,
+    )
   })
 
   it('refuses dimensions outside uint16, as the source struct does', () => {
@@ -76,7 +78,9 @@ describe('Kobra fragmented MP4 init segment', () => {
     expect(initSegment(new Uint8Array(), 65536, 16)).toEqual(refused)
     expect(initSegment(new Uint8Array(), 16, -1)).toEqual(refused)
     expect(initSegment(new Uint8Array(), 16.5, 16)).toEqual(refused)
-    expect(fixtures.errors.slice(4).every((e) => e.raised === 'error')).toBe(true)
+    expect(fixtures.errors.slice(4).every((e) => e.raised === 'error')).toBe(
+      true,
+    )
   })
 
   it('accepts the 0 and 65535 dimension boundaries', () => {
@@ -93,7 +97,9 @@ describe('Kobra fragmented MP4 init segment', () => {
       kind: 'refused',
       reason: 'avcc-too-large',
     })
-    expect(initSegment(new Uint8Array(4 * 1024 * 1024), 16, 16).kind).toBe('built')
+    expect(initSegment(new Uint8Array(4 * 1024 * 1024), 16, 16).kind).toBe(
+      'built',
+    )
     expect(box(ascii('free'), 'x' as unknown as Uint8Array)).toEqual({
       kind: 'refused',
       reason: 'invalid-box',

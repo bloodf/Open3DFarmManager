@@ -184,7 +184,7 @@ type Peer = Pick<ReadonlyConnectorPeer, 'offer' | 'answer' | 'close'> &
   Partial<
     Pick<
       ReadonlyConnectorPeer,
-      'sendStatus' | 'diagnostics' | 'bufferedStatusAmount'
+      'sendStatus' | 'diagnostics' | 'bufferedStatusAmount' | 'rfidOfferSupport'
     >
   >
 type PeerOptions = ConstructorParameters<typeof ReadonlyConnectorPeer>[0]
@@ -786,6 +786,19 @@ export class AuthenticatedConnectorSignallingClient {
       !!this.#admission &&
       this.#channel.current() &&
       (this.#peer?.sendStatus?.(input) ?? false)
+    )
+  }
+  /** Parser compatibility of the current verified peer, never disclosure authority. */
+  rfidOffersAccepted(): boolean {
+    return (
+      this.#channel.current() &&
+      !!this.#options.genuineStatus &&
+      this.#phase === 'active' &&
+      !!this.#admission &&
+      this.#admission.binding.transport_id === this.#contextId &&
+      this.#channel.now() < this.#admission.deadlineMonoMs &&
+      this.#channel.wallNow() < this.#admission.binding.expires_at &&
+      this.#peer?.rfidOfferSupport?.().accepted === true
     )
   }
   bufferedAmount() {

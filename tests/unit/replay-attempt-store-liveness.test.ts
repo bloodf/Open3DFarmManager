@@ -171,7 +171,10 @@ describe('monotonic replay evidence and context liveness', () => {
         })
         await store.recordReplayEvidence(context, original.attempt, terminal)
         await expect(
-          store.recordReplayInspection(context, receipt),
+          store.recordReplayInspection(context, {
+            ...receipt,
+            inspected_at: 19,
+          }),
         ).rejects.toThrow()
         await store.persistReplayAttempt(
           { ...original, attempt: { ...original.attempt, cmd_id: other } },
@@ -365,6 +368,109 @@ describe('monotonic replay evidence and context liveness', () => {
 })
 
 describe('original handoff result resolution', () => {
+  for (const variant of ['v1', 'v2'] as const) {
+    for (const outcome of ['applied', 'not-sent'] as const) {
+      it(`accepts exact inspection after ${variant} unknown advances to ${outcome}`, async () => {
+        const db = database()
+        const store = createReplayAttemptStore(db.factory)
+        const original =
+          variant === 'v1'
+            ? prepared
+            : {
+                ...prepared,
+                originalOutcome: 'pending' as const,
+                contextCommitment: await replaySha256(canonicalize(context)),
+              }
+        let handle: string | undefined
+        if (variant === 'v1') await store.persistReplayAttempt(original, 10)
+        else {
+          handle = (await store.prepareReplayHandoff(original, 10)).handle
+          await store.recordOriginalTransportResult({
+            context,
+            attempt: original.attempt,
+            handle,
+            result: { outcome: 'outcome-unknown', recordedAt: 20 },
+          })
+        }
+        await store.recordReplayEvidence(context, original.attempt, {
+          ...evidence,
+          finished_at: null,
+        })
+        const terminal = { ...evidence, outcome }
+        await expect(
+          store.recordReplayEvidence(context, original.attempt, {
+            ...terminal,
+            claimed_at: 11,
+          }),
+        ).rejects.toThrow()
+        await store.recordReplayEvidence(context, original.attempt, terminal)
+        const held = db.snapshot()
+        const next = {
+          ...original,
+          originalOutcome: 'pending' as const,
+          contextCommitment: await replaySha256(canonicalize(context)),
+          attempt: { ...original.attempt, cmd_id: other },
+        }
+        await expect(
+          store.prepareReplayHandoff(next, 900_000),
+        ).rejects.toThrow()
+        for (const invalid of [
+          { ...receipt, attempt: { ...receipt.attempt, account_id: other } },
+          {
+            ...receipt,
+            attempt: {
+              ...receipt.attempt,
+              command_wire_sha256: 'e'.repeat(64),
+            },
+          },
+          { ...receipt, attempt: { ...receipt.attempt, cmd_id: other } },
+          { ...receipt, inspected_at: 19 },
+          { ...receipt, original_outcome: 'applied' },
+        ]) {
+          await expect(
+            store.recordReplayInspection(context, invalid as typeof receipt),
+          ).rejects.toThrow()
+          expect(db.snapshot()).toEqual(held)
+        }
+        await expect(
+          store.recordReplayInspection({ ...context, key_id: other }, receipt),
+        ).rejects.toThrow()
+        expect(db.snapshot()).toEqual(held)
+        await store.recordReplayInspection(context, receipt)
+        const resolved = db.snapshot()
+        await store.recordReplayInspection(context, receipt)
+        expect(db.snapshot()).toEqual(resolved)
+        await expect(
+          store.recordReplayInspection(context, {
+            ...receipt,
+            inspection_id: other,
+          }),
+        ).rejects.toThrow()
+        await expect(
+          store.recordReplayEvidence(context, original.attempt, {
+            ...terminal,
+            finished_at: 21,
+          }),
+        ).rejects.toThrow()
+        if (handle)
+          await expect(
+            store.recordOriginalTransportResult({
+              context,
+              attempt: original.attempt,
+              handle,
+              result: { outcome: 'applied', recordedAt: 20 },
+            }),
+          ).rejects.toThrow()
+        expect(db.snapshot()).toEqual(resolved)
+        expect(await store.loadReplayAttempts(context)).toMatchObject({
+          status: 'available',
+          records: [{ prepared: original, evidence: terminal, receipt }],
+        })
+        await store.prepareReplayHandoff(next, 31)
+      })
+    }
+  }
+
   it('historical applied cannot release pending or a recorded unknown, even after retention', async () => {
     for (const settleUnknown of [false, true]) {
       const db = database()

@@ -17,6 +17,7 @@ describe('Bambu Report Decoder', () => {
       ['PREPARE', 'printing'],
       ['prepare', 'printing'],
       ['RUNNING', 'printing'],
+      ['SLICING', 'printing'],
       ['running', 'printing'],
       ['PAUSE', 'paused'],
       ['pause', 'paused'],
@@ -30,7 +31,6 @@ describe('Bambu Report Decoder', () => {
 
     it.each([
       ['INIT'],
-      ['SLICING'],
       ['UNKNOWN'],
       ['unknown'],
       ['CALIBRATING'],

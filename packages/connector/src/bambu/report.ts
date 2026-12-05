@@ -64,7 +64,7 @@ function hmsCodes(value: unknown): string[] | undefined {
  *
  * Recognized primary vendor states:
  * - IDLE, FINISH -> 'idle'
- * - PREPARE, RUNNING -> 'printing'
+ * - PREPARE, RUNNING, SLICING -> 'printing'
  * - PAUSE -> 'paused'
  * - FAILED -> 'error'
  * - OFFLINE -> 'offline'
@@ -83,6 +83,7 @@ export function mapBambuGcodeState(
       return 'idle'
     case 'PREPARE':
     case 'RUNNING':
+    case 'SLICING':
       return 'printing'
     case 'PAUSE':
       return 'paused'
@@ -91,7 +92,7 @@ export function mapBambuGcodeState(
     case 'OFFLINE':
       return 'offline'
     default:
-      // Other values (e.g. "INIT", "SLICING", "UNKNOWN", or unrecognized)
+      // Other values (e.g. "INIT", "UNKNOWN", or unrecognized)
       // must never become idle/zero/offline.
       return undefined
   }
@@ -304,7 +305,13 @@ export function decodeBambuReport(input: unknown): BambuReportResult {
     if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
       observation[target] = value
   }
-  const remaining = printRecord.mc_remaining_time
+  const rawRemaining = printRecord.mc_remaining_time
+  const remaining =
+    typeof rawRemaining === 'string' &&
+    rawRemaining.length <= 16384 &&
+    /^\d+(?:\.\d+)?$/.test(rawRemaining)
+      ? Number(rawRemaining)
+      : rawRemaining
   if (
     typeof remaining === 'number' &&
     Number.isFinite(remaining) &&

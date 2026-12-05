@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Duplex } from 'node:stream'
 import { setImmediate } from 'node:timers/promises'
 import { test, type TestContext } from 'node:test'
 import { MqttClient } from 'mqtt'
-import { openFixedAnycubicControl } from '../../packages/connector/src/anycubic/control-driver.ts'
 import {
   claimCommand,
   closeCommandJournal,
@@ -16,12 +16,51 @@ import {
   openGuardedJournal,
   readCommandOutcome,
 } from '../../packages/connector/src/control/command-journal.ts'
+import { createAttemptWriterRegistry } from '../../packages/connector/src/control/attempt-writer-registry.ts'
 import type {
   ControlObservation,
   PauseDriver,
 } from '../../packages/connector/src/control/pause-dispatcher.ts'
-import { provisionAnycubicPrinter } from '../../packages/connector/src/control/printer-binding.ts'
 import type { ExtendedControlAction } from '../../packages/farm-protocol/src/control-actions.ts'
+
+// Isolate the real binding module and expose its private liveness row only to this test.
+const bindingUrl = new URL(
+  '../../packages/connector/src/control/printer-binding.ts',
+  import.meta.url,
+).href
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    const result = next(specifier, context)
+    return result.url === bindingUrl
+      ? { ...result, url: `${bindingUrl}?retirement-test` }
+      : result
+  },
+  load(url, context, next) {
+    if (url !== `${bindingUrl}?retirement-test`) return next(url, context)
+    return {
+      format: 'module-typescript',
+      shortCircuit: true,
+      source: `${readFileSync(new URL(bindingUrl), 'utf8')}
+export function retireForTest(binding: PrinterBinding) { const row = bindings.get(binding); if (!row) throw new Error('Unknown local printer binding'); row.active = false }`,
+    }
+  },
+})
+const { openFixedAnycubicControl, provisionAnycubicPrinter, retireForTest } =
+  await (async () => {
+    try {
+      const driver =
+        await import('../../packages/connector/src/anycubic/control-driver.ts')
+      const binding =
+        (await import('../../packages/connector/src/control/printer-binding.ts')) as typeof import('../../packages/connector/src/control/printer-binding.ts') & {
+          retireForTest: (
+            binding: import('../../packages/connector/src/control/printer-binding.ts').PrinterBinding,
+          ) => void
+        }
+      return { ...driver, ...binding }
+    } finally {
+      hooks.deregister()
+    }
+  })()
 
 const publicTopic = 'anycubic/anycubicCloud/v1/printer/public/20024/SYNTHETIC'
 const printTopic = `${publicTopic}/print/request`
@@ -210,6 +249,8 @@ async function fixture(
   const pause = driver.guardedPauseOnce
   return {
     assignment,
+    binding,
+    close: () => fixed!.close(),
     commandId,
     driver,
     request,
@@ -529,6 +570,45 @@ test('revoking after start preflight forbids the prepared handoff', async (t) =>
   await drain
   assert.equal(f.socket.commands.length, 0)
   assert.equal(f.observe(), null)
+})
+
+test('retired binding refuses the prepared handoff and drains the writer', async (t) => {
+  const f = await fixture(t, { guarded: false, holdClose: true })
+  const registry = createAttemptWriterRegistry()
+  const writer = registry.register({
+    journal: 'fixture',
+    epoch: 'fixture',
+    attempt: 'fixture',
+    printer: 'synthetic',
+  })
+  const prepared = await registry.retain(writer, () => f.preflight('pause', {}))
+  assert.ok(prepared)
+  const permit = registry.issuePermit(writer)
+  retireForTest(f.binding)
+  assert.throws(
+    () => registry.handoff(writer, permit, prepared.send),
+    /Anycubic control unavailable/,
+  )
+  assert.throws(
+    () => registry.handoff(writer, permit, prepared.send),
+    /handoff unavailable/,
+  )
+  await assert.rejects(
+    prepared.waitForAcknowledgement(),
+    /Anycubic control unavailable/,
+  )
+  assert.equal(f.socket.commands.length, 0)
+  const cleanup = registry.revoke(writer, { cancel: () => {}, close: f.close })
+  const drain = registry.waitForDrain(writer)
+  await f.socket.destroying.promise
+  assert.equal(registry.inspect(writer).state, 'revoking')
+  assert.equal(registry.inspect(writer).evidence, null)
+  f.socket.finishClose.resolve()
+  await cleanup
+  await drain
+  assert.equal(registry.inspect(writer).state, 'quiescent')
+  assert.equal(registry.inspect(writer).evidence?.outcome, 'unknown')
+  assert.equal(f.socket.commands.length, 0)
 })
 
 test('revoking while start preflight is retained sends nothing', async (t) => {

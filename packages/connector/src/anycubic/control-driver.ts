@@ -418,7 +418,8 @@ export function openFixedAnycubicControl(
         let acknowledgement: Promise<{ acknowledged: boolean }> | undefined
         return Object.freeze({
           send() {
-            if (written || stopped) throw failure()
+            if (written) throw failure()
+            current()
             latch(next, captured)
             sentMono = preflightMono
             written = handoff()

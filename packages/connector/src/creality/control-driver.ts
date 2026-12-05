@@ -160,7 +160,14 @@ export function openFixedCrealityControl(input: {
       if (peer.readyState === WebSocket.CLOSED) closed()
       else {
         peer.once('close', closed)
-        peer.terminate()
+        try {
+          peer.terminate()
+        } catch (error) {
+          peer.off('close', closed)
+          peer.off('close', stop)
+          peer.off('error', stop)
+          throw error
+        }
       }
     })
   }

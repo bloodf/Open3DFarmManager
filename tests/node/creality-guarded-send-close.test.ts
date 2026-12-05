@@ -511,5 +511,55 @@ test('a failed terminate rejects close permanently and disables an already prepa
   assert.equal(f.attempt.close(), close)
   assert.throws(send.send, /Creality control unavailable/)
   assert.equal(f.socket.terminations, 1)
+  assert.equal(f.socket.listenerCount('close'), 0)
+  assert.equal(f.socket.listenerCount('error'), 0)
+  assert.equal(f.socket.listenerCount('message'), 0)
   assert.deepEqual(f.socket.frames, [])
+})
+
+test('failed terminate still drains an outstanding write callback', async (t) => {
+  const f = fixture(t)
+  await f.prepare(initial)
+  f.socket.delayWrites = true
+  const send = await f.guard.retain(f.writer, () =>
+    f.attempt.driver.guardedPauseOnce(f.request),
+  )
+  assert.ok(send)
+  f.handoff(send.send)
+  const acknowledgement = f.guard.retain(f.writer, () =>
+    assert.rejects(send.waitForAcknowledgement()),
+  )
+  const failure = new Error('fake WebSocket termination failed')
+  f.socket.closeError = failure
+  const drain = f.guard.revokeAndDrain()
+  const rejected = assert.rejects(drain, failure)
+  const close = f.attempt.close()
+  let closeSettled = false
+  void close.then(
+    () => {
+      closeSettled = true
+    },
+    () => {
+      closeSettled = true
+    },
+  )
+  const closeRejected = assert.rejects(
+    close,
+    (error: unknown) => error === failure,
+  )
+  await acknowledgement
+  await setImmediate()
+  assert.equal(f.guard.inspect().state, 'revoking')
+  assert.equal(closeSettled, false)
+  assert.equal(f.socket.listenerCount('close'), 0)
+  assert.equal(f.socket.listenerCount('error'), 0)
+  assert.equal(f.socket.listenerCount('message'), 0)
+  assert.deepEqual(f.socket.frames, [set({ pause: 1 })])
+  f.socket.finishWrites(new Error('socket terminated'))
+  await closeRejected
+  await rejected
+  assert.equal(f.guard.inspect().state, 'poisoned')
+  assert.throws(send.send, /Creality control unavailable/)
+  assert.equal(f.socket.terminations, 1)
+  assert.deepEqual(f.socket.frames, [set({ pause: 1 })])
 })

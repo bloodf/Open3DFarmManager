@@ -99,6 +99,57 @@ function payload(claims: ExpandedInventoryAttestationClaims) {
   return new TextEncoder().encode(domain + canonicalize(claims))
 }
 
+function verifyPurposeSignature(
+  claims: ExpandedInventoryAttestationClaims,
+  signature: string,
+  pin: ExpandedInventoryPurposePin,
+): Promise<boolean> {
+  return crypto.subtle.verify(
+    'Ed25519',
+    pin.publicKey,
+    new Uint8Array(decodeBase64url(signature, 64)),
+    payload(claims),
+  )
+}
+
+function boundObservationClaims(
+  b: z.infer<typeof RtcSessionBindingV2>,
+  scope: z.infer<typeof SpoolReadScope>,
+  generation: string,
+) {
+  return {
+    account_id: b.account_id,
+    browser_key_id: b.key_id,
+    browser_thumbprint: b.browser_thumbprint,
+    farm_id: b.farm_id,
+    agent_id: b.agent_id,
+    credential_jti: b.credential_jti,
+    connector_fingerprint: b.connector_fingerprint,
+    transport_id: b.transport_id,
+    assignment_id: scope.assignmentId,
+    printer_key: scope.printerKey,
+    service_id: scope.serviceId,
+    observation_generation: generation,
+  }
+}
+
+function matchesAssignmentScope(
+  b: z.infer<typeof RtcSessionBindingV2>,
+  scope: z.infer<typeof SpoolReadScope>,
+  assignments: z.infer<typeof RtcAssignmentRef>[],
+): boolean {
+  return (
+    scope.farmId === b.farm_id &&
+    scope.agentId === b.agent_id &&
+    assignments.some(
+      (a) =>
+        a.assignmentId === scope.assignmentId &&
+        a.printerKey === scope.printerKey &&
+        a.agentId === b.agent_id,
+    )
+  )
+}
+
 /** Caller supplies an authoritative observation and a separately provisioned purpose key.
  * This primitive neither resolves service authority nor provisions or trusts keys. */
 export async function signExpandedInventoryAttestation(
@@ -196,35 +247,17 @@ export async function verifyExpandedInventoryAttestation(
       authority.assignments,
     )
     const expected = {
+      ...boundObservationClaims(b, scope, authority.observation_generation),
       farm_role: authority.farm_role,
-      account_id: b.account_id,
-      browser_key_id: b.key_id,
-      browser_thumbprint: b.browser_thumbprint,
-      farm_id: b.farm_id,
-      agent_id: b.agent_id,
-      credential_jti: b.credential_jti,
-      connector_fingerprint: b.connector_fingerprint,
-      transport_id: b.transport_id,
       binding_digest: await expandedInventoryBindingDigest(b),
-      assignment_id: scope.assignmentId,
-      printer_key: scope.printerKey,
-      service_id: scope.serviceId,
-      observation_generation: authority.observation_generation,
     }
     if (
       Object.entries(expected).some(
         ([key, value]) => Reflect.get(claims, key) !== value,
       ) ||
-      scope.farmId !== b.farm_id ||
-      scope.agentId !== b.agent_id ||
       assignments.count !== b.assignment_count ||
       assignments.digest !== b.assignment_digest ||
-      !authority.assignments.some(
-        (a) =>
-          a.assignmentId === scope.assignmentId &&
-          a.printerKey === scope.printerKey &&
-          a.agentId === b.agent_id,
-      )
+      !matchesAssignmentScope(b, scope, authority.assignments)
     )
       return null
     const deadline = Math.min(
@@ -273,15 +306,7 @@ export async function verifyExpandedInventoryAttestation(
         return false
       }
     }
-    if (
-      !(await crypto.subtle.verify(
-        'Ed25519',
-        pin.publicKey,
-        new Uint8Array(decodeBase64url(signature, 64)),
-        payload(claims),
-      )) ||
-      !isCurrent()
-    )
+    if (!(await verifyPurposeSignature(claims, signature, pin)) || !isCurrent())
       return null
     return { claims: Object.freeze(claims), isCurrent }
   } catch {
@@ -296,4 +321,212 @@ function validClock(sample: { wall: number; monotonic: number }): boolean {
     Number.isFinite(sample.monotonic) &&
     sample.monotonic >= 0
   )
+}
+
+const LocalObservationContext = z.strictObject({
+  binding: RtcSessionBindingV2,
+  assignments: z.array(RtcAssignmentRef).min(1).max(16),
+  scope: SpoolReadScope,
+  service_epoch: BrowserDeviceUuid,
+  configuration_revision: z.number().int().positive().safe(),
+  // Retained original local budgets, never reconstructed from the wire.
+  valid_until: time,
+  monotonic_deadline: z.number().finite().nonnegative(),
+  admitted: z.literal(true),
+  expanded_revalidation_current: z.literal(true),
+  invalidated: z.literal(false),
+})
+const RecordedObservationChallenge = z
+  .strictObject({
+    challenge_id: BrowserDeviceUuid,
+    binding_digest: digest,
+    assignment: RtcAssignmentRef,
+    service_id: BrowserDeviceUuid,
+    service_epoch: BrowserDeviceUuid,
+    configuration_revision: z.number().int().positive().safe(),
+    issued_at: time,
+    expires_at: time,
+    monotonic_deadline: z.number().finite().nonnegative(),
+  })
+  .refine(
+    (c) => c.expires_at > c.issued_at && c.expires_at - c.issued_at <= 10_000,
+  )
+export type ExpandedInventoryObservationChallenge = Readonly<
+  z.infer<typeof RecordedObservationChallenge>
+>
+
+/** Connector-owned state only. Browser frames cannot provision this callback,
+ * pin or record. Null, including missing expanded revalidation, revokes authority.
+ * consumeChallenge must synchronously compare-and-consume the exact record into
+ * the active context, retain its consumed marker, and refuse replacements. */
+export interface ExpandedInventoryObservationLocalState {
+  readonly context: z.infer<typeof LocalObservationContext>
+  readonly pin: ExpandedInventoryPurposePin
+  readonly challenge: ExpandedInventoryObservationChallenge
+  readonly consumeChallenge: (
+    record: ExpandedInventoryObservationChallenge,
+  ) => boolean
+}
+
+const observationToken = Symbol('authenticated inventory observation')
+const consumedObservationChallenges = new WeakSet<object>()
+class AuthenticatedObservation {
+  readonly #current: () => boolean
+  readonly claims: Readonly<ExpandedInventoryAttestationClaims>
+  constructor(
+    token: symbol,
+    claims: ExpandedInventoryAttestationClaims,
+    current: () => boolean,
+  ) {
+    if (token !== observationToken)
+      throw Error('Authenticated observation required')
+    this.claims = Object.freeze(claims)
+    this.#current = current
+    Object.freeze(this)
+  }
+  isCurrent(): boolean {
+    return this.#current()
+  }
+}
+Object.freeze(AuthenticatedObservation.prototype)
+export type AuthenticatedExpandedInventoryObservation = AuthenticatedObservation
+
+/** Authenticate server facts without pretending to independently read farm DB
+ * authority. Issuer aggregate-budget enforcement remains a server obligation.
+ * This inactive API installs no carrier, trust, service resolver or runtime. */
+export async function authenticateExpandedInventoryObservation(
+  wire: unknown,
+  localCurrent: () => ExpandedInventoryObservationLocalState | null,
+  clock: ExpandedInventoryClock,
+): Promise<AuthenticatedExpandedInventoryObservation | null> {
+  try {
+    const { claims, signature } = decodeExpandedInventoryAttestation(wire)
+    const initial = localCurrent(),
+      start = clock.sample()
+    if (!initial || !start || !validClock(start)) return null
+    const context = LocalObservationContext.parse(initial.context)
+    const challenge = RecordedObservationChallenge.parse(initial.challenge)
+    const record = initial.challenge,
+      consume = initial.consumeChallenge
+    const pin = { ...initial.pin },
+      b = context.binding,
+      scope = context.scope
+    if (
+      pin.purpose !== EXPANDED_INVENTORY_PURPOSE ||
+      pin.issuer !== claims.issuer ||
+      pin.key_id !== claims.key_id ||
+      pin.publicKey.type !== 'public' ||
+      pin.publicKey.algorithm.name !== 'Ed25519' ||
+      consumedObservationChallenges.has(record) ||
+      !Object.isFrozen(record) ||
+      !Object.isFrozen(record.assignment)
+    )
+      return null
+    if (
+      challenge.service_epoch !== context.service_epoch ||
+      challenge.configuration_revision !== context.configuration_revision ||
+      challenge.service_id !== scope.serviceId ||
+      challenge.assignment.assignmentId !== scope.assignmentId ||
+      challenge.assignment.printerKey !== scope.printerKey ||
+      challenge.assignment.agentId !== b.agent_id ||
+      scope.farmId !== b.farm_id ||
+      scope.agentId !== b.agent_id ||
+      challenge.issued_at < b.issued_at ||
+      challenge.issued_at > start.wall ||
+      challenge.expires_at > b.expires_at ||
+      start.wall >= challenge.expires_at ||
+      start.monotonic >= challenge.monotonic_deadline ||
+      claims.issued_at < b.issued_at ||
+      claims.issued_at < challenge.issued_at ||
+      claims.issued_at > start.wall ||
+      claims.expires_at > b.expires_at ||
+      claims.expires_at > context.valid_until ||
+      start.wall >= claims.expires_at
+    )
+      return null
+    const expected = boundObservationClaims(b, scope, challenge.challenge_id)
+    if (
+      Object.entries(expected).some(
+        ([key, value]) => Reflect.get(claims, key) !== value,
+      ) ||
+      !matchesAssignmentScope(b, scope, context.assignments)
+    )
+      return null
+    const snapshot = canonicalize(context),
+      challengeSnapshot = canonicalize(challenge)
+    const deadline = Math.min(
+      start.monotonic + claims.expires_at - start.wall,
+      context.monotonic_deadline,
+    )
+    if (!Number.isFinite(deadline)) return null
+    let live = true,
+      active = false,
+      lastWall = start.wall,
+      lastMonotonic = start.monotonic
+    const isCurrent = () => {
+      try {
+        const state = localCurrent(),
+          now = clock.sample()
+        live =
+          live &&
+          !!state &&
+          !!now &&
+          validClock(now) &&
+          now.wall >= lastWall &&
+          now.monotonic >= lastMonotonic &&
+          now.wall < claims.expires_at &&
+          now.monotonic < deadline &&
+          (active ||
+            (now.wall < challenge.expires_at &&
+              now.monotonic < challenge.monotonic_deadline)) &&
+          canonicalize(LocalObservationContext.parse(state.context)) ===
+            snapshot &&
+          state.challenge === record &&
+          canonicalize(RecordedObservationChallenge.parse(state.challenge)) ===
+            challengeSnapshot &&
+          state.consumeChallenge === consume &&
+          state.pin.publicKey === pin.publicKey &&
+          state.pin.purpose === pin.purpose &&
+          state.pin.issuer === pin.issuer &&
+          state.pin.key_id === pin.key_id
+        if (now) {
+          lastWall = now.wall
+          lastMonotonic = now.monotonic
+        }
+        return live
+      } catch {
+        live = false
+        return false
+      }
+    }
+    const bindingDigest = await expandedInventoryBindingDigest(b)
+    if (
+      !isCurrent() ||
+      bindingDigest !== claims.binding_digest ||
+      bindingDigest !== challenge.binding_digest
+    )
+      return null
+    const assignments = await assignmentSetDigest(
+      { farmId: b.farm_id, agentId: b.agent_id },
+      context.assignments,
+    )
+    if (
+      !isCurrent() ||
+      assignments.count !== b.assignment_count ||
+      assignments.digest !== b.assignment_digest
+    )
+      return null
+    const valid = await verifyPurposeSignature(claims, signature, pin)
+    if (!isCurrent() || !valid || consumedObservationChallenges.has(record))
+      return null
+    // No await between the marker and the trusted context's atomic activation.
+    // Failed activation burns this record too; retries cannot create authority.
+    consumedObservationChallenges.add(record)
+    if (!consume(record) || !isCurrent()) return null
+    active = true
+    if (!isCurrent()) return null
+    return new AuthenticatedObservation(observationToken, claims, isCurrent)
+  } catch {
+    return null
+  }
 }

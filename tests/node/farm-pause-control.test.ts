@@ -447,15 +447,15 @@ test('farm control forwards durable preparation and first-result settlement', as
 test('farm control rechecks the caller selection after durable preparation', async (t) => {
   let current = true
   let preparations = 0
-  let settlements = 0
+  const settlements: string[] = []
   const f = await fixture(t, {
     current: () => current,
     beforeCommandHandoff: async () => {
       preparations++
       current = false
       return {
-        async settle() {
-          settlements++
+        async settle(outcome) {
+          settlements.push(outcome)
         },
       }
     },
@@ -465,5 +465,5 @@ test('farm control rechecks the caller selection after durable preparation', asy
   assert.equal(await f.control.pause(), 'rejected')
   assert.equal(preparations, 1)
   assert.equal(f.commands.length, 0)
-  assert.equal(settlements, 0)
+  assert.deepEqual(settlements, ['not-sent'])
 })

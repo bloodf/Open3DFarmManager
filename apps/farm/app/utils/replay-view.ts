@@ -1,6 +1,7 @@
 import { checkCompatibility } from '../../../../packages/shared/src/print-file/compatibility.ts'
 import type { LibraryPrintArgs } from '../../../../packages/farm-protocol/src/control-actions.ts'
 import { RESULT_CODE_HINTS } from './farm-control.ts'
+import type { MatchedSlot } from './filament-match.ts'
 import type { LibraryMetadata, StorageMode } from './library-view.ts'
 
 /** One library version as the replay dialog needs it. */
@@ -26,6 +27,8 @@ export type ReplayMaterial = {
   remainingPercent?: number
   /** Percentage Spoolman reports for the spool active in the slot, 0 to 100. */
   spoolmanRemainingPercent?: number
+  /** Confirmed remaining amount in grams. */
+  spoolmanRemainingGrams?: number
   /** `rrggbb` of the spool Spoolman reports active in the slot. */
   spoolmanColorHex?: string
 }
@@ -158,8 +161,30 @@ export const usesAms = (source: ReplaySource, printer: ReplayPrinter) =>
   printer.backend === 'bambu' && source.kind === '3mf'
 
 /** AMS value for a loaded slot: its own number when numeric, else its position. */
-const slotValue = (m: ReplayMaterial, index: number) =>
+export const slotValue = (m: ReplayMaterial, index: number) =>
   /^\d{1,3}$/.test(m.slot) ? Number(m.slot) : index
+
+/** The selected slot as presented by the filament match view. */
+export function chosenReplaySlot(
+  printer: ReplayPrinter | undefined,
+  mapping: readonly number[],
+  index: number,
+): MatchedSlot | null {
+  if (!printer) return null
+  const at = printer.materials.findIndex(
+    (material, slot) => slotValue(material, slot) === mapping[index],
+  )
+  const material = printer.materials[at]
+  if (!material) return null
+  return {
+    label: `Slot ${material.slot || at + 1}`,
+    materialType: material.materialType,
+    colorHex: effectiveSlotColour(material),
+    remainingPercent: material.remainingPercent,
+    spoolmanRemainingPercent: material.spoolmanRemainingPercent,
+    spoolmanRemainingWeight: material.spoolmanRemainingGrams,
+  }
+}
 
 /** Suggests one slot per filament: colour and type, then type; -1 when none fits. */
 export function suggestMapping(

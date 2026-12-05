@@ -88,7 +88,7 @@ function formatNumber(value: number): string {
     })
   const formatted =
     Math.abs(value) < 0.0001 ? value.toExponential(3) : value.toPrecision(4)
-  const [mantissa, exponent] = formatted.split('e')
+  const [mantissa = '', exponent] = formatted.split('e')
   const trimmed = mantissa.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')
   if (exponent === undefined) return trimmed
   const power = Number(exponent)

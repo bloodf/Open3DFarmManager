@@ -356,8 +356,12 @@ export function openFixedCrealityControl(input: {
     }
     try {
       return [buildCrealityCommand(next, args)]
-    } catch {
-      throw failure()
+    } catch (error) {
+      if (error instanceof CrealityRefused) throw error
+      throw new CrealityRefused(
+        'invalid-command',
+        error instanceof Error ? error.message : 'Invalid Creality command',
+      )
     }
   }
   signal.addEventListener('abort', stop, { once: true })

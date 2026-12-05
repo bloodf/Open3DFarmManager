@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events'
 import { test, type TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import WebSocket from 'ws'
+import { DriverRefusalError } from '../../packages/connector/src/control/driver-refusal.ts'
 import { createJournalLifetime } from '../../packages/connector/src/control/journal-lifetime.ts'
 import type { ControlObservation } from '../../packages/connector/src/control/pause-dispatcher.ts'
 import { provisionCrealityPrinter } from '../../packages/connector/src/control/printer-binding.ts'
@@ -321,6 +322,8 @@ test('unadvertised Creality actions and disabled CFS refuse explicitly', async (
   for (const action of [
     'emergency_stop',
     'run_macro',
+    'set_led',
+    'set_pin',
     'load_filament',
   ] as const)
     await assert.rejects(
@@ -328,6 +331,77 @@ test('unadvertised Creality actions and disabled CFS refuse explicitly', async (
       { refusal: 'unsupported-action' },
     )
   assert.deepEqual(f.socket.frames, [])
+})
+
+for (const mode of ['guarded', 'legacy'] as const) {
+  for (const { action, args, message } of [
+    {
+      action: 'start_print',
+      args: { file: 'part.gcode', plate: 2 },
+      message: "Unexpected argument 'plate' for action 'start_print'",
+    },
+    {
+      action: 'start_print',
+      args: { file: 'part.gcode', ams_mapping: [0] },
+      message: "Unexpected argument 'ams_mapping' for action 'start_print'",
+    },
+    {
+      action: 'set_light',
+      args: { output: 'chamber', on: true },
+      message: "Unexpected argument 'output' for action 'set_light'",
+    },
+    {
+      action: 'set_fan',
+      args: { fan: 'filter', percent: 50 },
+      message: 'Invalid fan type',
+    },
+  ] as const) {
+    test(`Creality ${mode} refuses ${action} arguments before writing`, async (t) => {
+      const f = fixture(t)
+      await f.prepare(initial)
+      let guardCalls = 0
+      const result =
+        mode === 'guarded'
+          ? f.attempt.driver.guardedExecute(action, args, f.request)
+          : f.attempt.driver.execute(action, args, {
+              ...f.request,
+              beforeSend: () => {
+                guardCalls++
+                return true
+              },
+            })
+      await assert.rejects(result, (error: unknown) => {
+        assert.ok(error instanceof DriverRefusalError)
+        assert.equal(error.refusal, 'invalid-command')
+        assert.equal(error.message, message)
+        return true
+      })
+      assert.equal(guardCalls, 0)
+      assert.deepEqual(f.socket.frames, [])
+    })
+  }
+}
+
+test('Creality write callback failure remains an untyped uncertain outcome', async (t) => {
+  const f = fixture(t)
+  await f.prepare(initial)
+  f.socket.delayWrites = true
+  const send = await f.attempt.driver.guardedExecute(
+    'set_fan',
+    { fan: 'part', percent: 50 },
+    f.request,
+  )
+  assert.ok(send)
+  f.handoff(send.send)
+  assert.deepEqual(f.socket.frames, [set({ fan: 1 })])
+  const failure = new Error('write failed after handoff')
+  const acknowledgement = send.waitForAcknowledgement()
+  f.socket.finishWrites(failure)
+  await assert.rejects(acknowledgement, (error: unknown) => {
+    assert.equal(error, failure)
+    assert.ok(!(error instanceof DriverRefusalError))
+    return true
+  })
 })
 
 test('revocation after permit issuance prevents the prepared handoff', async (t) => {

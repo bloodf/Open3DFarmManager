@@ -288,6 +288,92 @@ describe('inactive spool inventory read client', () => {
   ]
 
   it.each(changes)(
+    'clears visible evidence and closes settled-send pending work when %s changes',
+    async (_, change) => {
+      const h = harness()
+      await loadPage(h)
+      expect(h.client.select(1)).toBe(true)
+      const pending = h.client.requestPage('x')
+      h.port.settle.at(-1)!.ok()
+      await Promise.resolve()
+      h.context = change(h.context!)
+      expect(h.client.state).toMatchObject({
+        status: 'reset',
+        rows: [],
+        search: null,
+        selection: null,
+        currentRow: null,
+        review: null,
+        hasNextPage: false,
+        pendingKind: null,
+      })
+      expect(await pending).toBe('reset')
+      expect(h.timers.at(-1)!.live).toBe(false)
+      h.client.dispose()
+    },
+  )
+
+  it.each(changes)(
+    'does not send cached cursor or selection after %s changes',
+    async (_, change) => {
+      for (const action of ['next', 'row'] as const) {
+        const h = harness()
+        await loadPage(h)
+        expect(h.client.select(1)).toBe(true)
+        h.context = change(h.context!)
+        const outcome =
+          action === 'next'
+            ? h.client.requestNextPage()
+            : h.client.requestCurrentRow()
+        expect(await outcome).toBe('invalid')
+        expect(h.port.wires).toHaveLength(1)
+        expect(h.client.state.rows).toEqual([])
+        expect(h.client.state.selection).toBe(null)
+        h.client.dispose()
+      }
+    },
+  )
+
+  it('closes pending work on explicit parent invalidation without another reply', async () => {
+    const h = harness()
+    await loadPage(h)
+    const pending = h.client.requestPage('x')
+    h.port.settle.at(-1)!.ok()
+    await Promise.resolve()
+    h.context = null
+    h.client.synchronizeContext()
+    expect(await pending).toBe('reset')
+    expect(h.timers.at(-1)!.live).toBe(false)
+    expect(h.client.state.rows).toEqual([])
+  })
+
+  it('rechecks expiry at the deadline and clears old rows', async () => {
+    const h = harness()
+    await loadPage(h)
+    const pending = h.client.requestPage('x')
+    h.port.settle.at(-1)!.ok()
+    await Promise.resolve()
+    h.tick(9_000)
+    h.timers.at(-1)!.run()
+    expect(await pending).toBe('reset')
+    expect(h.client.state.rows).toEqual([])
+    expect(h.client.state.hasNextPage).toBe(false)
+  })
+
+  it('revalidates a new explicit page before reporting busy', async () => {
+    const h = harness()
+    await loadPage(h)
+    const pending = h.client.requestPage('x')
+    h.port.settle.at(-1)!.ok()
+    await Promise.resolve()
+    h.context = null
+    expect(await h.client.requestPage('')).toBe('unsupported')
+    expect(await pending).toBe('reset')
+    expect(h.client.state.rows).toEqual([])
+    expect(h.port.wires).toHaveLength(2)
+  })
+
+  it.each(changes)(
     'drops pending, results and selection when %s changes during the send await',
     async (_, change) => {
       const h = harness()

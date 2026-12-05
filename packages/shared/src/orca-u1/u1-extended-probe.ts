@@ -29,11 +29,18 @@ export function observeU1ExtendedProbe(
   if (observation.kind === 'os-error')
     return { status: null, conclusive: false }
   const contentType = observation.contentType ?? ''
-  if (!contentType.includes('json'))
-    return { status: null, conclusive: true }
+  if (!contentType.includes('json')) return { status: null, conclusive: true }
   try {
-    const body = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(observation.body)
-    return observeU1ExtendedStatus({ kind: 'http', status: 200, contentType, body })
+    const body = new TextDecoder('utf-8', {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(observation.body)
+    return observeU1ExtendedStatus({
+      kind: 'http',
+      status: 200,
+      contentType,
+      body,
+    })
   } catch {
     return { status: null, conclusive: false }
   }

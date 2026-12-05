@@ -11,23 +11,34 @@ import { listenForAuthInvalidation } from '../utils/auth-invalidation.ts'
 import { listDeviceKeys } from '../utils/device-key.ts'
 import { createAuthenticatedFarmStatusFeed } from '../utils/webrtc/farm-status-feed.ts'
 import { createFarmStatusKeyResolver } from '../utils/webrtc/farm-status-key-resolver.ts'
+import type { BrowserInventoryChannel } from '../utils/webrtc/browser-inventory-read.ts'
+import type { ReadonlyInventoryAdapter } from '../../../../packages/connector/src/webrtc/signalling-client-channel.ts'
 
 type FarmViewOptions = {
   webcamDetail?: WebcamDetailOptions & { onClose: () => void }
   cameraTarget?: () => string | null
   requestedFarm?: () => unknown
+  /** Observed inventory adapter for an agent's own authenticated transport. */
+  inventoryFor?: (agentId: string) => ReadonlyInventoryAdapter | undefined
+  /** Binds an agent's inventory surface; null once its transport ends. */
+  attachInventory?: (
+    agentId: string,
+    channel: BrowserInventoryChannel | null,
+  ) => void
 }
 
 export function useFarmView({
   webcamDetail,
   cameraTarget,
   requestedFarm,
+  inventoryFor,
+  attachInventory,
 }: FarmViewOptions = {}) {
   // Per component instance, client-only. Never serialize private scope into a Nuxt payload.
   const state = shallowRef<FarmViewState>({ kind: 'loading' })
   const now = shallowRef({ wall: 0, mono: 0 })
   const clock = () => ({ wall: Date.now(), mono: performance.now() })
-  let feed: FarmStatusFeed | undefined
+  let feed: ReturnType<typeof createAuthenticatedFarmStatusFeed> | undefined
   // Streams arrive only through camera-purpose authorization for server
   // assignment refs; revocation publishes null synchronously.
   const cameras = shallowRef<
@@ -54,7 +65,16 @@ export function useFarmView({
           input.onHealth({ kind: 'closed', reason: 'rejected' })
           return { close() {} }
         }
-        return feed.open(input)
+        const handle = feed.open(input)
+        // The inventory surface belongs to this exact transport and ends with
+        // it, so held rows never outlive the admitted session.
+        attachInventory?.(input.agentId, handle.inventory())
+        return {
+          close() {
+            attachInventory?.(input.agentId, null)
+            handle.close()
+          },
+        }
       },
     },
   })
@@ -76,6 +96,7 @@ export function useFarmView({
     feed = createAuthenticatedFarmStatusFeed({
       ...(webcamDetail ? { webcamDetail } : {}),
       ...(cameraTarget ? { cameraTarget } : {}),
+      ...(inventoryFor ? { inventoryFor } : {}),
       onCamera({ assignmentId, stream, cameraId }) {
         const next = new Map(cameras.value)
         if (stream)

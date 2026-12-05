@@ -51,6 +51,7 @@ export type BrowserInventoryGrant = Readonly<{
 }>
 
 import type { BrowserInventoryMount } from './readonly-peer.ts'
+import type { BrowserInventoryChannel } from './browser-inventory-read.ts'
 import type { BrowserCameraHooks } from './camera-media.ts'
 
 export function browserSocket(
@@ -385,6 +386,27 @@ export class AuthenticatedBrowserSignallingClient {
     return () => {
       this.#inventoryListeners.delete(listener)
     }
+  }
+  /**
+   * Narrow inventory surface of this exact transport. Absent when negotiation
+   * was never enabled, so a parent cannot read through an unnegotiated client.
+   */
+  inventoryChannel(): BrowserInventoryChannel | undefined {
+    if (!this.#inventoryEnabled) return undefined
+    return Object.freeze({
+      requestInventory: (input: {
+        assignmentId: string
+        printerKey: string
+        serviceId: string
+      }) => this.requestInventory(input),
+      inventoryGrant: () => this.inventoryGrant(),
+      onInventoryChange: (listener: () => void) =>
+        this.onInventoryChange(listener),
+      onInventoryReply: (listener: (reply: SpoolInventoryReadReply) => void) =>
+        this.onInventoryReply(listener),
+      requestInventoryRead: (input: unknown) =>
+        this.requestInventoryRead(input),
+    })
   }
   onInventoryReply(
     listener: (reply: SpoolInventoryReadReply) => void,

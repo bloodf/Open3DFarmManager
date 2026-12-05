@@ -1,7 +1,12 @@
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { Duplex } from 'node:stream'
+import tls from 'node:tls'
+import { syncBuiltinESMExports } from 'node:module'
+import { MqttClient } from 'mqtt'
+import { createPauseDriverRouter } from '../../packages/connector/src/runtime/pause-driver-router.ts'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
@@ -18,6 +23,7 @@ import {
 import { createOfflineAuthority } from '../../packages/connector/src/auth/offline-authority.ts'
 import {
   createPrinterBindingRegistry,
+  provisionBambuPrinter,
   readPrinterBinding,
 } from '../../packages/connector/src/control/printer-binding.ts'
 import {
@@ -209,11 +215,115 @@ function waitForDriverCount(
   })
 }
 
+class DispatcherSocket extends Duplex {
+  readonly destroying = Promise.withResolvers<void>()
+  blocked = false
+  private writeCallback: (() => void) | undefined
+  private destroyCallback: ((error: Error | null) => void) | undefined
+  _read() {}
+  _write(_chunk: Buffer, _encoding: BufferEncoding, callback: () => void) {
+    if (this.blocked) this.writeCallback = callback
+    else callback()
+  }
+  _destroy(_error: Error | null, callback: (error: Error | null) => void) {
+    this.destroyCallback = callback
+    this.destroying.resolve()
+  }
+  finishClose() {
+    const callback = this.destroyCallback
+    this.destroyCallback = undefined
+    callback?.(null)
+  }
+  finishWrite() {
+    this.blocked = false
+    this.writeCallback?.()
+    this.writeCallback = undefined
+  }
+}
+
+function controlledBambu(t: TestContext) {
+  const socket = new DispatcherSocket({ writableHighWaterMark: 1 })
+  const publishing = Promise.withResolvers<void>()
+  let client: MqttClient | undefined
+  let connects = 0
+  const tlsMock = t.mock.method(tls, 'connect', () => {
+    connects++
+    return socket
+  })
+  syncBuiltinESMExports()
+  const originalConnect = MqttClient.prototype.connect
+  const originalEnd = MqttClient.prototype.end
+  let sends = 0
+  function report(state: string) {
+    client?.emit(
+      'message',
+      'device/SYNTHETIC/report',
+      Buffer.from(JSON.stringify({ print: { gcode_state: state } })),
+      {
+        cmd: 'publish',
+        topic: 'device/SYNTHETIC/report',
+        qos: 0,
+        dup: false,
+        retain: false,
+        payload: Buffer.alloc(0),
+      },
+    )
+  }
+  t.mock.method(MqttClient.prototype, 'connect', function (this: MqttClient) {
+    client = this
+    this.on('packetsend', (packet) => {
+      if (packet.cmd === 'subscribe') {
+        assert.ok(packet.messageId !== undefined)
+        const id = packet.messageId
+        queueMicrotask(() => {
+          socket.push(Buffer.from([0x90, 3, id >> 8, id & 255, 0]))
+          report('RUNNING')
+          socket.blocked = true
+        })
+      }
+      if (packet.cmd === 'publish') {
+        sends++
+        publishing.resolve()
+      }
+    })
+    const result = originalConnect.call(this)
+    socket.push(Buffer.from([0x20, 2, 0, 0]))
+    return result
+  })
+  t.after(async () => {
+    if (client) {
+      const ended = new Promise<void>((resolve, reject) =>
+        originalEnd.call(client!, true, {}, (error) =>
+          error ? reject(error) : resolve(),
+        ),
+      )
+      await socket.destroying.promise
+      socket.finishClose()
+      await ended
+    }
+    tlsMock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  return {
+    socket,
+    publishing: publishing.promise,
+    report,
+    getClient() {
+      assert.ok(client)
+      return client
+    },
+    sends: () => sends,
+    connects: () => connects,
+    originalEnd,
+  }
+}
+
 async function fixture(
   shortCapability = false,
   resultTimeoutMs = 1000,
   offline?: ReturnType<typeof createOfflineAuthority>,
   guarded?: Pick<PreparedPauseDriver, 'controls' | 'guardedPauseOnce'>,
+  bambu?: { t: TestContext; guarded: boolean },
 ) {
   const f = await authorityFixture(),
     directory = mkdtempSync(join(tmpdir(), 'open3dfarm-pause-dispatch-'))
@@ -231,18 +341,39 @@ async function fixture(
       return wall
     },
   }
-  const guard = guarded && openGuardedJournal(journalInput)
+  const guard =
+    guarded || bambu?.guarded ? openGuardedJournal(journalInput) : undefined
   const journal = guard?.journal ?? openCommandJournal(journalInput)
   const bindings = createPrinterBindingRegistry({
     allowedOrigins: ['http://127.0.0.1:7125'],
   })
-  const printerBinding = bindings.provision({
+  const mapping = {
     assignment_id: f.binding.assignment_id,
     farm_id: f.binding.farm_id,
     agent_id: f.binding.agent_id,
     printer_key: f.capability.printer_key,
-    moonraker_origin: 'http://127.0.0.1:7125',
-  })
+  }
+  if (bambu)
+    writeFileSync(
+      join(directory, 'credentials'),
+      JSON.stringify({ accessCode: 'synthetic' }),
+      { mode: 0o600 },
+    )
+  const printerBinding = bambu
+    ? provisionBambuPrinter(mapping, {
+        printerKey: mapping.printer_key,
+        serial: 'SYNTHETIC',
+        host: '127.0.0.1',
+        port: 8883,
+        credentialFile: join(directory, 'credentials'),
+        pinSha256: '0'.repeat(64),
+        allowedEndpoints: [{ host: '127.0.0.1', port: 8883 }],
+        control: true,
+      })
+    : bindings.provision({
+        ...mapping,
+        moonraker_origin: 'http://127.0.0.1:7125',
+      })
   let state = {
     assignmentId: f.binding.assignment_id,
     printerKey: f.capability.printer_key,
@@ -402,6 +533,23 @@ async function fixture(
     }
   }
   offline?.confirm({ wall, mono }, 1)
+  const production = bambu && controlledBambu(bambu.t)
+  const router =
+    production &&
+    createPauseDriverRouter({
+      allowedOrigins: [],
+      limits: {
+        maxMessageBytes: 4096,
+        connectTimeoutMs: 500,
+        requestTimeoutMs: 500,
+        staleAfterMs: 2000,
+        reconnectMinMs: 100,
+        reconnectMaxMs: 100,
+      },
+      clock: { monotonicNow: () => mono },
+      observe: (binding, observation) =>
+        dispatcher.observe(binding, observation),
+    })
   const dispatcher = createPauseDispatcher({
     authority: {
       ...(offline ? { freshness: offline.freshness } : {}),
@@ -427,7 +575,7 @@ async function fixture(
     },
     journal,
     guard,
-    driver: { ...driver, ...guarded },
+    driver: router ?? { ...driver, ...guarded },
     resultTimeoutMs,
   })
   dispatcher.observe(printerBinding, state)
@@ -445,6 +593,7 @@ async function fixture(
   const capability = await caps.signPauseCapability(
     {
       ...f.capability,
+      actions: bambu ? ['pause', 'emergency_stop'] : f.capability.actions,
       expires_at: shortCapability ? 1100 : f.capability.expires_at,
       admission_nonce: nonce,
     },
@@ -578,6 +727,8 @@ async function fixture(
     dispatcher,
     printerBinding,
     driver,
+    production,
+    router,
     additional,
     preparationCount: () => preparationCount,
     closeCount: () => closeCount,
@@ -1794,16 +1945,11 @@ test('a rejected guarded driver close keeps ownership and seals every assignment
   t.after(() => f.dispatcher.close())
   const sibling = await f.additional()
   f.setMode('fail-close')
-  let resultSettled = false
-  void f.dispatcher
-    .dispatch({
-      wire: f.wire,
-      capability: f.handle,
-      printerBinding: f.printerBinding,
-    })
-    .then(() => {
-      resultSettled = true
-    })
+  const dispatched = f.dispatcher.dispatch({
+    wire: f.wire,
+    capability: f.handle,
+    printerBinding: f.printerBinding,
+  })
   await f.waitForClose()
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(f.guard?.inspect().state, 'poisoned')
@@ -1812,7 +1958,9 @@ test('a rejected guarded driver close keeps ownership and seals every assignment
     reason: 'storage',
   })
   f.dispatcher.close()
-  assert.equal(resultSettled, false)
+  assert.equal((await dispatched).kind, 'outcome-unknown')
+  await assert.rejects(f.dispatcher.settled, /synthetic close failure/)
+  await assert.rejects(f.guard!.revokeAndDrain(), /synthetic close failure/)
   assert.equal(f.preparationCount(), 1)
   assert.equal(f.closeCount(), 1)
   assert.equal(f.driverEntryCount(), 0)
@@ -1820,3 +1968,161 @@ test('a rejected guarded driver close keeps ownership and seals every assignment
   assert.throws(() => openGuardedJournal(f.journalInput), /already owned/)
   // The owner and directory must remain intact until this test process exits.
 })
+
+for (const guarded of [false, true]) {
+  test(`real Bambu self-close retains the slot until actual socket close (guarded=${guarded})`, async (t) => {
+    const f = await fixture(false, 5000, undefined, undefined, { t, guarded })
+    assert.ok(f.production)
+    const production = f.production
+    const input = {
+      wire: f.wire,
+      capability: f.handle,
+      printerBinding: f.printerBinding,
+    }
+    let resultSettled = false
+    const dispatched = f.dispatcher.dispatch(input).then((result) => {
+      resultSettled = true
+      return result
+    })
+    await production.publishing
+    const lateCallbacks = production.socket.listeners('drain')
+    production.getClient().emit('packetreceive', {
+      cmd: 'publish',
+      topic: 'unexpected',
+      qos: 0,
+      dup: false,
+      retain: false,
+      payload: Buffer.alloc(0),
+    })
+    await production.socket.destroying.promise
+    for (const callback of lateCallbacks) callback()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(resultSettled, false)
+    assert.deepEqual(await f.dispatcher.dispatch(input), {
+      kind: 'rejected',
+      reason: 'busy',
+    })
+    assert.equal(f.guard?.inspect().state, guarded ? 'active' : undefined)
+    production.socket.finishWrite()
+    production.socket.finishClose()
+    assert.equal((await dispatched).kind, 'outcome-unknown')
+    assert.equal(production.sends(), 1)
+    assert.equal(production.connects(), 1)
+    assert.notEqual((await f.dispatcher.dispatch(input)).reason, 'busy')
+    if (guarded) await f.closeGuarded()
+    else f.cleanup()
+  })
+  for (const source of [
+    'dispatcher-finally',
+    'transport-self-close',
+  ] as const) {
+    test(`real Bambu ${source} rejection settles without releasing writer ownership (guarded=${guarded})`, async (t) => {
+      const f = await fixture(false, 5000, undefined, undefined, { t, guarded })
+      assert.ok(f.production)
+      assert.ok(f.router)
+      const production = f.production
+      const failure = new Error('controlled Bambu close rejection')
+      const input = {
+        wire: f.wire,
+        capability: f.handle,
+        printerBinding: f.printerBinding,
+      }
+      const dispatched = f.dispatcher.dispatch(input)
+      await production.publishing
+      const client = production.getClient()
+      // MQTT's real publish callback may remain registered on stream drain.
+      const lateCallbacks = production.socket.listeners('drain')
+      const endMock = t.mock.method(client, 'end', () => {
+        throw failure
+      })
+      if (source === 'dispatcher-finally') {
+        production.socket.finishWrite()
+        production.socket.emit('drain')
+        f.advance(1)
+        production.report('PAUSE')
+      } else {
+        client.emit('packetreceive', {
+          cmd: 'publish',
+          topic: 'unexpected',
+          qos: 0,
+          dup: false,
+          retain: false,
+          payload: Buffer.alloc(0),
+        })
+      }
+      await production.socket.destroying.promise
+      const result = await dispatched
+      assert.equal(result.kind, 'outcome-unknown')
+      assert.equal(production.sends(), 1)
+      assert.deepEqual(await f.dispatcher.dispatch(input), {
+        kind: 'rejected',
+        reason: guarded ? 'storage' : 'busy',
+      })
+      const stop = await signCommandV2(
+        {
+          ...f.f.command,
+          purpose: 'printer-control',
+          cmd_id: randomUUID(),
+          action: 'emergency_stop',
+          nonce: randomBytes(16).toString('base64url'),
+        },
+        f.f.pair.privateKey,
+      )
+      assert.deepEqual(
+        await f.dispatcher.dispatch({ ...input, wire: encodeCommandV2(stop) }),
+        { kind: 'rejected', reason: guarded ? 'storage' : 'busy' },
+      )
+      await assert.rejects(
+        f.router.prepare({
+          binding: f.printerBinding,
+          signal: new AbortController().signal,
+        }),
+        /Pause attempt unavailable/,
+      )
+      await assert.rejects(
+        f.router.closeAttempt(f.printerBinding),
+        (error) => error === failure,
+      )
+      assert.equal(production.connects(), 1)
+      f.dispatcher.close()
+      await assert.rejects(f.dispatcher.settled, (error) => error === failure)
+      if (guarded) {
+        assert.equal(f.guard?.inspect().state, 'poisoned')
+        await assert.rejects(
+          f.guard!.revokeAndDrain(),
+          (error) => error === failure,
+        )
+      }
+      for (const callback of lateCallbacks) callback()
+      production.socket.finishWrite()
+      production.socket.emit('drain')
+      f.advance(1)
+      production.report('PAUSE')
+      production.socket.finishClose()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      await assert.rejects(
+        f.router.closeAttempt(f.printerBinding),
+        (error) => error === failure,
+      )
+      await assert.rejects(
+        f.router.prepare({
+          binding: f.printerBinding,
+          signal: new AbortController().signal,
+        }),
+        /Pause attempt unavailable/,
+      )
+      assert.equal(production.sends(), 1)
+      assert.equal(production.connects(), 1)
+      if (guarded) assert.equal(f.guard?.inspect().state, 'poisoned')
+      else f.cleanup()
+      endMock.mock.restore()
+      // Poisoned journal ownership survives until process exit; retain its
+      // directory for the task's post-process resource audit.
+      if (guarded)
+        writeFileSync(
+          join(f.directory, 'task-owned-poisoned-journal'),
+          'controlled close rejection\n',
+        )
+    })
+  }
+}

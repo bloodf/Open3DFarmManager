@@ -23,7 +23,7 @@ const input = (changes: Partial<OfferInput> = {}): OfferInput => ({
   observedAt: 1,
   inventoryObservedAt: 1,
   live: true,
-  inventoryState: 'complete-current',
+  inventoryState: 'observed-exhaustive',
   moonrakerManaged: false,
   slots: ['ams:0:1'],
   identities: [{ field: 'tag_uid', literal: '04:aa:11:22:33:44:55' }],
@@ -63,6 +63,14 @@ describe('RFID offer', () => {
       spoolId: 17,
     })
     expect(result.kind === 'offer' && result.scope).not.toBe(source.scope)
+  })
+  it('does not require atomic proof or accept the old state as authority', () => {
+    expect(offerRfidSpool(input())).toMatchObject({
+      kind: 'offer',
+      spoolId: 17,
+    })
+    // @ts-expect-error Legacy input must also be refused at runtime.
+    refusal({ inventoryState: 'complete-current' }, 'inventory')
   })
   it('converts U1 bytes and preserves them on the exact reported slot', () => {
     const bytes = [4, 170, 17, 34, 51, 68, 85]
@@ -197,6 +205,32 @@ describe('RFID offer', () => {
       refusal({ inventoryState: state }, 'inventory')
     refusal({ live: false }, 'observation')
     refusal({ serviceId: 'bad' }, 'inventory')
+    refusal(
+      { scope: { farmId: A, printerKey: '', assignmentId: A, agentId: A } },
+      'observation',
+    )
+    refusal(
+      {
+        scope: {
+          farmId: A,
+          printerKey: 'printer',
+          assignmentId: 'bad',
+          agentId: A,
+        },
+      },
+      'observation',
+    )
+    refusal(
+      {
+        scope: {
+          farmId: A,
+          printerKey: 'printer',
+          assignmentId: A,
+          agentId: 'bad',
+        },
+      },
+      'observation',
+    )
     refusal({ inventoryObservedAt: -1 }, 'inventory')
     refusal({ slot: '1' }, 'slot')
     refusal({ slots: ['ams:0:1', 'ams:0:1'] }, 'slot')

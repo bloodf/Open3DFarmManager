@@ -24,7 +24,8 @@ export type OfferInput = Readonly<{
   observedAt: number
   inventoryObservedAt: number
   live: boolean
-  inventoryState: 'complete-current' | 'stale' | 'incomplete' | 'unavailable'
+  // Provider attests a fresh, bounded, exhausted read with no locally known invalidation.
+  inventoryState: 'observed-exhaustive' | 'stale' | 'incomplete' | 'unavailable'
   moonrakerManaged: boolean
   slots: readonly string[]
   identities: readonly LiteralIdentity[]
@@ -92,7 +93,7 @@ export function offerRfidSpool(input: OfferInput): OfferResult {
   )
     return unresolved('observation')
   if (
-    input.inventoryState !== 'complete-current' ||
+    input.inventoryState !== 'observed-exhaustive' ||
     !BrowserDeviceUuid.safeParse(input.serviceId).success ||
     !nonnegative(input.inventoryObservedAt) ||
     input.inventory.some((s) => !positive(s.id)) ||

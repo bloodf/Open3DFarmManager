@@ -508,3 +508,14 @@ export type {
   SpoolmanErrorDescription,
 } from './orca-spooler/usage-application-evidence.ts'
 export type { WriteFailure } from './orca-spooler/spooler-waste.ts'
+
+export {
+  MESH_DISPLAY_LIMITS,
+  parseMeshDisplayResponse,
+} from './print-file/library-mesh-selection.ts'
+export type {
+  MeshDisplayDTO,
+  MeshDisplayRefusalCode,
+  MeshDisplayResponse,
+  MeshSelection,
+} from './print-file/library-mesh-selection.ts'

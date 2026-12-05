@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { SpoolmanSpool } from '../../packages/connector/src/spoolman/read.ts'
 import {
   offerRfidSpool,
+  prepareRfidInventory,
   type OfferInput,
 } from '../../packages/connector/src/spoolman/rfid-offer.ts'
 
@@ -31,8 +32,14 @@ const input = (changes: Partial<OfferInput> = {}): OfferInput => ({
   inventory: [spool(17)],
   ...changes,
 })
-const refusal = (changes: Partial<OfferInput>, reason: string) =>
+const refusal = (changes: Partial<OfferInput>, reason: string) => {
   expect(offerRfidSpool(input(changes))).toEqual({ kind: 'unresolved', reason })
+  const source = input(changes)
+  expect(prepareRfidInventory(source.inventory).offer(source)).toEqual({
+    kind: 'unresolved',
+    reason,
+  })
+}
 
 describe('RFID offer', () => {
   it('preserves literal evidence and service-qualified scope', () => {
@@ -251,4 +258,47 @@ describe('RFID offer', () => {
     ])
       refusal(changes, 'observation')
   })
+})
+
+it('prepared lookup preserves literal matching, archive and alias deduplication', () => {
+  const source = input({
+    inventory: [spool(17), spool(18, '04AA1122334455', true)],
+  })
+  const prepared = prepareRfidInventory(source.inventory)
+  expect(prepared.offer(source)).toEqual(offerRfidSpool(source))
+  expect(prepared.offer(source)).toMatchObject({
+    kind: 'offer',
+    spoolId: 17,
+    evidence: [
+      {
+        field: 'tag_uid',
+        literal: '04:aa:11:22:33:44:55',
+        canonical: ['04AA1122334455'],
+      },
+    ],
+  })
+  expect(prepared.row(17)).toEqual(spool(17))
+  expect(
+    prepareRfidInventory([spool(1), spool(2), spool(3)]).offer(source),
+  ).toEqual({ kind: 'unresolved', reason: 'ambiguous' })
+})
+it('rejects row and byte overbudget preparations in full, never a usable prefix', () => {
+  const tooMany = Array.from({ length: 10_001 }, (_, i) =>
+    spool(i + 1, i === 0 ? '04AA1122334455' : '12345678'),
+  )
+  const source = input({ inventory: tooMany })
+  expect(prepareRfidInventory(tooMany).offer(source)).toEqual({
+    kind: 'unresolved',
+    reason: 'inventory',
+  })
+  expect(prepareRfidInventory(tooMany).row(1)).toBeUndefined()
+  const large = Array.from({ length: 1100 }, (_, i) => ({
+    ...spool(i + 1),
+    extra: { tag: '04AA1122334455', text: 'x'.repeat(4096) },
+  }))
+  expect(prepareRfidInventory(large).offer(source)).toEqual({
+    kind: 'unresolved',
+    reason: 'inventory',
+  })
+  expect(prepareRfidInventory(large).row(1)).toBeUndefined()
 })

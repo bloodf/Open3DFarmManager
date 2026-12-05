@@ -10,10 +10,10 @@ O anúncio vem do canal criado em `packages/connector/src/webrtc/readonly-peer.t
 
 Os literais de `packages/farm-protocol/src/rfid-read-negotiation.ts` são:
 
-| Campo | Conteúdo UTF-8 exato | Bytes |
-| --- | --- | --- |
-| Protocolo | `open3dfarm.rfid-offers.v1` | 25 |
-| ACK | `{"t":"rfid.offers.accept","v":1}` | 32 |
+| Campo     | Conteúdo UTF-8 exato               | Bytes |
+| --------- | ---------------------------------- | ----- |
+| Protocolo | `open3dfarm.rfid-offers.v1`        | 25    |
+| ACK       | `{"t":"rfid.offers.accept","v":1}` | 32    |
 
 Comando de inspeção executado na raiz do repositório, sem carregar peers nem abrir rede:
 

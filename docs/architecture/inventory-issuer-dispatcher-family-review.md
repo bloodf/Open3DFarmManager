@@ -12,11 +12,11 @@ for it.
 
 ## Scope
 
-| Unit                          | Commit     | Source                                                    | Owned test                                       |
-| ----------------------------- | ---------- | --------------------------------------------------------- | ------------------------------------------------ |
-| Inventory attestation issuer  | `cad00751` | `apps/farm/server/utils/spool-read-attestation-issuer.ts`  | `tests/unit/spool-read-attestation-issuer.test.ts` |
-| Inventory read dispatcher     | `a9b9dbbe` | `packages/connector/src/webrtc/inventory-read-dispatcher.ts` | `tests/unit/inventory-read-dispatcher.test.ts`  |
-| Connector purpose key source  | `22895e17` | `packages/connector/src/webrtc/inventory-purpose-key-source.ts` | `tests/unit/inventory-purpose-key-source.test.ts` |
+| Unit                         | Commit     | Source                                                          | Owned test                                         |
+| ---------------------------- | ---------- | --------------------------------------------------------------- | -------------------------------------------------- |
+| Inventory attestation issuer | `cad00751` | `apps/farm/server/utils/spool-read-attestation-issuer.ts`       | `tests/unit/spool-read-attestation-issuer.test.ts` |
+| Inventory read dispatcher    | `a9b9dbbe` | `packages/connector/src/webrtc/inventory-read-dispatcher.ts`    | `tests/unit/inventory-read-dispatcher.test.ts`     |
+| Connector purpose key source | `22895e17` | `packages/connector/src/webrtc/inventory-purpose-key-source.ts` | `tests/unit/inventory-purpose-key-source.test.ts`  |
 
 All three commits add new files only. Each in-scope file is byte-identical to its commit at
 the reviewed head (`ae499752`, `fb4715c6`, `1ee141e1`); no later commit touches them.

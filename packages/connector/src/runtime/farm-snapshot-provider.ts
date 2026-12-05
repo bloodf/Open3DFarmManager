@@ -366,6 +366,13 @@ export function createFarmSnapshotSource(input: {
         printer.materials = material.materials
         until = Math.min(until, material.observedAtMonoMs + 5000)
       }
+      // Literal RFID evidence stays local, including when materials came from
+      // the stamped printer fields rather than the separate observation.
+      if (printer.materials) {
+        printer.materials = printer.materials.map(
+          ({ rfidEvidence: _localEvidence, ...material }) => material,
+        )
+      }
       printers.push(
         PrinterState.parse({
           ...printer,

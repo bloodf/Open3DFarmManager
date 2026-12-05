@@ -7,12 +7,14 @@ import type { SpoolItem } from './spool-library-types.ts'
 import type { SpoolSummary } from '../../../../packages/farm-protocol/src/inventory.ts'
 import type { ActiveSpool } from '../../../../packages/farm-protocol/src/status.ts'
 import {
+  observationAge,
   spoolInventoryStale,
   type FarmRow,
   type FarmSpoolObservation,
 } from './farm-view.ts'
 import { safeReadStored } from './spool-form-state.ts'
 import { readConfirmedSpools } from './confirmed-spool-storage.ts'
+import { clockNotBefore } from './farm-control.ts'
 
 export function activeSpoolStorageKey(farmId: string, printerKey: string) {
   return `openfarm.active-spool.${farmId}.${printerKey}`
@@ -72,6 +74,8 @@ export function activeSlotSpools({
     row.connection !== 'authenticated' ||
     !row.observation ||
     row.observation.historical ||
+    observationAge(row.observation, clockNotBefore(row.observation, now))
+      .stale ||
     moonrakerManagesSpool(row)
   )
     return []
@@ -116,25 +120,27 @@ export function activeSlotSpools({
         ? confirmed.slots
         : {})
   return Object.entries(selections).map(([slot, spoolId]) => {
-    const spool = byId.get(spoolId)
     const binding =
       confirmed.kind === 'confirmed'
         ? confirmed.envelope.slots[slot]
         : undefined
-    const amount =
+    const candidate = byId.get(spoolId)
+    const eligible =
       binding?.spoolId === spoolId &&
       binding.serviceId === current?.inventory?.serviceId &&
       counts.get(spoolId) === 1 &&
-      !spool?.archived
-        ? spool?.remainingGrams
-        : undefined
+      candidate !== undefined &&
+      !candidate.archived
+    const spool = eligible ? candidate : undefined
+    const amount = spool?.remainingGrams
     return {
       slot,
       spoolId,
       name: spool?.name ?? undefined,
       material: spool?.material ?? undefined,
       colorHex: spool?.colorHex ?? undefined,
-      remainingPercent: spool?.remainingPercent,
+      // A percentage cannot turn an unknown inventory amount into a known one.
+      remainingPercent: amount != null ? spool?.remainingPercent : undefined,
       ...(amount != null ? { remainingGrams: amount } : {}),
     }
   })

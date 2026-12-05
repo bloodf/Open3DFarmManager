@@ -328,6 +328,7 @@ export function prepareU1Gcode(
     if (at >= 0)
       for (let i = lines.length - 1; i > at; i--)
         if (
+          (/^[DdBb \t]/.test(lines[i]!) || /^(?:G28|g28)/.test(lines[i]!)) &&
           /^\s*(G28\b[^;]*\bZ|DETECT_BED_PLATE\b|BED_MESH_CALIBRATE\b)/i.test(
             lines[i]!,
           ) &&

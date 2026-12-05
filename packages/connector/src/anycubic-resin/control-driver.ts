@@ -95,6 +95,7 @@ export function openFixedPhotonResinControl(input: {
   let sentMono = 0
   let prepared = false
   let attempted = false
+  let guardedAttempt = false
   let cancelled = false
   let stopped = false
   let poll: ReturnType<typeof setInterval> | undefined
@@ -195,7 +196,47 @@ export function openFixedPhotonResinControl(input: {
     return { acknowledged: true }
   }
 
+  async function prepareSend(
+    action: ExtendedControlAction,
+    request: Parameters<NonNullable<PauseDriver['guardedExecute']>>[2],
+  ) {
+    if (attempted) throw failure()
+    const qualified = photonResinWriteQualified(
+      'print-stop',
+      local!.model,
+      input.photonResinQualifiedWrites,
+    )
+    if (action !== 'cancel' || !qualified)
+      throw photonResinRefusalError(action, qualified)
+    if (
+      !prepared ||
+      request.binding !== input.binding ||
+      request.signal.aborted ||
+      !current()
+    )
+      throw refuse()
+    const job = photonResinStatus(session!.state(), Date.now()).stoppableJob
+    if (!job) throw photonResinRefusalError(action, qualified)
+    attempted = true
+    guardedAttempt = true
+    const operation = await session!.prepareStop(job.filename)
+    sentMono = input.clock.monotonicNow()
+    return Object.freeze({
+      send: operation.send,
+      async waitForAcknowledgement() {
+        const result = await operation.waitForAcknowledgement()
+        if (result.outcome !== 'confirmed') throw new Error(result.reason)
+        cancelled = true
+        observe()
+        return { acknowledged: true }
+      },
+    })
+  }
+
   const driver: PauseDriver = {
+    guardedExecute: (action, _args, request) => prepareSend(action, request),
+    guardedPauseOnce: (request) =>
+      prepareSend(request.action ?? 'pause', request),
     execute: (action, _args, request) => send(action, request),
     pauseOnce: (request) => send(request.action ?? 'pause', request),
     async waitForPaused(request) {
@@ -227,6 +268,7 @@ export function openFixedPhotonResinControl(input: {
     },
     async close() {
       stop()
+      if (guardedAttempt) await session.close()
     },
   }
 }

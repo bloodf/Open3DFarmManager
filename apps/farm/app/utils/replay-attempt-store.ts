@@ -114,7 +114,7 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
   }
   async function transact<T>(
     contextInput: ReplayContext,
-    update: (rows: Row[], store: IDBObjectStore) => T,
+    update: (rows: Row[], store: IDBObjectStore, context: ReplayContext) => T,
   ): Promise<T> {
     const context = ReplayContext.parse(contextInput)
     const db = await open()
@@ -131,6 +131,8 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
         tx.oncomplete = () => resolve(result)
         request.onsuccess = () => {
           try {
+            if (!same(ReplayContext.parse(contextInput), context))
+              throw failure()
             const values: unknown = request.result
             if (!Array.isArray(values) || values.length > 1000) throw failure()
             const rows = values.map(parseRow)
@@ -146,7 +148,7 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
               )
             )
               throw failure()
-            result = update(rows, store)
+            result = update(rows, store, context)
           } catch {
             tx.abort()
           }
@@ -188,9 +190,11 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
       context: ReplayContext,
     ): Promise<ReplayAttemptLoad> {
       try {
-        return await transact(context, (rows) => ({
+        return await transact(context, (rows, _store, capturedContext) => ({
           status: 'available' as const,
-          records: rows.filter((row) => same(row.prepared.context, context)),
+          records: rows.filter((row) =>
+            same(row.prepared.context, capturedContext),
+          ),
         }))
       } catch {
         return { status: 'unavailable' }
@@ -201,12 +205,13 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
       attempt: ReplayAttemptRef,
       input: ReplayOutcomeEvidence,
     ): Promise<void> {
+      const capturedAttempt = ReplayAttemptRef.parse(attempt)
       const evidence = ReplayOutcomeEvidence.parse(input)
-      await transact(context, (rows, store) => {
+      await transact(context, (rows, store, capturedContext) => {
         const row = rows.find(
           (value) =>
-            same(value.prepared.attempt, attempt) &&
-            same(value.prepared.context, context),
+            same(value.prepared.attempt, capturedAttempt) &&
+            same(value.prepared.context, capturedContext),
         )
         if (!row || (row.evidence && !same(row.evidence, evidence)))
           throw failure()
@@ -219,11 +224,11 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
       input: ReplayInspectionReceipt,
     ): Promise<void> {
       const receipt = ReplayInspectionReceipt.parse(input)
-      await transact(context, (rows, store) => {
+      await transact(context, (rows, store, capturedContext) => {
         const row = rows.find(
           (value) =>
             same(value.prepared.attempt, receipt.attempt) &&
-            same(value.prepared.context, context),
+            same(value.prepared.context, capturedContext),
         )
         if (!row || (row.receipt && !same(row.receipt, receipt)))
           throw failure()

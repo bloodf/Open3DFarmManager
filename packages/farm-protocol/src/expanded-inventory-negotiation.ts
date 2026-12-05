@@ -146,6 +146,32 @@ export type NegotiatedSignallingServerFrame = z.infer<
   typeof NegotiatedSignallingServerFrame
 >
 
+/** Server-side admission of a recognized carrier. It never grants a role or a
+ * row: it only decides whether an expected refusal answers with one bounded
+ * `rtc.inventory-unavailable` control or is refused without any new bytes. */
+export type ExpandedInventoryCarrierDecision = 'unavailable' | 'silent'
+
+export function expandedInventoryCarrierDecision(input: {
+  readonly role: 'browser' | 'connector'
+  readonly support: ExpandedInventoryNegotiationState
+  readonly transportId: string | null
+  readonly control: ExpandedInventoryClientControl
+  readonly latched: boolean
+}): ExpandedInventoryCarrierDecision {
+  // A machine cannot act as a browser and a browser cannot prove a service.
+  const permitted =
+    input.role === 'browser'
+      ? 'browser.inventory-request'
+      : 'connector.inventory-service-proof'
+  return input.support === 'support-known' &&
+    input.transportId !== null &&
+    input.control.transport_id === input.transportId &&
+    input.control.t === permitted &&
+    !input.latched
+    ? 'unavailable'
+    : 'silent'
+}
+
 export function decodeNegotiatedSignallingClientFrame(
   wire: unknown,
 ): NegotiatedSignallingClientFrame {

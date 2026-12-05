@@ -31,6 +31,7 @@ import {
   ExpandedInventoryClientControl,
   decodeNegotiatedSignallingClientFrame,
   encodeExpandedInventoryServerFrame,
+  expandedInventoryCarrierDecision,
   type ExpandedInventoryEndpointSupport,
 } from '../../../../packages/farm-protocol/src/expanded-inventory-negotiation.ts'
 import {
@@ -634,10 +635,14 @@ export class SignallingRuntime {
         native.port.terminate()
         return
       }
-      // The actual native upgrade must have selected and echoed this attempt's
-      // own token. Never accept a GET, a header boolean or another socket.
+      // An opt-in attempt must be the token the native upgrade actually
+      // selected and echoed. Never accept a GET, a header boolean or another
+      // socket. Legacy attempts keep their unchanged strict boundary behaviour.
       const selected = selectedSignallingProtocol(peer)
-      if (selected !== connection.offeredProtocol) {
+      if (
+        connection.offeredProtocol === EXPANDED_INVENTORY_SIGNALLING_PROTOCOL &&
+        selected !== EXPANDED_INVENTORY_SIGNALLING_PROTOCOL
+      ) {
         native.port.terminate()
         this.#close(connection)
         return
@@ -860,33 +865,29 @@ export class SignallingRuntime {
           ? state.handle
           : null
     const description = handle?.describe() ?? null
-    // A machine cannot act as a browser and a browser cannot prove a service.
-    const permitted =
-      state.kind === 'browser.active'
-        ? 'browser.inventory-request'
-        : 'connector.inventory-service-proof'
+    const decision = expandedInventoryCarrierDecision({
+      role: state.kind === 'browser.active' ? 'browser' : 'connector',
+      support:
+        description?.mode === 'read-only' &&
+        description.expandedInventorySupport
+          ? 'support-known'
+          : 'unsupported',
+      transportId: description?.transportId ?? null,
+      control,
+      latched: connection.expandedInventoryRefused,
+    })
     // Out-of-state and duplicate carriers are refused without any new bytes.
-    if (
-      !description ||
-      description.mode !== 'read-only' ||
-      !description.expandedInventorySupport ||
-      control.transport_id !== description.transportId ||
-      control.t !== permitted ||
-      connection.expandedInventoryRefused
-    ) {
-      connection.expandedInventoryRefused = true
-      return
-    }
     connection.expandedInventoryRefused = true
-    this.#wire(
-      connection,
-      encodeExpandedInventoryServerFrame({
-        v: 1,
-        t: 'rtc.inventory-unavailable',
-        transport_id: description.transportId,
-        reason: 'unavailable',
-      }),
-    )
+    if (decision === 'unavailable' && description)
+      this.#wire(
+        connection,
+        encodeExpandedInventoryServerFrame({
+          v: 1,
+          t: 'rtc.inventory-unavailable',
+          transport_id: description.transportId,
+          reason: 'unavailable',
+        }),
+      )
   }
   async #process(connection: Connection, wire: string): Promise<void> {
     if (!this.#owned(connection)) return

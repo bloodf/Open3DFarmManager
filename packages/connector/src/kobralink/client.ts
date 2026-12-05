@@ -192,11 +192,15 @@ export function createKobraLinkClient(options: KobraLinkOptions) {
     )
     pending.add(settled)
   }
-  function retainCleanup(start: () => Promise<void>) {
+  function retainCleanup(start: () => Promise<void>, signal: AbortSignal) {
+    // Snapshot before cancellation: a later abort must not mask an unrelated failure.
+    // Only this request's exact abort reason is expected; drain still joins the work.
+    const ownedAbort = signal.aborted ? { reason: signal.reason } : undefined
     const work = Promise.withResolvers<void>()
     retain(
       work.promise.catch((error: unknown) => {
-        cleanupFailure ??= { error }
+        if (!ownedAbort || error !== ownedAbort.reason)
+          cleanupFailure ??= { error }
       }),
     )
     try {
@@ -324,7 +328,7 @@ export function createKobraLinkClient(options: KobraLinkOptions) {
       const cancel = () => {
         if (!cancelling) {
           cancelling = true
-          retainCleanup(() => reader.cancel())
+          retainCleanup(() => reader.cancel(), controller.signal)
         }
       }
       controller.signal.addEventListener('abort', cancel, { once: true })
@@ -360,7 +364,8 @@ export function createKobraLinkClient(options: KobraLinkOptions) {
         return await readResponse(response)
       } finally {
         const body = response.body
-        if (body && !response.bodyUsed) retainCleanup(() => body.cancel())
+        if (body && !response.bodyUsed)
+          retainCleanup(() => body.cancel(), controller.signal)
       }
     })
     // The caller deadline can settle before fetch or a response body stops.

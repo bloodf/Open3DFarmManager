@@ -24,14 +24,14 @@ marked closed on a blanket basis, and no hardware, drain or manufacturer qualifi
 
 ## 1. Verdict summary
 
-| Unit      | Finding                                                          | Original severity | Verdict at `63dfbe25`                                 |
-| --------- | ---------------------------------------------------------------- | ----------------- | ----------------------------------------------------- |
-| Resin     | F2 — publish callback deferred to `drain` hangs close            | High              | **Closed** in source                                  |
-| HALOT     | F1 — cancel confirmed with no observable transition              | High (latent)     | **Closed** in source; one qualification precondition  |
-| Inventory | F1 — Connector never answers the service challenge               | High              | **Closed** in source                                  |
-| Inventory | F2 — dispatcher mount can never authenticate an observation      | High              | **Closed** in source                                  |
-| KobraLink | F0 — abort during body read makes close reject, wedging the slot | High              | **Open** — `3ad6e607` removes the hang, not the wedge |
-| Phrozen   | F1 — failed prepare becomes a failed close                       | High (latent)     | **Open** — `3ad6e607` changes the symptom only        |
+| Unit      | Finding                                                          | Original severity | Verdict at `63dfbe25`                                                       |
+| --------- | ---------------------------------------------------------------- | ----------------- | --------------------------------------------------------------------------- |
+| Resin     | F2 — publish callback deferred to `drain` hangs close            | High              | **Closed** in source                                                        |
+| HALOT     | F1 — cancel confirmed with no observable transition              | High (latent)     | **Closed** in source; one qualification precondition                        |
+| Inventory | F1 — Connector never answers the service challenge               | High              | **Closed** in source                                                        |
+| Inventory | F2 — dispatcher mount can never authenticate an observation      | High              | **Closed** in source                                                        |
+| KobraLink | F0 — abort during body read makes close reject, wedging the slot | High              | **Closed** — owned abort cancellation is distinguished from cleanup failure |
+| Phrozen   | F1 — failed prepare becomes a failed close                       | High (latent)     | **Open** — `3ad6e607` changes the symptom only                              |
 
 Two HIGH findings remain open. Both need a driver-side change; the shared dispatcher fix cannot close them because it
 deliberately retains the assignment slot after any close failure.
@@ -155,31 +155,23 @@ terminates unknown and retains its assignment slot_, which expects the next disp
 and `settled` to reject. Any later command for that assignment is refused `busy` at `pause-dispatcher.ts:635-636` until
 the process restarts.
 
-### KobraLink F0 — open
+### KobraLink F0 — closed
 
-What `3ad6e607` fixed: the result no longer hangs; it terminates `outcome-unknown`, the work settles and `settled`
-rejects with the close error.
+The request client now snapshots its own request signal before starting `reader.cancel()` or untouched
+`body.cancel()`. A rejection is expected only when that signal was already aborted and the rejection is
+identical to its abort reason. An unrelated error, including an arbitrary `AbortError`, remains sticky;
+a later abort cannot retroactively excuse a cleanup failure.
 
-What remains: the original finding's consequence was "the printer's assignment stays busy until the process restarts".
-That is still true, now by design of the dispatcher. The trigger is unchanged because no KobraLink file changed since
-`878f8b75`:
+`drainRequests()` still awaits the real request operation and every body cleanup promise. The driver's
+`closeAttempt()` still joins transport close and retained children. No result, effect, retry, or legacy
+control semantics changed.
 
-- `packages/connector/src/kobralink/client.ts:195-211` still records the first rejected cleanup in a sticky
-  `cleanupFailure` and `drainRequests` rethrows it.
-- `client.ts:327` (`reader.cancel()` on abort) and `client.ts:363` (`body.cancel()`) still go through `retainCleanup`
-  with no exemption for a cancel that our own abort already settled.
-- `packages/connector/src/kobralink/control-driver.ts:337-354`: `closeAttempt` aborts the controller (`:341`) and
-  rejects when any task rejected.
-
-The path is enabled without a guard: the router advertises `KOBRALINK_CONTROLS` for a KobraLink binding
-(`packages/connector/src/runtime/pause-driver-router.ts:232`; the comment at `:227-228` saying KobraLink advertises
-nothing is stale). An additional effect after `3ad6e607`: a command whose effect was confirmed before close is reported
-`outcome-unknown` because `:1500-1505` overwrites the terminal on any close failure.
-
-Required fix (driver side, as originally proposed): do not record a cancel rejection that our own abort produced —
-pass `controller.signal.aborted` into `retainCleanup` at `client.ts:327` and `:363` — while keeping genuine
-transport-close and non-aborted cancel failures sticky. No changed test covers this; it needs a case where a body read
-is in progress when the abort fires.
+`tests/node/kobralink-guarded-send.test.ts` reproduces abort during active body reading and an errored late
+response. Both failed before the fix with the owned `AbortError`. The cases now prove successful close,
+no late write, journal ownership while transport or a retained writer callback remains pending, then a
+real guarded pause send after reopening the same journal. An unrelated body error after abort and the
+existing non-aborted body/transport failures still poison cleanup and retain ownership. Existing legacy
+sequential home assertions remain intact.
 
 ### Phrozen F1 — open (latent)
 
@@ -217,6 +209,13 @@ only `adapter?.close()` can make close reject.
 - No hardware, simulator, service, browser, integration, security or e2e run. No activation, no physical send, no
   retry. No drain proof or manufacturer qualification is claimed for any family.
 
+### KobraLink F0 follow-up validation
+
+The follow-up runs only the changed `tests/node/kobralink-guarded-send.test.ts` by explicit path. Repository
+lint, typecheck, and build are separate gates. Hardware, integration, security, browser, journey, and e2e
+acceptance remain deferred under the project completion rule. Bounded Gortex navigation was attempted;
+the query did not provide usable navigation, so work used bounded text searches without indexing.
+
 ## 5. Phrozen F1 follow-up
 
-The follow-up fix waits for opening to settle without treating its already reported failure as a close failure. It still awaits adapter close and preserves adapter-close and retained writer/drain failures. The changed `tests/node/phrozen-prepared-send.test.ts` covers a rejected identity check followed by a successful close and a later successful preparation, alongside the existing transport-close and retained-drain failure cases. The qualification list remains empty and no manufacturer qualification or activation is claimed. The verdicts above describe the earlier reviewed commit; KobraLink F0 remains open in that review.
+The follow-up fix waits for opening to settle without treating its already reported failure as a close failure. It still awaits adapter close and preserves adapter-close and retained writer/drain failures. The changed `tests/node/phrozen-prepared-send.test.ts` covers a rejected identity check followed by a successful close and a later successful preparation, alongside the existing transport-close and retained-drain failure cases. The qualification list remains empty and no manufacturer qualification or activation is claimed. The Phrozen verdict above describes the earlier reviewed commit; the KobraLink F0 follow-up closure is recorded above.

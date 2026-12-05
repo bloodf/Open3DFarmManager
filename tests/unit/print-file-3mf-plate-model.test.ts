@@ -828,6 +828,127 @@ describe('readPlateModel: budgets and cancellation', () => {
     plateNumber = 2,
   ) => refusal(twoPlateFiles(), plateNumber, { limits })
 
+  function repeatedComponents(copies: number, builds: number): Files {
+    return withFile(
+      fourPlateFiles(),
+      '3D/3dmodel.model',
+      model(
+        box(1, [0, 0, 0], [10, 10, 1]) +
+          `<object id="2" type="model"><components>${'<component objectid="1"/>'.repeat(copies)}</components></object>`,
+        Array.from({ length: builds }, (_, n) =>
+          item(2, '1 0 0 0 1 0 0 0 1 250 -200 2', n),
+        ).join(''),
+      ),
+    )
+  }
+
+  it('rejects repeated expansion at a lowered transformed budget', async () => {
+    expect(
+      await refusal(repeatedComponents(20, 20), 4, {
+        limits: { maxVertices: 16 },
+      }),
+    ).toBe('limit-exceeded')
+  })
+
+  it('can cancel while counting repeated component expansion', async () => {
+    // The small XML has fewer than 65,536 tokens. Repeated build references
+    // cross the traversal checkpoint before any instance matrices are allocated.
+    const controller = new AbortController()
+    const real = globalThis.setTimeout
+    const yields = vi
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation((handler, timeout) => {
+        controller.abort()
+        return real(handler, timeout)
+      })
+    expect(
+      await read(repeatedComponents(1000, 100), 4, {
+        signal: controller.signal,
+      }),
+    ).toMatchObject({ ok: false, code: 'cancelled' })
+    expect(yields).toHaveBeenCalledTimes(1)
+  })
+
+  it('validates unused component edges after all parts are available', async () => {
+    const fixture = (components: string) =>
+      withFile(
+        fourPlateFiles(),
+        '3D/3dmodel.model',
+        model(
+          box(1, [0, 0, 0], [30, 10, 4]) + components,
+          item(1, '1 0 0 0 1 0 0 0 1 250 -200 2', 0),
+        ),
+      )
+    expect(
+      await refusal(
+        fixture(
+          '<object id="2" type="model"><components><component objectid="999"/></components></object>',
+        ),
+        4,
+      ),
+    ).toBe('missing-reference')
+    expect(
+      await refusal(
+        fixture(
+          '<object id="2" type="model"><components><component objectid="3"/></components></object><object id="3" type="model"><components><component objectid="1"/></components></object>',
+        ),
+        4,
+      ),
+    ).toBe('unsupported-component')
+    // The existing production-part fixture is a forward edge from the root.
+    expect((await read(twoPlateFiles(), 1)).ok).toBe(true)
+  })
+
+  it('bounds exclusion lists and validates even their last coordinate', async () => {
+    const fixture = (points: string[]) =>
+      withFile(
+        fourPlateFiles(),
+        'Metadata/project_settings.config',
+        project({ bed_exclude_area: points }),
+      )
+    expect(
+      await refusal(fixture(['0x0', '1x1', '2x2', '3x3']), 4, {
+        limits: { maxVertices: 3 },
+      }),
+    ).toBe('limit-exceeded')
+    expect(await refusal(fixture(['0x0', '1x1', 'invalid']), 4)).toBe(
+      'unsupported-bed',
+    )
+    const points = Array.from({ length: 150_000 }, () => '0x0')
+    points[149_999] = '20x15'
+    const result = await read(fixture(points), 4)
+    expect(result.ok).toBe(true)
+    if (result.ok)
+      expect(result.model.blockedMm).toEqual([
+        { minX: 0, minY: 0, maxX: 20, maxY: 15 },
+      ])
+    points[149_999] = 'invalid'
+    expect(await refusal(fixture(points), 4)).toBe('unsupported-bed')
+  })
+
+  it('can cancel during exclusion coordinate traversal', async () => {
+    const files = withFile(
+      fourPlateFiles(),
+      'Metadata/project_settings.config',
+      project({
+        bed_exclude_area: Array.from({ length: 70_000 }, () => '0x0'),
+      }),
+    )
+    const controller = new AbortController()
+    const real = globalThis.setTimeout
+    const yields = vi
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation((handler, timeout) => {
+        controller.abort()
+        return real(handler, timeout)
+      })
+    expect(await read(files, 4, { signal: controller.signal })).toMatchObject({
+      ok: false,
+      code: 'cancelled',
+    })
+    expect(yields).toHaveBeenCalledTimes(1)
+  })
+
   it('enforces every lowered budget', async () => {
     expect(await limit({ maxPartBytes: 100 })).toBe('limit-exceeded')
     expect(await limit({ maxModelParts: 1 })).toBe('limit-exceeded')

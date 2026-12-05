@@ -110,7 +110,7 @@ function project({
     row: currentRow,
     inventory,
     now,
-    assignments,
+    ...(assignments === undefined ? {} : { assignments }),
   })
   const info = liveReplayIndex(
     [currentRow],
@@ -219,7 +219,12 @@ it.each([
   if (scenario === 'multiple-inventories') items = [item, stock(500)]
   if (scenario === 'missing-spool') inventory.spools = []
   if (scenario === 'invalid-storage') data.set(key, 'invalid')
-  expectUntrusted(project({ inventory: items, assignments }))
+  expectUntrusted(
+    project({
+      inventory: items,
+      ...(assignments === undefined ? {} : { assignments }),
+    }),
+  )
 })
 
 it.each(['farmId', 'printerKey', 'assignmentId', 'agentId'] as const)(

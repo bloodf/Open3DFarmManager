@@ -824,7 +824,7 @@ async function transport(options: {
           await crypto.subtle.sign(
             'Ed25519',
             connectorKey.privateKey,
-            credentialProofPayload(attached.challenge),
+            new Uint8Array(credentialProofPayload(attached.challenge)),
           ),
         ),
       ),
@@ -942,8 +942,8 @@ test('no support control without both opt-in selections and the exact header val
     { browser: optIn(false), connector: legacy(true) },
     { browser: optIn(false), connector: optIn(false) },
     { browser: legacy(false), connector: legacy(true) },
-    { browser: undefined, connector: optIn(true) },
-    { browser: optIn(false), connector: undefined },
+    { connector: optIn(true) },
+    { browser: optIn(false) },
   ]) {
     const { coordinator, browserEndpoint, connectorEndpoint } =
       await transport(options)

@@ -7,6 +7,7 @@ import {
   createQidiCollection,
   type QidiObservation,
 } from '../../packages/connector/src/runtime/qidi-collection.ts'
+import { PrinterState } from '../../packages/farm-protocol/src/state.ts'
 import { startQidiSimulator } from '../../packages/sim-tools/src/qidi-simulator.ts'
 import fixture from '../fixtures/qidi/moonraker.json'
 import { qidiVariant } from '../fixtures/qidi/variants.ts'
@@ -119,6 +120,120 @@ test('collects, withdraws failed sources, and recovers in new read-only epochs',
     await rm(directory, { recursive: true, force: true })
   }
 }, 20_000)
+
+test('projects the qualified print error message and keeps it absent otherwise', async () => {
+  const info = structuredClone(fixture.info)
+  const state = structuredClone(fixture.state) as unknown as {
+    result: { status: Record<string, Record<string, unknown>> }
+  }
+  // The literal case from the committed evidence: an error state, the
+  // printer's own text and SD progress 0.25.
+  state.result.status.print_stats.state = 'error'
+  const simulator = await startQidiSimulator({
+    ...fixture,
+    info,
+    state,
+    snapshot: new Uint8Array(),
+  })
+  const directory = await mkdtemp(join(tmpdir(), 'qidi-message-'))
+  const controller = new AbortController()
+  let done: Promise<void> | undefined
+  try {
+    const { origin } = simulator
+    const credentialFile = join(directory, 'qidi-fixture-credential.json')
+    await writeFile(
+      credentialFile,
+      JSON.stringify({ origin, secret: 'fixture-key' }),
+      { mode: 0o600 },
+    )
+    const binding = {
+      family: 'qidi',
+      printerKey: 'sim-qidi',
+      origin,
+      simulated: false,
+      expect: {
+        model: 'Q1 Pro',
+        firmware: '4.4.24',
+        moonrakerVersion: 'v0.8.0',
+      },
+      auth: { kind: 'api-key', credentialFile },
+    }
+    // One message per poll: the literal error first, then every input that
+    // must leave the field absent, then the lengths the protocol accepts.
+    const cases: readonly { message: unknown; statusMessage?: string }[] = [
+      { message: 'literal error', statusMessage: 'literal error' },
+      { message: undefined },
+      { message: null },
+      { message: { detail: 'must not serialize' } },
+      { message: 'x'.repeat(257) },
+      { message: 'x'.repeat(256), statusMessage: 'x'.repeat(256) },
+      { message: 'x'.repeat(129), statusMessage: 'x'.repeat(129) },
+    ]
+    const setMessage = (value: unknown) => {
+      const { message: _message, ...rest } = state.result.status.print_stats
+      state.result.status.print_stats =
+        value === undefined ? rest : { ...rest, message: value }
+    }
+    const observations: QidiObservation[] = []
+    const withdrawn: number[] = []
+    setMessage(cases[0]!.message)
+    done = createQidiCollection({
+      binding,
+      allowedOrigins: [origin],
+      signal: controller.signal,
+      timeoutMs: 500,
+      onObservation: (value) => {
+        observations.push(value)
+        // The next poll reads the next message. Setting it here keeps every
+        // poll bound to its own message.
+        setMessage(cases[observations.length]?.message)
+      },
+      onUnavailable: (epoch) => withdrawn.push(epoch),
+    }).done
+    await vi.waitFor(
+      () => expect(observations.length).toBeGreaterThanOrEqual(cases.length),
+      { timeout: 20_000 },
+    )
+    // An unusable message never withdraws the source.
+    expect(withdrawn).toEqual([])
+    for (const [index, testCase] of cases.entries()) {
+      const observation = observations[index]!
+      const printer = observation.printer
+      expect(printer).toMatchObject({
+        printerKey: 'sim-qidi',
+        state: 'error',
+        progress: 0.25,
+        identity: { vendor: 'Qidi' },
+        statusReason: 'qidi-unqualified',
+      })
+      // The message rides the state observation, so it claims no freshness
+      // stamp of its own and never invalidates the observation.
+      expect(observation.fieldObservedAtMonoMs.qidi).not.toHaveProperty(
+        'statusMessage',
+      )
+      // The snapshot provider parses the printer with this schema before it
+      // publishes the message, so the collector must not widen it.
+      const parsed = PrinterState.safeParse(printer)
+      expect(parsed.success).toBe(true)
+      const published = parsed.success ? parsed.data.statusMessage : undefined
+      if (testCase.statusMessage === undefined) {
+        expect(printer).not.toHaveProperty('statusMessage')
+        expect(published).toBeUndefined()
+      } else {
+        expect(printer.statusMessage).toBe(testCase.statusMessage)
+        expect(published).toBe(testCase.statusMessage)
+      }
+    }
+    // The next snapshot without a message does not revive the historical one.
+    expect(observations[0]?.printer.statusMessage).toBe('literal error')
+    expect(observations[1]?.printer).not.toHaveProperty('statusMessage')
+  } finally {
+    controller.abort()
+    await done
+    await simulator.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 30_000)
 
 test('requires an explicitly allowed canonical local IP origin', () => {
   const origin = 'http://127.0.0.1:7125'

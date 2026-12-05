@@ -14,15 +14,15 @@ It does not contain the fix. All fix evidence below comes from `git show` and
 
 Paths are relative to the repository. Line numbers below refer to these blobs.
 
-| Path | Blob |
-| --- | --- |
-| `apps/farm/app/utils/library-mesh-selection.ts` | `e5fabe9fb8e69d2116a475c82a0465c7d75f08a1` |
-| `apps/farm/app/components/library/LibraryMeshSelection.vue` | `f4475e776177f3e3257668dd0e2ba8ca47fcfe41` |
+| Path                                                         | Blob                                       |
+| ------------------------------------------------------------ | ------------------------------------------ |
+| `apps/farm/app/utils/library-mesh-selection.ts`              | `e5fabe9fb8e69d2116a475c82a0465c7d75f08a1` |
+| `apps/farm/app/components/library/LibraryMeshSelection.vue`  | `f4475e776177f3e3257668dd0e2ba8ca47fcfe41` |
 | `apps/farm/app/components/library/LibraryMeshProjection.vue` | `4e97e855dc7652e4a4d880383be991887c4f83c9` |
-| `apps/farm/app/components/library/LibraryMeshFaceList.vue` | `d28399fcda2956feffcbb80da9213df1e558bf8c` |
-| `apps/farm/app/components/library/LibraryDetail.vue` | `2d6fa7de431c20c38e11862afa6b3dde87cf5064` |
-| `packages/shared/src/print-file/library-mesh-selection.ts` | `da872c665488306af2d7579439d9082c9955a097` |
-| `tests/unit/library-mesh-selection.test.ts` | `ec3b2a8d74e0de89841addb321d7062e9c8f7368` |
+| `apps/farm/app/components/library/LibraryMeshFaceList.vue`   | `d28399fcda2956feffcbb80da9213df1e558bf8c` |
+| `apps/farm/app/components/library/LibraryDetail.vue`         | `2d6fa7de431c20c38e11862afa6b3dde87cf5064` |
+| `packages/shared/src/print-file/library-mesh-selection.ts`   | `da872c665488306af2d7579439d9082c9955a097` |
+| `tests/unit/library-mesh-selection.test.ts`                  | `ec3b2a8d74e0de89841addb321d7062e9c8f7368` |
 
 ## P2: finite inputs overflowing display calculations
 
@@ -145,6 +145,8 @@ build output or worktree was created. No existing resource was removed.
 The small task ledger remains outside the repository as review evidence.
 Final disk availability was approximately 195 GiB. No cleanup was blocked.
 
-The local Prettier executable was absent, so the Markdown formatting check was
-unavailable. No dependency was installed. The owned document passed whitespace
-validation with `git diff --no-index --check /dev/null` against its exact path.
+The checkout-local Prettier executable was absent during the initial review.
+The subsequent gate rejected Markdown formatting in this document; typecheck
+and build passed for that gate revision. The existing shared Prettier installation
+then formatted and checked only this document successfully. No dependency was
+installed and no test was rerun. The correction also passed `git diff --check`.

@@ -13,7 +13,7 @@
     "@adonisjs/hash": "10.1.1",
     "@open3dfarmmanager/farm-protocol": "*",
     "@open3dfarmmanager/shared": "*",
-    "jose": "6.2.19",
+    "jose": "6.3.0",
     "nuxt": "4.7.1",
     "ofetch": "1.5.1",
     "openid-client": "6.9.1",

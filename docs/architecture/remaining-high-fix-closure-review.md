@@ -215,3 +215,7 @@ The follow-up runs only the changed `tests/node/kobralink-guarded-send.test.ts` 
 lint, typecheck, and build are separate gates. Hardware, integration, security, browser, journey, and e2e
 acceptance remain deferred under the project completion rule. Bounded Gortex navigation was attempted;
 the query did not provide usable navigation, so work used bounded text searches without indexing.
+
+## 5. Phrozen F1 follow-up
+
+The follow-up fix waits for opening to settle without treating its already reported failure as a close failure. It still awaits adapter close and preserves adapter-close and retained writer/drain failures. The changed `tests/node/phrozen-prepared-send.test.ts` covers a rejected identity check followed by a successful close and a later successful preparation, alongside the existing transport-close and retained-drain failure cases. The qualification list remains empty and no manufacturer qualification or activation is claimed. The Phrozen verdict above describes the earlier reviewed commit; the KobraLink F0 follow-up closure is recorded above.

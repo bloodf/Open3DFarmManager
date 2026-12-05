@@ -4,6 +4,8 @@ import { resolveCrealityEndpoint } from '../discovery/creality.ts'
 
 export interface CrealityTelemetry {
   state?: 'idle' | 'printing' | 'paused' | 'error'
+  /** Internal stock terminal evidence; device errors alone never set this. */
+  jobPhase?: 'completed' | 'failed' | 'cancelled'
   nozzleTemp?: number
   nozzleTarget?: number
   bedTemp?: number
@@ -51,10 +53,44 @@ function decodeCrealityFields(
   data: Record<string, unknown>,
 ): CrealityTelemetry | undefined {
   const result: CrealityTelemetry = {}
-  const states = ['idle', 'printing', 'paused'] as const
-  if (typeof data.state === 'number' && states[data.state] !== undefined)
-    result.state = states[data.state]!
-  if (typeof data.err === 'number' && data.err !== 0) result.state = 'error'
+  // CrealityPrint 6262848e: applyDeviceData copies i.state unchanged;
+  // setDataFromOldPrinter also copies state before deriving deviceState.
+  // See docs/compatibility/status-reference-creality.md for the pinned trace.
+  switch (data.state) {
+    case 0:
+      result.state = 'idle'
+      break
+    case 1:
+      result.state = 'printing'
+      break
+    case 2:
+      result.state = 'idle'
+      result.jobPhase = 'completed'
+      break
+    case 3:
+      result.state = 'error'
+      result.jobPhase = 'failed'
+      break
+    case 4:
+      result.state = 'idle'
+      result.jobPhase = 'cancelled'
+      break
+    case 5:
+      result.state = 'paused'
+      break
+  }
+  const nonzeroError = (value: unknown) =>
+    typeof value === 'number' && Number.isFinite(value) && value !== 0
+  const error = data.err
+  if (
+    nonzeroError(error) ||
+    (error !== null &&
+      typeof error === 'object' &&
+      !Array.isArray(error) &&
+      (('errcode' in error && nonzeroError(error.errcode)) ||
+        ('key' in error && nonzeroError(error.key))))
+  )
+    result.state = 'error'
   for (const [source, target, max] of [
     ['nozzleTemp', 'nozzleTemp', 500],
     ['nozzleTemp2', 'nozzleTarget', 500],

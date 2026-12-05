@@ -13,6 +13,26 @@ type WebSocket = InstanceType<typeof WebSocket>
 type Inventory = Awaited<
   ReturnType<ReturnType<typeof createBoundedSpoolmanReader>>
 >
+type Immutable<T> = T extends object
+  ? { readonly [K in keyof T]: Immutable<T[K]> }
+  : T
+type Qualified = Extract<
+  SpoolmanInventoryQualification,
+  { kind: 'observed-exhaustive' }
+>
+type Consumption = Readonly<{
+  inventory: Immutable<Inventory>
+  qualification: Qualified
+  ageMs: number
+}>
+// Private ownership operation, never a qualification factory for caller data.
+function freezeInventory<T>(value: T): T {
+  if (value !== null && typeof value === 'object') {
+    for (const child of Object.values(value)) freezeInventory(child)
+    Object.freeze(value)
+  }
+  return value
+}
 /** Local evidence only: offset pagination does not establish an atomic snapshot. */
 export type SpoolmanInventoryQualification =
   | Readonly<{ kind: 'unavailable' }>
@@ -38,7 +58,7 @@ export type SpoolmanSnapshot = Readonly<{
 /** Only the real provider carries lifecycle evidence; summary inputs remain compatible. */
 export type SpoolmanProviderSnapshot = SpoolmanSnapshot &
   Readonly<{
-    /** Resample at use; a saved callback is not a durable freshness assertion. */
+    /** Freshness indication only; this descriptor does not authenticate display rows or grant permission. */
     qualification: SpoolmanInventoryQualification
   }>
 const Event = z.object({
@@ -105,19 +125,9 @@ export function createSpoolmanProvider(input: {
   const done = new Promise<void>((resolve) => {
     finish = resolve
   })
-  function snapshot(): SpoolmanProviderSnapshot {
-    const ageMs = observedAt === null ? null : Math.max(0, now() - observedAt)
-    const savedObservation = observation
-    const value = structuredClone<SpoolmanSnapshot>({
-      kind:
-        inventory === null
-          ? 'unavailable'
-          : stale || !connected || ageMs === null || ageMs >= 30_000
-            ? 'stale'
-            : 'observed',
-      inventory,
-      ageMs,
-    })
+  function currentQualification(
+    savedObservation = observation,
+  ): SpoolmanInventoryQualification {
     function isCurrent() {
       if (!savedObservation || observation !== savedObservation) return false
       const time = now()
@@ -142,25 +152,76 @@ export function createSpoolmanProvider(input: {
         savedObservation.finishedAt >= savedObservation.startedAt
       )
     }
+    if (!savedObservation || !isCurrent())
+      return Object.freeze({ kind: 'unavailable' })
+    return Object.freeze({
+      kind: 'observed-exhaustive',
+      farmId: config.farmId,
+      serviceId: config.serviceId,
+      lifecycle,
+      ...savedObservation,
+      pagingAssumption: 'upstream-honors-requested-slices',
+      isCurrent,
+    })
+  }
+  function snapshot(): SpoolmanProviderSnapshot {
+    const ageMs = observedAt === null ? null : Math.max(0, now() - observedAt)
+    const savedObservation = observation
+    const value = structuredClone<SpoolmanSnapshot>({
+      kind:
+        inventory === null
+          ? 'unavailable'
+          : stale || !connected || ageMs === null || ageMs >= 30_000
+            ? 'stale'
+            : 'observed',
+      inventory,
+      ageMs,
+    })
     const result = {
       ...value,
       get qualification(): SpoolmanInventoryQualification {
-        if (!savedObservation || !isCurrent())
-          return Object.freeze({ kind: 'unavailable' })
-        return Object.freeze({
-          kind: 'observed-exhaustive',
-          farmId: config.farmId,
-          serviceId: config.serviceId,
-          lifecycle,
-          ...savedObservation,
-          pagingAssumption: 'upstream-honors-requested-slices',
-          isCurrent,
-        })
+        return currentQualification(savedObservation)
       },
     }
     // Local lifecycle evidence must not enter ordinary snapshot serialization.
     Object.defineProperty(result, 'qualification', { enumerable: false })
     return result
+  }
+  /** Consume complete source-owned rows. A display clone or descriptor is no proof.
+   * Results are advisory and must be discarded if invalidated during consumption.
+   * Callbacks must not perform commands or other irreversible effects.
+   */
+  function consumeCurrent<T>(
+    scope: { farmId: string; serviceId: string },
+    consumer: (value: Consumption) => Promise<T>,
+  ): Promise<T | null>
+  function consumeCurrent<T>(
+    scope: { farmId: string; serviceId: string },
+    consumer: (value: Consumption) => T,
+  ): T | null
+  function consumeCurrent<T>(
+    scope: { farmId: string; serviceId: string },
+    consumer: (value: Consumption) => T | Promise<T>,
+  ): T | null | Promise<T | null> {
+    const q = currentQualification()
+    const rows = inventory
+    if (
+      scope.farmId !== config.farmId ||
+      scope.serviceId !== config.serviceId ||
+      !rows ||
+      q.kind !== 'observed-exhaustive' ||
+      !q.isCurrent()
+    )
+      return null
+    const value = consumer({
+      inventory: rows,
+      qualification: q,
+      ageMs: Math.max(0, now() - q.finishedMonotonicMs),
+    })
+    const current = () => inventory === rows && q.isCurrent()
+    if (value instanceof Promise)
+      return value.then((result) => (current() ? result : null))
+    return current() ? value : null
   }
   function publish() {
     try {
@@ -186,7 +247,7 @@ export function createSpoolmanProvider(input: {
             const finishedMonotonicMs = now()
             const finishedAt = Date.now()
             if (closed || epoch !== generation || dirty || !connected) return
-            inventory = value
+            inventory = freezeInventory(value)
             observation = {
               startedAt,
               finishedAt,
@@ -340,5 +401,5 @@ export function createSpoolmanProvider(input: {
   input.signal.addEventListener('abort', close, { once: true })
   if (input.signal.aborted) close()
   else connect()
-  return { snapshot, close, done }
+  return { snapshot, consumeCurrent, close, done }
 }

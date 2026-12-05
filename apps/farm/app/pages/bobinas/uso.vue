@@ -65,7 +65,7 @@ const usage = createUsageQueryState({
 })
 let loadedFarm = ''
 let farmGeneration = 0
-const { result } = usage
+const { result, filterErrors } = usage
 const printers = computed(() => usage.metadata.value?.printers ?? [])
 const spools = computed(() => usage.metadata.value?.spools.items ?? [])
 const canWrite = computed(() => usage.metadata.value?.spools.canWrite ?? false)
@@ -392,7 +392,13 @@ async function submitManual() {
           </label>
           <label class="feature-field">
             Bobina
-            <select v-model="filters.spoolId">
+            <select
+              v-model="filters.spoolId"
+              :aria-invalid="!!filterErrors.spoolId"
+              :aria-describedby="
+                filterErrors.spoolId ? 'usage-spool-error' : undefined
+              "
+            >
               <option value="">Todas</option>
               <option
                 v-for="spool in spools"
@@ -402,15 +408,29 @@ async function submitManual() {
                 {{ spoolText(spool.id) }}
               </option>
             </select>
+            <span
+              v-if="filterErrors.spoolId"
+              id="usage-spool-error"
+              role="alert"
+            >
+              {{ filterErrors.spoolId }}
+            </span>
           </label>
           <label class="feature-field">
             Trabalho (ID)
             <input
               v-model="filters.jobId"
+              :aria-invalid="!!filterErrors.jobId"
+              :aria-describedby="
+                filterErrors.jobId ? 'usage-job-error' : undefined
+              "
               type="text"
               inputmode="numeric"
               placeholder="Ex.: 42"
             />
+            <span v-if="filterErrors.jobId" id="usage-job-error" role="alert">
+              {{ filterErrors.jobId }}
+            </span>
           </label>
           <label class="feature-field">
             Agrupar resumo

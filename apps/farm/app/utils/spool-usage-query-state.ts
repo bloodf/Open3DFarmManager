@@ -9,6 +9,19 @@ export interface UsageQuery {
   filters: { printerId: string; spoolId: string; jobId: string }
 }
 
+type FilterErrors = { spoolId: string; jobId: string }
+
+function validateFilters(filters: UsageQuery['filters']): FilterErrors {
+  const error = (value: string) =>
+    value === '' ||
+    (/^\d{1,16}$/.test(value) &&
+      Number.isSafeInteger(Number(value)) &&
+      Number(value) > 0)
+      ? ''
+      : 'Informe um ID inteiro entre 1 e 9007199254740991 ou deixe em branco.'
+  return { spoolId: error(filters.spoolId), jobId: error(filters.jobId) }
+}
+
 export function usageQueryParams(query: UsageQuery): Record<string, string> {
   const params: Record<string, string> = {}
   if (query.filters.printerId) params.printerId = query.filters.printerId
@@ -43,6 +56,7 @@ export function createUsageQueryState<M, T>(options: {
 }) {
   const metadata = shallowRef<M | null>(null)
   const result = shallowRef<Result<T>>({ kind: 'idle' })
+  const filterErrors = shallowRef<FilterErrors>({ spoolId: '', jobId: '' })
   let metadataGeneration = 0
   let usageGeneration = 0
 
@@ -51,6 +65,7 @@ export function createUsageQueryState<M, T>(options: {
     usageGeneration++
     metadata.value = null
     result.value = { kind: 'idle' }
+    filterErrors.value = { spoolId: '', jobId: '' }
   }
 
   function start(query: UsageQuery, current: () => boolean) {
@@ -74,10 +89,15 @@ export function createUsageQueryState<M, T>(options: {
   }
 
   async function apply(query: UsageQuery, current = () => true) {
+    filterErrors.value = validateFilters(query.filters)
+    if (filterErrors.value.spoolId || filterErrors.value.jobId)
+      return { kind: 'invalid' } as const
     return start(query, current)()
   }
 
   async function refresh(query: UsageQuery, current = () => true) {
+    filterErrors.value = validateFilters(query.filters)
+    if (filterErrors.value.spoolId || filterErrors.value.jobId) return
     const generation = ++metadataGeneration
     const run = start(query, current)
     const active = () => generation === metadataGeneration && current()
@@ -97,5 +117,5 @@ export function createUsageQueryState<M, T>(options: {
     }
   }
 
-  return { metadata, result, clear, apply, refresh }
+  return { metadata, result, filterErrors, clear, apply, refresh }
 }

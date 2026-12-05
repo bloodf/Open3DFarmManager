@@ -1724,6 +1724,32 @@ test('guarded driver rejection is settled without poisoning a sibling attempt', 
   assert.equal(f.driverEntryCount(), 0)
 })
 
+test('legacy close failure terminates unknown and retains its assignment slot', async () => {
+  const f = await fixture()
+  try {
+    f.setMode('fail-close')
+    const input = {
+      wire: f.wire,
+      capability: f.handle,
+      printerBinding: f.printerBinding,
+    }
+    const result = await f.dispatcher.dispatch(input)
+    assert.equal(result.kind, 'outcome-unknown')
+    assert.equal(result.reason, 'rpc-unknown')
+    assert.equal(f.getWrites(), 1)
+    assert.deepEqual(await f.dispatcher.dispatch(input), {
+      kind: 'rejected',
+      reason: 'busy',
+    })
+    assert.equal(f.preparationCount(), 1)
+    assert.equal(f.closeCount(), 1)
+    f.dispatcher.close()
+    await assert.rejects(f.dispatcher.settled, /synthetic close failure/)
+  } finally {
+    f.cleanup()
+  }
+})
+
 test('a rejected guarded driver close keeps ownership and seals every assignment', async (t) => {
   const f = await fixture(false, 1000, undefined, {
     async guardedPauseOnce() {

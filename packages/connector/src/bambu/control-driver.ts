@@ -398,8 +398,7 @@ export function openFixedBambuControl(input: {
       closing = (async () => {
         // Cancellation rejects acknowledgement waits; transport failure still fails close.
         const closed = transport.close()
-        await Promise.allSettled(retained)
-        await closed
+        await Promise.all([closed, Promise.allSettled(retained)])
       })()
       void closing.catch(() => {})
       return closing

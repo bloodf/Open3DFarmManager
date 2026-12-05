@@ -441,11 +441,18 @@ export function createPauseDispatcher(config: {
   const stopAttempts = new Set<() => void>()
   const pending = new Set<Promise<void>>()
   let resolveSettled: () => void = () => {}
-  const settled = new Promise<void>((resolve) => {
+  let rejectSettled: (error: unknown) => void = () => {}
+  let cleanupFailure: { error: unknown } | undefined
+  const settled = new Promise<void>((resolve, reject) => {
     resolveSettled = resolve
+    rejectSettled = reject
   })
+  void settled.catch(() => {})
   function maybeSettled() {
-    if (closed && pending.size === 0) resolveSettled()
+    if (closed && pending.size === 0) {
+      if (cleanupFailure) rejectSettled(cleanupFailure.error)
+      else resolveSettled()
+    }
   }
   function sample(): Sample | null {
     if (clockBroken) return null
@@ -655,6 +662,7 @@ export function createPauseDispatcher(config: {
         permitted = false,
         contractBroken = false
       let driverCalled = false
+      let closeFailed = false
       let slotFreed: () => void = () => {}
       let connectionGeneration: number | undefined
       let cursor: ObservationCursor | undefined
@@ -965,7 +973,10 @@ export function createPauseDispatcher(config: {
           await driver.closeAttempt(printerBinding)
         } catch (error) {
           guard?.poison(error)
-          await new Promise<void>(() => {})
+          if (guard) await new Promise<void>(() => {})
+          closeFailed = true
+          cleanupFailure ??= { error }
+          throw error
         }
       }
 
@@ -1030,7 +1041,10 @@ export function createPauseDispatcher(config: {
             // The slot stays held: the waiting stop is refused as busy.
             probes.delete(mapping.assignment_id)
             slotFreed()
-            await new Promise<void>(() => {})
+            if (guard) await new Promise<void>(() => {})
+            closeFailed = true
+            cleanupFailure ??= { error }
+            throw error
           }
           probes.delete(mapping.assignment_id)
           // Yield to the waiting emergency stop without claiming anything.
@@ -1472,8 +1486,20 @@ export function createPauseDispatcher(config: {
         } finally {
           boundaryClosed = true
           if (receipt) {
-            if (!guard || command.action !== 'clear_hold')
-              await closeDriverAttempt()
+            if (!guard || command.action !== 'clear_hold') {
+              try {
+                await closeDriverAttempt()
+              } catch {
+                // No close proof: terminate the legacy result while retaining
+                // its assignment slot and the router's failed-close ownership.
+                terminal = {
+                  kind: 'outcome-unknown',
+                  cmdId: command.cmd_id,
+                  reason: 'rpc-unknown',
+                }
+                finishDetails = { journalReason: 'rpc-unknown' }
+              }
+            }
             const details = finishDetails
             if (terminal && details) {
               const outcome =
@@ -1510,8 +1536,10 @@ export function createPauseDispatcher(config: {
                 }
             }
           }
-          releaseSlot()
-          slotFreed()
+          if (!closeFailed) {
+            releaseSlot()
+            slotFreed()
+          }
           clearTimeout(timer)
           if (terminal) resolveResult(terminal)
           closeBarrier?.resolve()

@@ -26,6 +26,7 @@ import {
   LEGACY_SIGNALLING_PROTOCOL,
 } from '../../../../../packages/connector/src/webrtc/signalling-client-channel.ts'
 import { ReadonlyBrowserPeer } from './readonly-peer.ts'
+import type { BrowserInventoryMount } from './readonly-peer.ts'
 import type { BrowserCameraHooks } from './camera-media.ts'
 
 export function browserSocket(
@@ -88,7 +89,12 @@ type Scope = {
   privateKey: CryptoKey
   cameraPrinterId?: string
 }
-type Peer = Partial<Pick<ReadonlyBrowserPeer, 'diagnostics'>> & {
+type Peer = Partial<
+  Pick<
+    ReadonlyBrowserPeer,
+    'diagnostics' | 'closeInventory' | 'requestInventoryRead'
+  >
+> & {
   answer(sdp: string): Promise<string>
   close(reason?: string): void
 }
@@ -104,6 +110,7 @@ type PeerOptions = {
   onTerminal?: (reason: string) => void
   webcamDetail?: WebcamDetailOptions
   cameraMedia?: BrowserCameraHooks
+  inventory?: BrowserInventoryMount
 }
 type CameraFactory = (
   onViolation: (reason: string) => void,
@@ -123,6 +130,9 @@ export class AuthenticatedBrowserSignallingClient {
     onTerminal?: (reason: string) => void
     webcamDetail?: WebcamDetailOptions
     cameraMedia?: CameraFactory
+    inventoryMount?: (
+      transportId: () => string | undefined,
+    ) => BrowserInventoryMount | undefined
   }>
   #peer: Peer | undefined
   #resolveBinding: (value: unknown) => void = () => {}
@@ -142,6 +152,14 @@ export class AuthenticatedBrowserSignallingClient {
     scope: Scope,
     options: {
       inventory?: ReadonlyInventoryAdapter
+      /**
+       * Browser-owned expanded inventory read client for one admitted
+       * transport. Absent keeps the peer refusing the channel without ending
+       * the session. It cannot populate any authority by itself.
+       */
+      inventoryMount?: (
+        transportId: () => string | undefined,
+      ) => BrowserInventoryMount | undefined
       peerFactory?: (options: PeerOptions) => Peer
       genuineStatus?: GenuineStatusOptions
       onVerifiedAdmission?: (admission: VerifiedRtcAdmission) => void
@@ -188,7 +206,16 @@ export class AuthenticatedBrowserSignallingClient {
       ...(options.inventory
         ? {
             inventory: {
-              adapter: options.inventory,
+              adapter: {
+                onControl: (control) => {
+                  options.inventory?.onControl(control)
+                  if (!this.#channel.current()) return
+                  // Withdrawal of mutual support closes expanded state only;
+                  // the base read session and its proofs are untouched.
+                  if (control.t !== 'rtc.inventory-support')
+                    this.#peer?.closeInventory?.('inventory-unavailable')
+                },
+              },
               transportId: () =>
                 this.#phase === 'active' ? this.#transport : undefined,
             },
@@ -268,6 +295,9 @@ export class AuthenticatedBrowserSignallingClient {
       this.#channel.capLease(frame)
       if (!this.#channel.current()) return
       const deadlines = this.#channel.deadlines()
+      const inventory = this.#options.inventoryMount?.(() =>
+        this.#phase === 'active' ? this.#transport : undefined,
+      )
       this.#peer = this.#peerFactory({
         privateKey: this.#scope.privateKey,
         expectedAgentId: this.#scope.agentId,
@@ -276,6 +306,8 @@ export class AuthenticatedBrowserSignallingClient {
         ...(this.#options.webcamDetail
           ? { webcamDetail: this.#options.webcamDetail }
           : {}),
+        // An explicitly absent mount keeps the peer refusing the channel.
+        ...(inventory ? { inventory } : {}),
         ...(this.#options.cameraMedia
           ? {
               cameraMedia: this.#options.cameraMedia((reason) =>

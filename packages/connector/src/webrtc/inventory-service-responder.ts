@@ -36,12 +36,35 @@ const contextSchema = z.strictObject({
     monotonic: z.number().finite().nonnegative(),
   }),
 })
-const trustedContextSchema = contextSchema.extend({
-  privateKey: z.instanceof(CryptoKey),
-})
+const trustedContextSchema = contextSchema
+  .extend({
+    privateKey: z.instanceof(CryptoKey).optional(),
+    signServiceStatement: z
+      .custom<InventoryServiceStatementSigner>(
+        (value) => typeof value === 'function',
+        'Purpose-bound service statement signer required',
+      )
+      .optional(),
+  })
+  .refine(
+    (value) =>
+      (value.privateKey === undefined) !==
+      (value.signServiceStatement === undefined),
+    'Exactly one service statement signer source is required',
+  )
 export type InventoryServiceResponderContext = z.infer<
   typeof trustedContextSchema
 >
+/**
+ * Purpose-bound signer supplied by the Connector identity. It receives only a
+ * validated current-service statement for this exact enrolled identity and
+ * returns the canonical proof wire. It never receives, returns or exposes key
+ * material, and every returned wire is re-verified against the enrolled public
+ * key below, so a replaced or forged signer cannot emit an accepted proof.
+ */
+export type InventoryServiceStatementSigner = (
+  statement: Readonly<ExpandedInventoryServiceStatement>,
+) => string | Promise<string>
 const handleBrand: unique symbol = Symbol('inventory-service-record')
 export type InventoryServiceRecordHandle = Readonly<{
   [handleBrand]: true
@@ -107,16 +130,18 @@ export function createInventoryServiceResponder(options: {
     invalidate()
     if (closed || !input) return false
     try {
-      const { privateKey, ...state } = trustedContextSchema.parse(input)
+      const { privateKey, signServiceStatement, ...state } =
+        trustedContextSchema.parse(input)
       const b = state.binding
       const e = state.enrollment
       const now = sample()
       if (
         !now ||
-        privateKey.type !== 'private' ||
-        privateKey.extractable ||
-        privateKey.algorithm.name !== 'Ed25519' ||
-        !privateKey.usages.includes('sign') ||
+        (privateKey !== undefined &&
+          (privateKey.type !== 'private' ||
+            privateKey.extractable ||
+            privateKey.algorithm.name !== 'Ed25519' ||
+            !privateKey.usages.includes('sign'))) ||
         e.farmId !== b.farm_id ||
         e.agentId !== b.agent_id ||
         e.credentialJti !== b.credential_jti ||
@@ -143,7 +168,11 @@ export function createInventoryServiceResponder(options: {
       Object.freeze(state.assignments)
       Object.freeze(e)
       Object.freeze(state.deadline)
-      context = Object.freeze({ ...state, privateKey })
+      context = Object.freeze({
+        ...state,
+        ...(privateKey === undefined ? {} : { privateKey }),
+        ...(signServiceStatement === undefined ? {} : { signServiceStatement }),
+      })
       return true
     } catch {
       return false
@@ -255,10 +284,13 @@ export function createInventoryServiceResponder(options: {
         assignments.digest !== b.assignment_digest
       )
         return null
-      const proofWire = await signExpandedInventoryServiceProof(
-        statement,
-        state.privateKey,
-      )
+      const proofWire =
+        state.signServiceStatement === undefined
+          ? await signExpandedInventoryServiceProof(
+              statement,
+              state.privateKey!,
+            )
+          : await state.signServiceStatement(statement)
       if (!(await check()) || !current()) return null
       // Match the actual signature to the admitted enrollment public key as well
       // as its claimed identity. Browser or replacement keys cannot emit a proof.

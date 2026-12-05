@@ -20,6 +20,10 @@ import {
   RFID_OFFERS_PROTOCOL,
   isRfidOffersAcceptWire,
 } from '../../../farm-protocol/src/rfid-read-negotiation.ts'
+import {
+  EXPANDED_INVENTORY_ACCEPT_WIRE,
+  EXPANDED_INVENTORY_CHANNEL_PROTOCOL,
+} from '../../../farm-protocol/src/expanded-inventory-negotiation.ts'
 
 /** Callback contracts are synchronous; a returned promise is rejected and never awaited. */
 export function runSynchronous(callback: () => unknown): void {
@@ -514,6 +518,67 @@ export class RfidOfferNegotiation {
   close() {
     this.#closed = true
     this.#accepted = false
+  }
+}
+
+/**
+ * Expanded inventory read channel acceptance state for one channel instance.
+ *
+ * `actualProtocol` is the channel's own reported DCEP protocol, never the
+ * requested option. The acceptance literal proves parser compatibility only:
+ * it cannot populate a role, service, issuer pin, binding or authority, it is
+ * consumed at most once, and an acceptance from a previous channel generation
+ * is never accepted here because a new channel constructs a new instance.
+ */
+export class InventoryChannelNegotiation {
+  #advertised: boolean
+  #accepted = false
+  #attested = false
+  #closed = false
+  constructor(actualProtocol: unknown) {
+    this.#advertised = actualProtocol === EXPANDED_INVENTORY_CHANNEL_PROTOCOL
+  }
+  advertised(): boolean {
+    return !this.#closed && this.#advertised
+  }
+  /** True only when `wire` was the exact acceptance literal, once, after both
+   * role proofs. A duplicate, an extra field or any other frame returns false
+   * and the caller closes expanded state without touching the base session. */
+  accept(wire: unknown, verified: boolean): boolean {
+    if (
+      this.#closed ||
+      !this.#advertised ||
+      verified !== true ||
+      this.#accepted ||
+      wire !== EXPANDED_INVENTORY_ACCEPT_WIRE
+    )
+      return false
+    this.#accepted = true
+    return true
+  }
+  accepted(): boolean {
+    return !this.#closed && this.#advertised && this.#accepted
+  }
+  /** Exactly one opaque authenticated observation frame follows acceptance. The
+   * acceptance literal itself is never an observation: a duplicate or replayed
+   * acceptance returns false and the caller closes expanded state. */
+  attest(wire: unknown): boolean {
+    if (
+      !this.accepted() ||
+      this.#attested ||
+      wire === EXPANDED_INVENTORY_ACCEPT_WIRE
+    )
+      return false
+    this.#attested = true
+    return true
+  }
+  attested(): boolean {
+    return this.accepted() && this.#attested
+  }
+  close() {
+    this.#closed = true
+    this.#accepted = false
+    this.#attested = false
   }
 }
 

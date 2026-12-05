@@ -26,6 +26,7 @@ import {
   encodeApiEnvelopeResultFrame,
 } from '../../../farm-protocol/src/api-envelope.ts'
 import { encodeSignallingClientFrame } from '../../../farm-protocol/src/signalling-socket.ts'
+import { z } from 'zod'
 import {
   CLIENT_WRITE_LIMIT,
   type SocketPort,
@@ -48,7 +49,16 @@ import type { TrustedKeyAuthority } from '../auth/trusted-key-store.ts'
 import type { ExtendedControlAction } from '../../../farm-protocol/src/control-actions.ts'
 import { openLocalStatus } from '../status/local.ts'
 import type { SpoolmanSnapshot } from './spoolman-provider.ts'
+import type { createSpoolmanProvider } from './spoolman-provider.ts'
 import { loadExistingIdentity } from '../identity/store.ts'
+import { readDurableRevision } from '../provisioning/revision.ts'
+import { createInventoryPurposeKeySource } from '../webrtc/inventory-purpose-key-source.ts'
+import { createInventoryServiceResponder } from '../webrtc/inventory-service-responder.ts'
+import { createInventoryReadDispatcher } from '../webrtc/inventory-read-dispatcher.ts'
+import type { ConnectorInventoryMount } from '../webrtc/readonly-peer.ts'
+import type { ExpandedInventoryServiceStatement } from '../../../farm-protocol/src/expanded-inventory-service.ts'
+import { createInventoryServiceObservationSource } from './inventory-service-observation.ts'
+import { EXPANDED_INVENTORY_PURPOSE } from '../../../farm-protocol/src/expanded-inventory-attestation.ts'
 import { readCredentialEnvelope } from '../config/credential.ts'
 import { readAgentRuntimeConfig } from '../config/runtime.ts'
 import { openScopedTelemetryQueue } from './queue-scope.ts'
@@ -174,6 +184,43 @@ function untilAbort(signal: AbortSignal): Promise<void> {
     if (signal.aborted) resolve()
     else signal.addEventListener('abort', () => resolve(), { once: true })
   })
+}
+
+/**
+ * Explicit operator opt-in for the expanded inventory read purpose.
+ *
+ * Absent, or `enabled` not literally true, means no purpose pin, no responder
+ * context, no channel and no inventory read. This is the only activation path:
+ * no capability hint, no legacy key set, no browser field and no public
+ * metadata can substitute for it, and nothing here enables a default.
+ */
+const ExpandedInventoryPurposeConfig = z.strictObject({
+  enabled: z.literal(true),
+  metadataPath: z.string().min(1).max(256),
+  timeoutMs: z.number().int().min(1).max(10_000).optional(),
+  enrollment: z.strictObject({
+    origin: z.string().min(1).max(256),
+    issuer: z.string().min(1).max(128),
+    revision: z.number().int().nonnegative(),
+    expiresAt: z.number().int().nonnegative(),
+  }),
+  configuration: z.strictObject({
+    issuer: z.string().min(1).max(128),
+    key_id: z.string().min(1).max(128),
+    revision: z.number().int().nonnegative(),
+    expiresAt: z.number().int().nonnegative(),
+    ttlMs: z.number().int().positive().max(60_000),
+  }),
+  bindingExpiresAt: z.number().int().nonnegative(),
+})
+
+function createExpandedInventoryPurpose(
+  input: unknown,
+): z.infer<typeof ExpandedInventoryPurposeConfig> | null {
+  if (input === undefined || input === null) return null
+  const parsed = ExpandedInventoryPurposeConfig.safeParse(input)
+  // An invalid or incomplete section carries no authority and starts nothing.
+  return parsed.success ? parsed.data : null
 }
 
 /**
@@ -817,6 +864,10 @@ async function runConnectorAgentOnce(
         typeof import('./pause-control.ts').runPauseControl
       >[0]['apiHandlers']
     > = new Map()
+    // Collector-owned provider handle for the expanded inventory mount. It is
+    // reported by the single live collection and cleared when that ends.
+    let inventoryProvider: ReturnType<typeof createSpoolmanProvider> | null =
+      null
     if (
       config.signalling &&
       lookupId &&
@@ -835,6 +886,128 @@ async function runConnectorAgentOnce(
       } = await import('./api-query.ts')
       const signalling = config.signalling
       spoolMembership = createSpoolMembershipReader()
+      const inventoryPurpose = createExpandedInventoryPurpose(
+        config.expandedInventory,
+      )
+      let inventorySupportedTransport: string | undefined
+      const inventorySource = inventoryPurpose
+        ? createInventoryPurposeKeySource({
+            metadataPath: inventoryPurpose.metadataPath,
+            ...(inventoryPurpose.timeoutMs === undefined
+              ? {}
+              : { timeoutMs: inventoryPurpose.timeoutMs }),
+          })
+        : undefined
+      if (inventorySource && inventoryPurpose)
+        inventorySource.update({
+          enrollment: {
+            authenticated: true,
+            enabled: true,
+            origin: inventoryPurpose.enrollment.origin,
+            issuer: inventoryPurpose.enrollment.issuer,
+            revision: inventoryPurpose.enrollment.revision,
+            expiresAt: inventoryPurpose.enrollment.expiresAt,
+          },
+          configuration: {
+            enabled: true,
+            purpose: EXPANDED_INVENTORY_PURPOSE,
+            issuer: inventoryPurpose.configuration.issuer,
+            key_id: inventoryPurpose.configuration.key_id,
+            revision: inventoryPurpose.configuration.revision,
+            expiresAt: inventoryPurpose.configuration.expiresAt,
+            ttlMs: inventoryPurpose.configuration.ttlMs,
+          },
+          bindingExpiresAt: inventoryPurpose.bindingExpiresAt,
+        })
+      const inventoryObservation = createInventoryServiceObservationSource({
+        scope: { farmId: credential.farm_id, agentId: credential.agent_id },
+        currentRuntime: () =>
+          inventoryProvider === null
+            ? null
+            : {
+                farmId: credential.farm_id,
+                agentId: credential.agent_id,
+                configurationRevision:
+                  readDurableRevision(input.dataDirectory) ?? -1,
+                collection: { spoolman: config.collection.spoolman },
+                assignments: config.assignments,
+                provider: inventoryProvider,
+              },
+        readDurableRevision: () => readDurableRevision(input.dataDirectory),
+      })
+      const inventoryResponder = createInventoryServiceResponder({
+        source: inventoryObservation,
+        clock: {
+          sample: () => ({ wall: Date.now(), monotonic: performance.now() }),
+        },
+      })
+      let inventoryResponderCurrent = false
+      // Default-disabled production mount. Every gate below is Connector-owned:
+      // the socket adapter must report mutual support for this exact admitted
+      // transport, the purpose pin and the service observation must both be
+      // current, and the opaque observation must authenticate against that pin.
+      const inventoryMount = (
+        transportId: () => string | undefined,
+      ): ConnectorInventoryMount | undefined => {
+        if (!inventoryPurpose) return undefined
+        return {
+          supported: () => {
+            const id = transportId()
+            return id !== undefined && inventorySupportedTransport === id
+          },
+          eligible: () => {
+            const lease = inventorySource?.current()
+            return (
+              lease !== null &&
+              lease !== undefined &&
+              inventoryProvider !== null &&
+              inventoryResponderCurrent
+            )
+          },
+          open: async ({ attestation, port, currentPeer }) => {
+            const lease = inventorySource?.current()
+            const assignment = config.assignments.find(
+              (value) =>
+                value.farm_id === credential.farm_id &&
+                value.agent_id === credential.agent_id,
+            )
+            if (
+              !lease ||
+              !assignment ||
+              inventoryProvider === null ||
+              !currentPeer()
+            )
+              return null
+            const service = await inventoryObservation.current({
+              assignmentId: assignment.assignment_id,
+              printerKey: assignment.printer_key,
+            })
+            if (!service) return null
+            return createInventoryReadDispatcher({
+              attestation,
+              // The observation challenge record has no trusted carrier yet:
+              // no server control delivers it and no browser frame can
+              // provision it. Null revokes; it never falls back to metadata.
+              localCurrent: () => null,
+              clock: {
+                sample: () => ({
+                  wall: Date.now(),
+                  monotonic: performance.now(),
+                }),
+              },
+              provider: inventoryProvider,
+              service,
+              currentService: () =>
+                inventoryObservation.current({
+                  assignmentId: assignment.assignment_id,
+                  printerKey: assignment.printer_key,
+                }),
+              port,
+              currentPeer,
+            })
+          },
+        }
+      }
       const readApiQuery = createApiQueryReader(
         config,
         input.dataDirectory,
@@ -874,6 +1047,22 @@ async function runConnectorAgentOnce(
               {
                 genuineStatus: { assignmentRefs: refs, detailSourceFor },
                 ...(cameraMedia ? { cameraMedia } : {}),
+                ...(inventoryPurpose
+                  ? {
+                      inventory: {
+                        onControl(control) {
+                          // Mutual support is recorded only for the exact
+                          // admitted transport it names; any other control
+                          // withdraws it immediately.
+                          inventorySupportedTransport =
+                            control.t === 'rtc.inventory-support'
+                              ? control.transport_id
+                              : undefined
+                        },
+                      },
+                      inventoryMount,
+                    }
+                  : {}),
                 async socketFactory() {
                   socket = await connectorSocket(
                     signalling.endpoint,
@@ -1000,10 +1189,53 @@ async function runConnectorAgentOnce(
                   closeInbox()
                   offline?.revoke(serverSeq)
                 },
-                onVerifiedAdmission: () =>
-                  diagnostic({ kind: 'readonly-admitted' }),
+                onVerifiedAdmission: (admission) => {
+                  diagnostic({ kind: 'readonly-admitted' })
+                  if (!inventoryPurpose) return
+                  // Admitted v2 state plus the real enrolled identity signer.
+                  // The proof can only be produced for this exact binding; no
+                  // challenge carrier exists yet to request one.
+                  const sampled = {
+                    wall: Date.now(),
+                    monotonic: performance.now(),
+                  }
+                  inventoryResponderCurrent = inventoryResponder.update({
+                    binding: admission.binding,
+                    assignments: refs,
+                    enrollment: {
+                      farmId: credential.farm_id,
+                      agentId: credential.agent_id,
+                      credentialJti: lookupId,
+                      fingerprint: identity.fingerprint,
+                      publicKeySpki: identity.publicKeySpki,
+                      expiresAt: credential.expires_at,
+                    },
+                    deadline: {
+                      wall: Math.max(
+                        0,
+                        Math.round(
+                          sampled.wall +
+                            (admission.deadlineMonoMs - sampled.monotonic),
+                        ),
+                      ),
+                      monotonic: admission.deadlineMonoMs,
+                    },
+                    // Purpose-bound: it signs only current-service statements
+                    // for this enrolled agent and fingerprint, and never hands
+                    // out key material.
+                    signServiceStatement: (
+                      statement: Readonly<ExpandedInventoryServiceStatement>,
+                    ) =>
+                      identity.signExpandedInventoryServiceProof({
+                        statement,
+                        expectedAgentId: credential.agent_id,
+                      }),
+                  })
+                },
                 onTerminal(reason) {
                   closeInbox()
+                  inventoryResponderCurrent = false
+                  inventoryResponder.update(null)
                   try {
                     diagnostic({
                       kind: 'readonly-terminal',
@@ -1287,6 +1519,11 @@ async function runConnectorAgentOnce(
             }
           : {}),
         apiJobs,
+        onSpoolmanProvider(provider) {
+          // Same collector-owned provider; it is reported invalid the moment
+          // this collection ends, so no reader can keep a stale handle.
+          inventoryProvider = provider
+        },
         onPrinterState(printer) {
           if (printer.speedModes === undefined)
             printerSpeedModes.delete(printer.printerKey)

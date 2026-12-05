@@ -279,7 +279,7 @@ test('original browser evidence is atomic, exact, immutable on replay, and disti
     const envelope = {
       v: 1 as const,
       purpose: 'api-envelope' as const,
-      issuer: 'open3dfarm:api-envelope-issuer',
+      issuer: 'open3dfarm:api-envelope-issuer' as const,
       kid: 'test',
       app_id: randomUUID(),
       grant_id: randomUUID(),

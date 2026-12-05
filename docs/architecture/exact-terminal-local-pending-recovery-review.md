@@ -56,27 +56,27 @@ Verified by inspection and by the reproductions:
 
 - **No fake proof.** `resolvePending` returns `{ status: 'unavailable' }` for the only admitted
   trigger, and `{ status: 'refused' }` for a disposed controller
-  ([replay-recovery-controller.ts:381](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/replay-recovery-controller.ts:381)).
+  ([replay-recovery-controller.ts:381](../../apps/farm/app/utils/replay-recovery-controller.ts:381)).
   It never touches the store, the transport or the request counter.
 - **No send, retry or resend.** Reproduction 1 observed `sent === []` and `requestsSent === 0` after
   a forged terminal reply was injected into the channel. The controller imports no send path;
   `sendLibraryReplay` is reached only from `replay-availability.ts`, which recovery does not import.
 - **No hold release.** `holdReleased` reflects only an already committed authorized receipt
-  (`committedRelease`, [replay-recovery-controller.ts:212](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/replay-recovery-controller.ts:212)).
+  (`committedRelease`, [replay-recovery-controller.ts:212](../../apps/farm/app/utils/replay-recovery-controller.ts:212)).
   Connector inspection is scoped to one `cmd_id` with a normalized unknown row, a drained guarded
   proof, owner or admin role, `clear_hold`, and a full binding match
-  ([command-journal.ts:1818](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/packages/connector/src/control/command-journal.ts:1818)).
+  ([command-journal.ts:1818](../../packages/connector/src/control/command-journal.ts:1818)).
   The broad `clearUncertainHolds` is not called anywhere in the recovery chain.
 - **No rewriting of the first transport result.** In reproduction 1 the row kept
   `prepared.originalOutcome: 'pending'` and `originalTransportResult: null` after a terminal
   evidence write. `recordOriginalTransportResult` is write-once, idempotent for an identical value
   and refuses a different one, gated by the handoff handle hash
-  ([replay-attempt-store.ts:307](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/replay-attempt-store.ts:307)).
+  ([replay-attempt-store.ts:307](../../apps/farm/app/utils/replay-attempt-store.ts:307)).
 - **No stale-history authorization.** `verified()` re-reads `currentControl()` and re-checks the
   validity window, role, action, negotiated transport, transport id and all eight binding fields
   against both the stored attempt and the controller context, at send time and again at response
   time; `identityOf` must be unchanged between the two
-  ([replay-recovery-controller.ts:160](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/replay-recovery-controller.ts:160)).
+  ([replay-recovery-controller.ts:160](../../apps/farm/app/utils/replay-recovery-controller.ts:160)).
   Nothing stored is ever used as authority.
 - **Unknown still requires inspection.** A read that returns `outcome-unknown` leaves the exact
   authorized inspection available; reproduction 1's control case sent the inspection request.
@@ -84,19 +84,19 @@ Verified by inspection and by the reproductions:
   `historical applied cannot release pending or a recorded unknown, even after retention` covers it.
 - **Same command, account, browser, origin and digest.** The request attempt is the stored attempt;
   the reply attempt must equal it
-  ([replay-recovery.ts:180](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/packages/farm-protocol/src/replay-recovery.ts:180));
+  ([replay-recovery.ts:180](../../packages/farm-protocol/src/replay-recovery.ts:180));
   the Connector compares the canonical original browser provenance, including
   `command_wire_sha256`, against the requested attempt and re-checks current authority before and
   after each journal read
-  ([replay-recovery-reader.ts:56](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/packages/connector/src/control/replay-recovery-reader.ts:56)).
+  ([replay-recovery-reader.ts:56](../../packages/connector/src/control/replay-recovery-reader.ts:56)).
 - **Existing test coverage was not weakened.** The unit's test diff is additive only.
 
 ## Findings
 
 ### F1 — High (decision gap, not a code defect): owner U1 is not delivered
 
-Source: [replay-recovery-controller.ts:381](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/replay-recovery-controller.ts:381),
-[replay-attempt-store.ts:135](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/replay-attempt-store.ts:135).
+Source: [replay-recovery-controller.ts:381](../../apps/farm/app/utils/replay-recovery-controller.ts:381),
+[replay-attempt-store.ts:135](../../apps/farm/app/utils/replay-attempt-store.ts:135).
 
 `resolvePending` is unconditionally `unavailable`, so no local pending attempt can ever be resolved.
 `resolvedAt` returns `null` for a pending row whose `originalTransportResult` is `null`, so such a
@@ -118,11 +118,11 @@ recorded decision, not about live behaviour.
 
 ### F2 — High (latent): a terminal read wedges a local pending attempt permanently
 
-Source: [replay-recovery-controller.ts:324](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/replay-recovery-controller.ts:324)
-(only `inspect` guards on the row's outcome state), [replay-recovery-controller.ts:242](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/replay-recovery-controller.ts:242),
-[replay-attempt-store.ts:384](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/replay-attempt-store.ts:384),
-[replay-attempt-store.ts:83](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/replay-attempt-store.ts:83),
-[replay-recovery-reader.ts:89](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/packages/connector/src/control/replay-recovery-reader.ts:89).
+Source: [replay-recovery-controller.ts:324](../../apps/farm/app/utils/replay-recovery-controller.ts:324)
+(only `inspect` guards on the row's outcome state), [replay-recovery-controller.ts:242](../../apps/farm/app/utils/replay-recovery-controller.ts:242),
+[replay-attempt-store.ts:384](../../apps/farm/app/utils/replay-attempt-store.ts:384),
+[replay-attempt-store.ts:83](../../apps/farm/app/utils/replay-attempt-store.ts:83),
+[replay-recovery-reader.ts:89](../../packages/connector/src/control/replay-recovery-reader.ts:89).
 
 `read()` has no guard on the stored row's state. For a local pending attempt whose command did reach
 the Connector and finished, `readReplayRecovery` returns terminal `applied` or `not-sent` evidence
@@ -169,10 +169,10 @@ the Connector.
 
 ### F3 — Medium: the stated seam reason is inaccurate; the real gap is reply provenance and transport enforcement
 
-Source: [replay-attempt-recovery-design.md:161](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/docs/architecture/replay-attempt-recovery-design.md:161),
-[replay-recovery-transport.ts:13](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/webrtc/replay-recovery-transport.ts:13),
-[pause-control-peer.ts:240](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/webrtc/pause-control-peer.ts:240),
-[replay-recovery.ts:180](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/packages/farm-protocol/src/replay-recovery.ts:180).
+Source: [replay-attempt-recovery-design.md:161](../../docs/architecture/replay-attempt-recovery-design.md:161),
+[replay-recovery-transport.ts:13](../../apps/farm/app/utils/webrtc/replay-recovery-transport.ts:13),
+[pause-control-peer.ts:240](../../apps/farm/app/utils/webrtc/pause-control-peer.ts:240),
+[replay-recovery.ts:180](../../packages/farm-protocol/src/replay-recovery.ts:180).
 
 The new doc section justifies unavailability with "A correlated reply through that interface cannot
 prove it came from the authenticated peer after the Connector authorized the read." The real mount
@@ -202,9 +202,9 @@ production caller constructs the controller or the transport.
 
 ### F4 — Medium: the store cannot represent an authorized recovery terminal read
 
-Source: [replay-attempt-store.ts:47](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/replay-attempt-store.ts:47),
-[replay-attempt-store.ts:135](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/replay-attempt-store.ts:135),
-[replay-attempt-recovery-design.md:174](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/docs/architecture/replay-attempt-recovery-design.md:174).
+Source: [replay-attempt-store.ts:47](../../apps/farm/app/utils/replay-attempt-store.ts:47),
+[replay-attempt-store.ts:135](../../apps/farm/app/utils/replay-attempt-store.ts:135),
+[replay-attempt-recovery-design.md:174](../../docs/architecture/replay-attempt-recovery-design.md:174).
 
 The design requires persisting "an authorized `applied` or `not-sent` read with its recovery
 provenance in a separate record" while leaving the first transport result absent. The row schema has
@@ -222,7 +222,7 @@ Limitations: this is a scope and design-accuracy finding, not a defect in curren
 
 ### F5 — Low: a durable write can land after invalidation while the caller is told `aborted`
 
-Source: [replay-recovery-controller.ts:227](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/replay-recovery-controller.ts:227).
+Source: [replay-recovery-controller.ts:227](../../apps/farm/app/utils/replay-recovery-controller.ts:227).
 
 `commit` performs `recordReplayEvidence` before re-checking `epoch`, and only then writes a receipt.
 An invalidation that arrives while the first store write is in flight therefore cannot prevent it.
@@ -252,9 +252,9 @@ original unknown attempt"), so the partial-write variant through a refused recei
 
 ### F6 — Low: inaccurate revalidation comment and missing refusal coverage
 
-Source: [replay-recovery-controller.ts:159](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/replay-recovery-controller.ts:159),
-[replay-recovery-controller.ts:318](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/apps/farm/app/utils/replay-recovery-controller.ts:318),
-[replay-recovery-controller.test.ts:267](/home/cortexos/.local/share/t3-cortexos/worktrees/Open3DFarmManager/orq-tpjl65-review-exact-c04fae0616967e05/tests/unit/replay-recovery-controller.test.ts:267).
+Source: [replay-recovery-controller.ts:159](../../apps/farm/app/utils/replay-recovery-controller.ts:159),
+[replay-recovery-controller.ts:318](../../apps/farm/app/utils/replay-recovery-controller.ts:318),
+[replay-recovery-controller.test.ts:267](../../tests/unit/replay-recovery-controller.test.ts:267).
 
 The comment says control is "Revalidated before load, before send and at response time". `run`
 loads the attempt first and verifies afterwards, so there is no check before load. Authorization is
@@ -321,3 +321,43 @@ before `await findAttempt(cmdId)` and not re-checked after it, so two overlappin
   The scratch reproduction sources are retained in the task temp directory as diagnostic evidence
   for F2 and F5. No pre-existing dependency tree, cache, `dist` or output was removed.
 - Only this document was written in the repository.
+
+## Disposition (2026-12-05)
+
+The findings above are retained exactly as recorded at reviewed head `1bdf9d18` and unit `3fd2e126`.
+Their line anchors refer to that reviewed snapshot, not to the current head. No finding, reproduction or
+evidence block was removed, and no private host or worktree path ships in this document.
+
+- F1 — addressed. `fee6c017`, merged by `fef26779`, added the recovery store and proof components, but did not connect terminal replies to the v3 terminal recovery transaction. The subsequent controller correction connects them under the current verified authorized control scope, as permitted by the owner-approved U1 decision.
+  `resolvePending` now performs the exact pending read with authenticated peer provenance in
+  `apps/farm/app/utils/replay-recovery-controller.ts`, and
+  `apps/farm/app/utils/replay-attempt-store.ts` gained `beginReplayRecovery`, `recordReplayRecovery`
+  and `recordAuthorizedTerminalRecovery`. Evidence: `tests/unit/replay-recovery-provenance.test.ts`.
+- F2 — partially addressed. A pending row that already holds terminal historical evidence now has an
+  exit: the `resolvePending` guard and `beginReplayRecovery` both admit a v2 pending row whose
+  `originalTransportResult` is still `null` and whose evidence is not unknown, so an authenticated exact
+  read can still resolve it. The unknown-upgrade variant remains open: a row whose `unknownEvidence` is
+  already true and whose evidence was monotonically upgraded to terminal is refused by `resolvePending`,
+  refuses inspection as `not-inspectable` and still blocks its printer partition. Unknown remains
+  inspection-only by owner decision, so that variant needs a separate decision and was not changed here.
+- F3 — addressed. The recorded reason is corrected in
+  `docs/architecture/replay-attempt-recovery-design.md`, and the reply is now bound to authenticated peer
+  provenance: only a transport registered by the admitted peer can arm or verify a proof, so a
+  caller-supplied channel, a stub transport or an ordinary correlated reply cannot forge a terminal reply.
+- F4 — addressed. The store represents the authorized recovery read separately (`recoveryRead` barrier,
+  `recoveryResult`, and the v3 `authorizedTerminalRecovery` record), and `resolvedAt` distinguishes it from
+  historical evidence while the first transport result stays absent.
+- F5 — open. `commit` still performs its durable write before re-checking the epoch, so an `invalidate()`
+  during an in-flight write can leave a persisted result while the caller is told `aborted`. In the
+  delivered recovery path the proof freshness re-check inside the store transaction still requires the
+  admitted peer, its current authority and the five-second deadline, so no unauthorized write occurs; the
+  reported-state mismatch itself is unchanged.
+- F6 — partially addressed. The disposed refusal is now covered in
+  `tests/unit/replay-recovery-provenance.test.ts`. The controller comment that claims revalidation
+  "before load" remains inaccurate after the subsequent controller correction; that correction did not
+  change the comment.
+- F7 — historical. Coverage for the delivered recovery lives in
+  `tests/unit/replay-recovery-provenance.test.ts`; the declared-path question is not re-adjudicated here.
+
+This disposition records delivery and remaining findings only. It authorizes no activation, no API or
+Connector authority change, no send or retry, and no release of any unrelated hold.

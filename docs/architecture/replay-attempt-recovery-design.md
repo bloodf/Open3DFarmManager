@@ -164,22 +164,44 @@ Lint, typecheck, and build belong to the publication gate and are not unit tests
 
 ## Terminal read for a pending local handoff
 
-`resolvePending` remains unavailable. `readReplayRecovery` on the Connector
-checks the current admitted capability and compares the requested attempt with
-the original browser provenance in the journal. On the browser side, the
-controller receives control facts through an injected callback and replies
-through a generic transport interface. The channel adapter can be constructed
-with a caller-supplied channel and availability check. A correlated reply
-through that interface cannot prove it came from the authenticated peer after
-the Connector authorized the read.
+`resolvePending` is delivered for the exact owner U1 case and stays unavailable
+for everything else. It resolves only a local pending handoff whose first
+transport result is still absent, and only through a fresh exact
+Connector terminal `applied` or `not-sent` read of the same original command,
+account, browser, origin and wire digest, in the current verified context and
+authorized control scope. U1 is an owner-approved decision. It is never
+automatic, never a send or a retry, and it grants no authority. The
+Connector side is unchanged: `readReplayRecovery` checks the current admitted
+capability and compares the requested attempt with the original browser
+provenance in the journal.
 
-Enabling this operation requires a read result bound to the authenticated peer
-and its current authority. Correlate the request, transport and sequence with
-the original command ID, account, browser key and thumbprint, origin, farm,
-agent, assignment, printer, browser provenance and command wire digest.
-Recheck the current session and authority before the durable write. Persist an
-authorized `applied` or `not-sent` read with its recovery provenance in a separate
-record and leave the first transport result absent.
+The delivered composition requires all of the following, in
+`apps/farm/app/utils/replay-recovery-controller.ts`,
+`apps/farm/app/utils/webrtc/pause-control-peer.ts` and
+`apps/farm/app/utils/replay-attempt-store.ts`:
+
+- the reply must pass the actual opaque transport proof verifier of the admitted
+  peer. `prepareAuthenticatedRecoveryRead` arms the request before delivery and
+  `verifyAuthenticatedRecoveryRead` mints a local proof at reply time. The proof
+  is a local `WeakMap` value, never a wire field, and only a transport created by
+  that admitted peer is registered, so an injected channel, a stub transport, an
+  ordinary correlated reply or a fake transport reply is not authority;
+- the proof is bound to the request actually sent on that channel and to the
+  reply actually received there, and it re-checks the admitted capability, the
+  current authority and a five-second deadline;
+- current control, current scope and expiry are re-verified before send, at reply
+  time and again inside the awaited store operation, and the complete original
+  attempt and context are matched again inside that transaction;
+- `beginReplayRecovery` commits an exact read barrier before delivery. For a
+  terminal reply, `recordAuthorizedTerminalRecovery` promotes the row to its v3
+  form in a separate transaction while the first transport result stays absent.
+  For an unknown reply, `recordReplayRecovery` records evidence and marks
+  `unknownEvidence`, leaving the attempt for inspection. Each path consumes the
+  proof once.
+
+Historical evidence is still not authority: the ordinary `read()` path remains
+evidence-only, and `resolvePending` returns `unavailable` whenever the proof, the
+barrier, the store capability or the row state is missing.
 
 Missing, stale or revoked authority, an absent or unknown Connector outcome,
 mismatched provenance and historical evidence all leave the pending attempt

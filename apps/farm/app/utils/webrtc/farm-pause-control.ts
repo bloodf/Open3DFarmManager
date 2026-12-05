@@ -13,6 +13,7 @@ import {
   createPauseCommandClient,
   type PauseResultDriverFamily,
   type PauseCommandIssuer,
+  type BeforeCommandHandoff,
 } from './pause-command-client.ts'
 import { createPauseCommandIssuer } from './pause-command-issuer.ts'
 
@@ -83,6 +84,8 @@ export type FarmPauseControlInput = Readonly<{
     options: SignallingOptions,
   ) => Signalling
   issuer?: PauseCommandIssuer
+  beforeCommandHandoff?: BeforeCommandHandoff
+  current?(): boolean
 }>
 
 /**
@@ -169,6 +172,10 @@ export function openFarmPauseControl(input: FarmPauseControlInput) {
       issuer,
       ...(input.driverFamily ? { driverFamily: input.driverFamily } : {}),
       signal: controller.signal,
+      ...(input.beforeCommandHandoff
+        ? { beforeCommandHandoff: input.beforeCommandHandoff }
+        : {}),
+      current: () => current() && (input.current?.() ?? true),
       transport: {
         sendPhase(message) {
           if (!current()) return false

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { canonicalize } from '../../packages/farm-protocol/src/canonical'
 import {
   createReplayAttemptStore,
+  replaySha256,
   type ReplayAttempt,
 } from '../../apps/farm/app/utils/replay-attempt-store'
 
@@ -277,6 +279,65 @@ describe('replay store input snapshots at actual transaction boundaries', () => 
     expect(await store.loadReplayAttempts(foreign.context)).toEqual({
       status: 'available',
       records: [{ prepared: foreign, evidence: null, receipt: null }],
+    })
+  })
+})
+
+describe('handoff snapshots before hash and database awaits', () => {
+  it('refuses preparation when the live context changes during hashing', async () => {
+    const db = database()
+    const store = createReplayAttemptStore(db.factory)
+    const next = {
+      ...structuredClone(prepared),
+      originalOutcome: 'pending' as const,
+      contextCommitment: await replaySha256(canonicalize(context)),
+    }
+    const pending = store.prepareReplayHandoff(next, 10)
+    next.context.assignment_id = other
+    await expect(pending).rejects.toThrow()
+    expect(await store.loadReplayAttempts(context)).toEqual({
+      status: 'available',
+      records: [],
+    })
+  })
+  it('captures result and attempt before hashing, but refuses live context mutation', async () => {
+    const db = database()
+    const store = createReplayAttemptStore(db.factory)
+    const next = {
+      ...structuredClone(prepared),
+      originalOutcome: 'pending' as const,
+      contextCommitment: await replaySha256(canonicalize(context)),
+    }
+    const { handle } = await store.prepareReplayHandoff(next, 10)
+    const caller = structuredClone(context)
+    const attempt = structuredClone(next.attempt)
+    const result = { outcome: 'applied' as const, recordedAt: 20 }
+    const recorded = store.recordOriginalTransportResult({
+      context: caller,
+      attempt,
+      handle,
+      result,
+    })
+    attempt.cmd_id = other
+    result.recordedAt = 99
+    await recorded
+    expect(await store.loadReplayAttempts(context)).toMatchObject({
+      records: [
+        { originalTransportResult: { outcome: 'applied', recordedAt: 20 } },
+      ],
+    })
+    const pending = store.recordOriginalTransportResult({
+      context: caller,
+      attempt: next.attempt,
+      handle,
+      result: { outcome: 'applied', recordedAt: 20 },
+    })
+    caller.account_id = other
+    await expect(pending).rejects.toThrow()
+    expect(await store.loadReplayAttempts(context)).toMatchObject({
+      records: [
+        { originalTransportResult: { outcome: 'applied', recordedAt: 20 } },
+      ],
     })
   })
 })

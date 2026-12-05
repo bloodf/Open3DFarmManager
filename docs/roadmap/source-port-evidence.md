@@ -2,7 +2,7 @@
 
 ## Snapshot and limits
 
-This inventory describes the immutable checkout snapshot `583e1c33078d94a27f2de974c037273d3b880e0c` (2026-12-04). It is a source inventory, not a claim that this commit is merged to `main`, passes release gates, or is hardware-qualified. The preserved branch named `origin/orq/tpi2bm/roadmap-current-a3-l2` was not available as a Git ref in this checkout, so no commits from it were assumed or merged.
+This inventory describes the immutable checkout snapshot `583e1c33078d94a27f2de974c037273d3b880e0c` (2026-12-04). It is a source inventory, not a claim that this commit is merged to `main`, passes release gates, or is hardware-qualified.
 
 The current tracker records #1176 (stale implementation queue/tooling) and #1178 (source-port evidence) as open. Closing either issue would not establish implementation or qualification. This document distinguishes evidence types explicitly:
 

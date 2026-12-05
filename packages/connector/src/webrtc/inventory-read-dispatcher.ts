@@ -13,6 +13,7 @@ type Authentication = Parameters<
   typeof authenticateExpandedInventoryObservation
 >
 type Provider = ReturnType<typeof createSpoolmanProvider>
+type Consumption = Parameters<Parameters<Provider['consumeCurrent']>[1]>[0]
 
 /** Inactive adapter. The future carrier owns this exact ordered peer port and
  * must clear browser rows when close is called. No carrier or role grant is installed.
@@ -66,6 +67,7 @@ export async function createInventoryReadDispatcher(input: {
     input.currentPeer() === peer &&
     input.provider.currentService() === identity
   // Session observation is supplied only while inside the provider's owned consumer.
+  let activeConsumption: Consumption | null = null
   let prepared: ReturnType<
     typeof createSpoolInventoryReadSession<
       Parameters<typeof projectSpoolSummary>[0]
@@ -197,7 +199,8 @@ export async function createInventoryReadDispatcher(input: {
         }
         const result = await input.provider.consumeCurrent(
           scope,
-          async ({ inventory, qualification }) => {
+          async (consumption) => {
+            const { qualification } = consumption
             if (generation === undefined) {
               generation = qualification.generation
               lifecycle = qualification.lifecycle
@@ -213,12 +216,18 @@ export async function createInventoryReadDispatcher(input: {
               prepared = createSpoolInventoryReadSession({
                 context,
                 currentContext: () =>
-                  live() && qualification.isCurrent() ? context : null,
-                observation: () => ({
-                  items: inventory.items,
-                  observedFrom: qualification.startedAt,
-                  observedTo: qualification.finishedAt,
-                }),
+                  live() && activeConsumption?.qualification.isCurrent()
+                    ? context
+                    : null,
+                observation: () =>
+                  activeConsumption &&
+                  activeConsumption.qualification.isCurrent()
+                    ? {
+                        items: activeConsumption.inventory.items,
+                        observedFrom: activeConsumption.qualification.startedAt,
+                        observedTo: activeConsumption.qualification.finishedAt,
+                      }
+                    : null,
                 project: projectSpoolSummary,
                 clock: {
                   wall: () => input.clock.sample()?.wall ?? Infinity,
@@ -226,9 +235,14 @@ export async function createInventoryReadDispatcher(input: {
                 },
                 signal: abort.signal,
               })
-            const reply = await prepared.read(wire, abort.signal)
-            if (!(await current()) || !qualification.isCurrent()) return null
-            return reply
+            activeConsumption = consumption
+            try {
+              const reply = await prepared.read(wire, abort.signal)
+              if (!(await current()) || !qualification.isCurrent()) return null
+              return { reply, isCurrent: qualification.isCurrent }
+            } finally {
+              activeConsumption = null
+            }
           },
         )
         if (!result || !(await current())) {
@@ -241,13 +255,14 @@ export async function createInventoryReadDispatcher(input: {
           ({ qualification }) => {
             if (
               !live() ||
+              !result.isCurrent() ||
               generation !== qualification.generation ||
               lifecycle !== qualification.lifecycle ||
               !qualification.isCurrent()
             )
               return false
             input.port.emit(
-              JSON.stringify(SpoolInventoryReadReply.parse(result)),
+              JSON.stringify(SpoolInventoryReadReply.parse(result.reply)),
             )
             return true
           },

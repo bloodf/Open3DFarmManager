@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import type { RfidDeliveryOffer } from '../../packages/farm-protocol/src/inventory.ts'
 import {
   createHash,
   createPublicKey,
@@ -263,7 +264,7 @@ async function fixture(withGetter = true) {
     await pending
     await vi.waitFor(() => expect(provider).toBeDefined())
   }
-  const offer = {
+  const offer: RfidDeliveryOffer = {
     offerId: randomUUID(),
     assignmentId: refs[0]!.assignmentId,
     printerKey: 'printer-a',

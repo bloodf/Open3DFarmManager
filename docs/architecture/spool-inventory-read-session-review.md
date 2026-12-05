@@ -34,20 +34,20 @@ Zod 4.6.7. They used synthetic observations and injected clocks. No source or te
 file was changed. A temporary module loader resolved the pre-existing Zod package
 because this worktree had no dependency installation. No dependency was installed.
 
-| Check | Observed result |
-| --- | --- |
-| Strict requests | Thirteen malformed, unknown-field, duplicate-key, noncanonical-search, invalid-Unicode, cursor, and limit inputs were rejected. |
-| Raw request bytes | A 2048-byte padded valid request parsed. Adding one ASCII byte failed. A request with 2048 UTF-16 units but 2176 UTF-8 bytes failed. |
-| Strict replies | Unknown envelope, result, and row fields, three rows, and reversed observation timestamps failed schema validation. |
-| Raw reply bytes | A 2048-byte padded reply parsed. Adding one byte failed. A reply with 2048 UTF-16 units but 2368 UTF-8 bytes failed. |
-| Whole-row packing | A 128-control-character printer key and maximally escaped text fields produced one-row pages of 1784, 1784, and 1743 UTF-8 bytes. IDs were exactly `[1,2,3]`. Every reply passed the real wire parser. |
-| Whole inventory | Nine rows produced `[[1,2],[3,4],[5,6],[7,8],[9]]` from one observation. Decimal search `9` returned ID 9. Literal `.*` matched nothing. |
-| Inventory resource limits | A 10000-row observation found ID 10000. A 10001-row observation returned `too-large`. Duplicate IDs returned `unavailable`. A 10000-row escaped projection above 4 MiB returned `too-large`. |
-| Cursor binding | Changed search or limit, cross-peer reuse, and consumed-token replay returned `invalid-cursor`. |
-| Context invalidation | Changed farm returned `scope-changed`. Changed session identity or view generation returned `scope-changed`. Changed provider identity or service returned `service-changed`. Restoring context after that rejected read did not restore the old cursor. |
-| Stale and close | At the original observation's remaining 29000 ms monotonic deadline, continuation returned `expired`. After close it returned `scope-changed`. |
-| Pending work | A second read returned `busy`. Caller cancellation returned `expired`; a late observation did not become a reply. Closing pending work returned `scope-changed`. An unresolved observation returned `expired` after the real two-second timer. |
-| Current-row review | A changed current observation returned `changed` through `compareSpoolReadReview`, while continuation still returned frozen browse IDs `[3,4]`. |
+| Check                     | Observed result                                                                                                                                                                                                                                          |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Strict requests           | Thirteen malformed, unknown-field, duplicate-key, noncanonical-search, invalid-Unicode, cursor, and limit inputs were rejected.                                                                                                                          |
+| Raw request bytes         | A 2048-byte padded valid request parsed. Adding one ASCII byte failed. A request with 2048 UTF-16 units but 2176 UTF-8 bytes failed.                                                                                                                     |
+| Strict replies            | Unknown envelope, result, and row fields, three rows, and reversed observation timestamps failed schema validation.                                                                                                                                      |
+| Raw reply bytes           | A 2048-byte padded reply parsed. Adding one byte failed. A reply with 2048 UTF-16 units but 2368 UTF-8 bytes failed.                                                                                                                                     |
+| Whole-row packing         | A 128-control-character printer key and maximally escaped text fields produced one-row pages of 1784, 1784, and 1743 UTF-8 bytes. IDs were exactly `[1,2,3]`. Every reply passed the real wire parser.                                                   |
+| Whole inventory           | Nine rows produced `[[1,2],[3,4],[5,6],[7,8],[9]]` from one observation. Decimal search `9` returned ID 9. Literal `.*` matched nothing.                                                                                                                 |
+| Inventory resource limits | A 10000-row observation found ID 10000. A 10001-row observation returned `too-large`. Duplicate IDs returned `unavailable`. A 10000-row escaped projection above 4 MiB returned `too-large`.                                                             |
+| Cursor binding            | Changed search or limit, cross-peer reuse, and consumed-token replay returned `invalid-cursor`.                                                                                                                                                          |
+| Context invalidation      | Changed farm returned `scope-changed`. Changed session identity or view generation returned `scope-changed`. Changed provider identity or service returned `service-changed`. Restoring context after that rejected read did not restore the old cursor. |
+| Stale and close           | At the original observation's remaining 29000 ms monotonic deadline, continuation returned `expired`. After close it returned `scope-changed`.                                                                                                           |
+| Pending work              | A second read returned `busy`. Caller cancellation returned `expired`; a late observation did not become a reply. Closing pending work returned `scope-changed`. An unresolved observation returned `expired` after the real two-second timer.           |
+| Current-row review        | A changed current observation returned `changed` through `compareSpoolReadReview`, while continuation still returned frozen browse IDs `[3,4]`.                                                                                                          |
 
 The request schema uses strict variant objects, a page limit of 1..2, positive safe
 row IDs, canonical search, and a 43-character cursor. Both wire parsers call

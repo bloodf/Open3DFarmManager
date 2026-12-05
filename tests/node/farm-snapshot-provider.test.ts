@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { parseMoonrakerSnapshot } from '../../packages/connector/src/moonraker/parse.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import type { SpoolmanSnapshot } from '../../packages/connector/src/runtime/spoolman-provider.ts'
@@ -586,6 +587,96 @@ test('PreForm host readings expire and cannot return from a withdrawn epoch', ()
     assert.equal(f.received.at(-1)?.validUntilMonoMs, 5200)
   } finally {
     f.controller.abort()
+    f.source.close()
+  }
+})
+
+test('Moonraker current job fields survive the live provider without leaking terminal history', () => {
+  const f = fixture(['a'])
+  const observe = (
+    state: 'printing' | 'paused' | 'complete' | 'cancelled' | 'error' | 'standby',
+    stats: Record<string, unknown>,
+    epoch = 1,
+  ) => {
+    const status = {
+      webhooks: { state: 'ready' as const },
+      print_stats: { state, ...stats },
+      virtual_sdcard: { progress: 0.25 },
+    }
+    const { printer } = parseMoonrakerSnapshot(
+      JSON.stringify({ result: { eventtime: 1, status } }),
+      { printerKey: 'a', observedAt: 10 },
+    )
+    f.source.observe({
+      printerKey: 'a',
+      epoch,
+      printer,
+      status,
+      fieldObservedAtMonoMs: { webhooks: 100, printState: 100, progress: 100 },
+      receivedAtMonoMs: 100,
+    })
+  }
+  try {
+    observe('printing', {
+      print_duration: 120,
+      total_duration: 180,
+      info: { current_layer: 2, total_layer: 10 },
+    })
+    f.open()
+    const current = f.received.at(-1)?.printers[0]
+    assert.deepEqual(
+      [
+        current?.progress,
+        current?.printDuration,
+        current?.totalDuration,
+        current?.currentLayer,
+        current?.totalLayer,
+        current?.estimatedRemainingSeconds,
+      ],
+      [0.25, 120, 180, 2, 10, 360],
+    )
+    observe('paused', {
+      print_duration: 0,
+      total_duration: 0,
+      info: { current_layer: 0, total_layer: 0 },
+    })
+    const zero = f.received.at(-1)?.printers[0]
+    assert.deepEqual(
+      [
+        zero?.printDuration,
+        zero?.totalDuration,
+        zero?.currentLayer,
+        zero?.totalLayer,
+      ],
+      [0, 0, 0, 0],
+    )
+    assert.equal(zero?.estimatedRemainingSeconds, undefined)
+    observe('printing', {})
+    const absent = f.received.at(-1)?.printers[0]
+    for (const field of [
+      'printDuration',
+      'totalDuration',
+      'currentLayer',
+      'totalLayer',
+      'estimatedRemainingSeconds',
+    ] as const)
+      assert.equal(Object.hasOwn(absent!, field), false)
+    observe('complete', {
+      print_duration: 120,
+      total_duration: 180,
+      info: { current_layer: 2, total_layer: 10 },
+    })
+    const terminal = f.received.at(-1)?.printers[0]
+    assert.equal(terminal?.state, 'idle')
+    assert.equal(terminal?.lastJob?.outcome, 'completed')
+    assert.equal(terminal?.lastJob?.printDuration, 120)
+    assert.equal(terminal?.printDuration, undefined)
+    assert.equal(terminal?.currentLayer, undefined)
+    observe('printing', {}, 2)
+    f.open()
+    assert.equal(f.received.at(-1)?.printers[0]?.lastJob, undefined)
+    assert.equal(f.received.at(-1)?.printers[0]?.printDuration, undefined)
+  } finally {
     f.source.close()
   }
 })

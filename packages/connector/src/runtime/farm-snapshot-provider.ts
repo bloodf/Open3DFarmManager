@@ -673,6 +673,24 @@ export function createFarmSnapshotSource(input: {
       ...(parsedPrinter.data.progress === undefined
         ? {}
         : { progress: parsedPrinter.data.progress }),
+      ...(active && parsedPrinter.data.printDuration !== undefined
+        ? { printDuration: parsedPrinter.data.printDuration }
+        : {}),
+      ...(active && parsedPrinter.data.totalDuration !== undefined
+        ? { totalDuration: parsedPrinter.data.totalDuration }
+        : {}),
+      ...(active && parsedPrinter.data.currentLayer !== undefined
+        ? { currentLayer: parsedPrinter.data.currentLayer }
+        : {}),
+      ...(active && parsedPrinter.data.totalLayer !== undefined
+        ? { totalLayer: parsedPrinter.data.totalLayer }
+        : {}),
+      ...(active && parsedPrinter.data.estimatedRemainingSeconds !== undefined
+        ? {
+            estimatedRemainingSeconds:
+              parsedPrinter.data.estimatedRemainingSeconds,
+          }
+        : {}),
       ...(parsedPrinter.data.identity
         ? { identity: Object.freeze({ ...parsedPrinter.data.identity }) }
         : {}),

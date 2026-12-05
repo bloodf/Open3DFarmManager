@@ -58,7 +58,7 @@ async function commandFixture(action: ExtendedControlAction) {
     capability_id: randomUUID(),
     assignment_id: randomUUID(),
     action,
-    args: action === 'run_macro' ? { name: 'PARK' } : {},
+    args: { cfs_target: 'targetA' },
     issued_at: now,
     expires_at: now + 5000,
     nonce: randomBytes(16).toString('base64url'),
@@ -176,7 +176,6 @@ async function fixture(
   context: Record<string, unknown> = {},
 ) {
   const f = await authorityFixture('load_filament')
-  f.command.args = { cfs_target: 'targetA' }
   const directory = mkdtempSync(join(tmpdir(), 'cfs-exact-'))
   const journal = openCommandJournal({ directory, clock: Date.now })
   const registry = createPrinterBindingRegistry({

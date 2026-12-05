@@ -680,6 +680,15 @@ async function runAssignmentControl(
     }),
     getAdmittedHandle: (transportId) => relay.admittedHandle(transportId),
   }
+  // Recovery reads and inspection ride the same admitted control peer and the
+  // runtime's own journal handle; the responder never opens a descriptor of its
+  // own. No per-attempt drain proof producer exists in this runtime, so
+  // inspection stays unavailable and releases nothing; reads still answer from
+  // the real journal for an admitted capability with the exact original facts.
+  const recovery: NonNullable<ClientOptions['recovery']> = {
+    journal,
+    admittedHandle: (transportId) => relay.admittedHandle(transportId),
+  }
   function admitted(result: Awaited<ReturnType<typeof relay.admitPeer>>) {
     diagnostic(
       result.ok
@@ -713,6 +722,7 @@ async function runAssignmentControl(
           },
           {
             files,
+            recovery,
             onInboxReady() {
               onAdmitted()
               diagnostic({ kind: 'pause-listening' })

@@ -75,6 +75,13 @@ type Options = Readonly<{
    * gated by the capability the relay admitted for this transport.
    */
   files?: Pick<PeerOptions, 'fileTransfer' | 'fileList' | 'getAdmittedHandle'>
+  /**
+   * Optional recovery responder on the same control transport. Absent keeps
+   * the offer without the recovery line and never creates a recovery channel.
+   * Every recovery request is still gated by the capability the relay admitted
+   * for this transport, and the responder never dispatches a command.
+   */
+  recovery?: PeerOptions['recovery']
 }>
 /** Separate pause transport only. Current server authority and actual RTC proofs
  * are necessary but never confer capability or dispatch permission. */
@@ -390,6 +397,7 @@ export class PauseConnectorSignallingClient {
         s = this.#scope
       const input: PeerOptions = {
         ...(this.#options.files ?? {}),
+        ...(this.#options.recovery ?? {}),
         ...(s.bindAddress === undefined ? {} : { bindAddress: s.bindAddress }),
         identity: s.identity,
         expected: {

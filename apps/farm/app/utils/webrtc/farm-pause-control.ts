@@ -16,6 +16,7 @@ import {
   type BeforeCommandHandoff,
 } from './pause-command-client.ts'
 import { createPauseCommandIssuer } from './pause-command-issuer.ts'
+import type { RecoveryTransport } from '../replay-recovery-controller'
 
 /** A capability with less validity than this is never offered for a pause. */
 export const PAUSE_CAPABILITY_MARGIN_MS = 3000
@@ -62,7 +63,12 @@ type Signalling = Pick<
   PauseBrowserSignallingClient,
   'start' | 'close' | 'dispose' | 'sendPhase' | 'sendCommand'
 > &
-  Partial<Pick<PauseBrowserSignallingClient, 'listFiles' | 'sendFile'>>
+  Partial<
+    Pick<
+      PauseBrowserSignallingClient,
+      'listFiles' | 'sendFile' | 'recoveryTransport'
+    >
+  >
 type SignallingOptions = NonNullable<
   ConstructorParameters<typeof PauseBrowserSignallingClient>[1]
 >
@@ -385,6 +391,20 @@ export function openFarmPauseControl(input: FarmPauseControlInput) {
       )
         throw Error('File transfer unavailable')
       return signalling.sendFile(...args)
+    },
+    /**
+     * The recovery transport of the current ready session, or `undefined` when
+     * the peer never opted in. Exposing it mounts no UI, activates no
+     * persistence and sends nothing on its own.
+     */
+    recoveryTransport(): RecoveryTransport | undefined {
+      if (
+        state.kind !== 'ready' ||
+        controller.signal.aborted ||
+        !signalling?.recoveryTransport
+      )
+        return undefined
+      return signalling.recoveryTransport()
     },
     pause: () => issueControlCommand('pause'),
     close() {

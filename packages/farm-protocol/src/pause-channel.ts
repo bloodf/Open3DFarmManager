@@ -37,6 +37,20 @@ export const MAX_PAUSE_CHANNEL_SEQUENCE = 255
 export const REFUSAL_MESSAGE_OFFER_LINE =
   'a=x-open3dfarm-refusal-message-offer:1'
 export const REFUSAL_MESSAGE_ANSWER_LINE = 'a=x-open3dfarm-refusal-message:1'
+/**
+ * The recovery channel opts in the same way, as SDP and never as a frame or a
+ * subprotocol token. The Connector adds the offer line only when a recovery
+ * responder is configured; the browser adds the differently named answer line
+ * only when it read that offer, so an echo of the offer never counts as
+ * support. Older peers ignore both lines, the control-only check still sees one
+ * `m=application` section, and the signed session binding covers the SDP
+ * exactly as transmitted.
+ */
+export const RECOVERY_CHANNEL_OFFER_LINE =
+  'a=x-open3dfarm-recovery-channel-offer:1'
+export const RECOVERY_CHANNEL_ANSWER_LINE = 'a=x-open3dfarm-recovery-channel:1'
+/** Connector-created, ordered, and separate from every existing channel. */
+export const RECOVERY_CHANNEL_LABEL = 'recovery-v1'
 /** The SDP to transmit; unchanged when the line would exceed the SDP limit. */
 export function withSdpLine(sdp: string, line: string): string {
   const extended = `${sdp}${line}\r\n`

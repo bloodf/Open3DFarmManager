@@ -17,10 +17,17 @@ import {
   hasSdpLine,
   MAX_PAUSE_CHANNEL_WIRE_BYTES,
   PauseRefusalMessage,
+  RECOVERY_CHANNEL_ANSWER_LINE,
+  RECOVERY_CHANNEL_LABEL,
+  RECOVERY_CHANNEL_OFFER_LINE,
   REFUSAL_MESSAGE_ANSWER_LINE,
   REFUSAL_MESSAGE_OFFER_LINE,
   withSdpLine,
 } from '../../../farm-protocol/src/pause-channel.ts'
+import {
+  createReplayRecoveryResponder,
+  type ReplayRecoveryResponderDependencies,
+} from './replay-recovery-responder.ts'
 import {
   captureEffectiveRtcDescriptions,
   type EffectiveRtcDescriptions,
@@ -45,6 +52,13 @@ type Options = Readonly<{
   fileTransfer?: FileUploadOptions
   fileList?: FileListOptions
   getAdmittedHandle?: import('./pause-control-session.ts').PauseSessionOptions['getAdmittedHandle']
+  /**
+   * Optional recovery responder. Absent keeps the offer without the recovery
+   * line, so no recovery channel is ever created. Present adds the offer line
+   * and creates the dedicated channel only after mutual support and an
+   * admitted, verified, current peer.
+   */
+  recovery?: ReplayRecoveryResponderDependencies
   identity: ConnectorIdentity
   expected: PauseExpectedContext
   /** Only the authenticated current signalling owner may resolve this promise. */
@@ -73,6 +87,8 @@ export class PauseConnectorPeer {
   #list: ReturnType<typeof createFileList> | undefined
   #uploadClose: Promise<void> | undefined
   #channel: DataChannel | undefined
+  #recoveryChannel: DataChannel | undefined
+  #recoveryAnswered = false
   #session: PauseControlSession
   #options: Options
   #expected: Promise<ControlSessionBinding | undefined>
@@ -120,7 +136,9 @@ export class PauseConnectorPeer {
         : {}),
       send: (wire) => this.sendWire(wire),
       onProofsReady: (value) => {
-        if (this.current()) return this.#options.onProofsReady?.(value)
+        if (!this.current()) return
+        this.openRecoveryChannel()
+        return this.#options.onProofsReady?.(value)
       },
       onPhase: (frame) => {
         if (this.current()) return this.#options.onPhase?.(frame)
@@ -295,6 +313,8 @@ export class PauseConnectorPeer {
       if (!local) throw Error('Control offer missing')
       controlOnly(local.sdp)
       this.#offer = withSdpLine(local.sdp, REFUSAL_MESSAGE_OFFER_LINE)
+      if (this.#options.recovery)
+        this.#offer = withSdpLine(this.#offer, RECOVERY_CHANNEL_OFFER_LINE)
       return this.#offer
     } catch (error) {
       this.close('offer-failed')
@@ -315,6 +335,9 @@ export class PauseConnectorPeer {
         this.#peer.remoteDescription(),
       )
       this.#answer = sdp
+      // Mutual support only: the browser adds this differently named line when
+      // it read the offer, so an echoed offer never enables the channel.
+      this.#recoveryAnswered = hasSdpLine(sdp, RECOVERY_CHANNEL_ANSWER_LINE)
       this.start()
     } catch (error) {
       this.close('answer-failed')
@@ -358,6 +381,60 @@ export class PauseConnectorPeer {
       throw Error('Actual control certificate mismatch')
     this.#certificateMatched = true
     if (this.current()) await this.#session.activate(binding)
+  }
+  /**
+   * The dedicated ordered recovery channel. It is created only for a peer that
+   * is admitted and verified (proofs exchanged, certificate matched, current),
+   * only after the browser answered the recovery offer, and only once. Its own
+   * close and error never touch the pause peer, and its frames never reach the
+   * pause session or a command slot.
+   */
+  private openRecoveryChannel(): void {
+    const recovery = this.#options.recovery
+    if (
+      !recovery ||
+      !this.#recoveryAnswered ||
+      this.#recoveryChannel ||
+      !this.#binding ||
+      !this.#certificateMatched ||
+      !this.current() ||
+      !this.#peer
+    )
+      return
+    try {
+      const channel = this.#peer.createDataChannel(RECOVERY_CHANNEL_LABEL, {
+        unordered: false,
+      })
+      this.#recoveryChannel = channel
+      const responder = createReplayRecoveryResponder(
+        recovery,
+        this.#binding.transport_id,
+      )
+      channel.onMessage((raw) => {
+        if (!this.current()) return
+        const reply = responder.receive(raw)
+        if (reply === undefined) return
+        try {
+          if (channel.isOpen() && channel.sendMessage(reply)) return
+        } catch {
+          this.#cleanupFailures++
+        }
+      })
+      channel.onClosed(() => {
+        this.#recoveryChannel = undefined
+      })
+      channel.onError(() => {
+        this.#recoveryChannel = undefined
+        try {
+          channel.close()
+        } catch {
+          this.#cleanupFailures++
+        }
+      })
+    } catch {
+      // The recovery channel is optional; the pause path is unaffected.
+      this.#cleanupFailures++
+    }
   }
   private sendWire(wire: string): void {
     const channel = this.#channel,
@@ -410,6 +487,8 @@ export class PauseConnectorPeer {
     this.#uploadClose = this.#upload?.close()
     for (const cleanup of [
       () => this.#fileChannel?.close(),
+      () => this.#recoveryChannel?.onMessage(noop),
+      () => this.#recoveryChannel?.close(),
       () => this.#channel?.onMessage(noop),
       () => this.#channel?.close(),
       () => this.#peer?.close(),

@@ -1,5 +1,5 @@
 /**
- * INACTIVE foundation. No dispatcher, journal or adapter uses this registry.
+ * INACTIVE foundation used by the guarded journal, never by a dispatcher.
  * This controlled synchronous callback boundary is a future integration seam,
  * not proof of adapter participation, process/SQLite exclusion or physical safety.
  * Callers must register before claim/preparation, retain every child operation,
@@ -46,6 +46,7 @@ interface Writer {
 export function createAttemptWriterRegistry() {
   const writers = new WeakMap<AttemptWriterHandle, Writer>()
   const permits = new WeakMap<HandoffPermit, AttemptWriterHandle>()
+  const proofs = new WeakMap<QuiescentWriter, Writer>()
   // Preserve identities for this registry's lifetime, including completed ones.
   const identities = new Set<string>()
   let sending = false
@@ -76,6 +77,7 @@ export function createAttemptWriterRegistry() {
         outcome: writer.outcome,
       })
       writer.proof = Object.freeze({ [quiescentBrand]: true })
+      proofs.set(writer.proof, writer)
     }
     if (writer.proof)
       for (const waiter of writer.waiters.splice(0))
@@ -224,6 +226,26 @@ export function createAttemptWriterRegistry() {
     inspect(handle: AttemptWriterHandle) {
       const writer = writerOf(handle)
       return Object.freeze({ state: writer.state, evidence: writer.evidence })
+    },
+
+    /** Consume once, including on failure. Only durable receipt readback may retry. */
+    consumeProof<T>(
+      proof: QuiescentWriter,
+      identity: AttemptWriterIdentity,
+      run: (valid: () => boolean) => T,
+    ): T {
+      if (sending) throw new Error('handoff stack active')
+      const writer = proofs.get(proof)
+      const valid = () =>
+        !sending &&
+        writer?.state === 'quiescent' &&
+        writer.evidence?.outcome === 'unknown' &&
+        (['journal', 'epoch', 'attempt', 'printer'] as const).every(
+          (field) => writer.identity[field] === identity[field],
+        )
+      if (!valid()) throw new Error('quiescent original writer required')
+      proofs.delete(proof)
+      return run(valid)
     },
   }
 }

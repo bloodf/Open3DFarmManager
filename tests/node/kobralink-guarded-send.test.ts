@@ -349,9 +349,168 @@ for (const last of ['body', 'transport'] as const) {
   })
 }
 
-for (const source of ['transport', 'response body'] as const) {
+for (const phase of ['reading', 'late response'] as const) {
+  test(`owned abort rejection during ${phase} drains before a subsequent actual send`, async (t) => {
+    const reading = Promise.withResolvers<void>()
+    const response = Promise.withResolvers<Response>()
+    const transportClosed = Promise.withResolvers<void>()
+    let reads = 0
+    let requestSignal: AbortSignal | null | undefined
+    let streamController:
+      ReadableStreamDefaultController<Uint8Array> | undefined
+    const f = setup(t, {
+      respond(path, init) {
+        if (path !== printerPath || ++reads !== 2) return
+        requestSignal = init.signal
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller
+            requestSignal?.addEventListener(
+              'abort',
+              () => {
+                controller.error(requestSignal?.reason)
+              },
+              { once: true },
+            )
+          },
+          pull() {
+            reading.resolve()
+          },
+        })
+        const result = new Response(body, {
+          headers: { 'content-type': 'application/json' },
+        })
+        if (phase === 'reading') return Promise.resolve(result)
+        return response.promise.then(() => result)
+      },
+      close: () => transportClosed.promise,
+    })
+    const { guard, writer, retain } = f.openJournal()
+    const writerFinished = Promise.withResolvers<void>()
+    try {
+      await retain(f.attempt.prepare)
+      const prepared = retain(() => f.attempt.driver.guardedPauseOnce(f.next))
+      const rejected = assert.rejects(prepared)
+      await reading.promise
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      const pendingWriter = guard.retain(writer, () => writerFinished.promise)
+      const drain = guard.revokeAndDrain()
+      await rejected
+      assert.equal(requestSignal?.aborted, true)
+      assert.ok(streamController)
+      response.resolve(new Response(null, { status: 204 }))
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      assert.equal(guard.inspect().state, 'revoking')
+      assert.throws(() => openCommandJournal(f.input), /already owned/)
+      assert.deepEqual(f.writes(), [])
+      transportClosed.resolve()
+      await f.attempt.closeAttempt()
+      assert.equal(guard.inspect().state, 'revoking')
+      assert.throws(() => openCommandJournal(f.input), /already owned/)
+      writerFinished.resolve()
+      await pendingWriter
+      await drain
+      assert.equal(guard.inspect().state, 'closed')
+      const next = openFixedKobraLinkControl({
+        binding: f.next.binding,
+        allowedOrigins: [origin],
+        connectionGeneration: 4,
+        clock: { monotonicNow: () => 100 },
+        publish() {},
+        signal: new AbortController().signal,
+        fetch: f.pinned.fetch,
+      })
+      const nextGuard = openGuardedJournal(f.input)
+      const nextWriter = nextGuard.registerCommandAttempt(
+        randomUUID(),
+        'kobra',
+        {
+          cancel() {},
+          close: next.closeAttempt,
+        },
+      )
+      try {
+        await nextGuard.retain(nextWriter, next.prepare)
+        const command = await nextGuard.retain(nextWriter, () =>
+          next.driver.guardedPauseOnce({
+            binding: f.next.binding,
+            signal: new AbortController().signal,
+          }),
+        )
+        nextGuard.handoff(
+          nextWriter,
+          nextGuard.issuePermit(nextWriter),
+          command.send,
+        )
+        assert.deepEqual(
+          await nextGuard.retain(nextWriter, command.waitForAcknowledgement),
+          { acknowledged: true },
+        )
+        assert.deepEqual(f.pinned.commands, ['pause'])
+        assert.deepEqual(f.writes(), [])
+      } finally {
+        await nextGuard.revokeAndDrain()
+      }
+    } finally {
+      response.resolve(new Response(null, { status: 204 }))
+      transportClosed.resolve()
+      writerFinished.resolve()
+    }
+  })
+}
+
+test('an unrelated body failure remains sticky after the owned signal aborts', async (t) => {
+  const reading = Promise.withResolvers<void>()
+  const failure = new Error('synthetic body transport failure')
+  let reads = 0
+  const f = setup(t, {
+    expectedCloseFailure: failure,
+    respond(path, init) {
+      if (path !== printerPath || ++reads !== 2) return
+      return Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              init.signal?.addEventListener(
+                'abort',
+                () => controller.error(failure),
+                { once: true },
+              )
+            },
+            pull() {
+              reading.resolve()
+            },
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+      )
+    },
+  })
+  const { guard, retain } = f.openJournal()
+  await retain(f.attempt.prepare)
+  const rejected = assert.rejects(
+    retain(() => f.attempt.driver.guardedPauseOnce(f.next)),
+  )
+  await reading.promise
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  const drain = guard.revokeAndDrain()
+  await rejected
+  await assert.rejects(drain, (error: unknown) => error === failure)
+  assert.equal(guard.inspect().state, 'poisoned')
+  assert.throws(() => openCommandJournal(f.input), /already owned/)
+  assert.deepEqual(f.writes(), [])
+})
+
+for (const source of [
+  'transport',
+  'response body',
+  'non-aborted AbortError',
+] as const) {
   test(`${source} close failure is sticky and never releases the journal owner`, async (t) => {
-    const failure = new Error(`synthetic ${source} close failure`)
+    const failure =
+      source === 'non-aborted AbortError'
+        ? new DOMException('synthetic body abort failure', 'AbortError')
+        : new Error(`synthetic ${source} close failure`)
     let cleanupCalls = 0
     const f = setup(t, {
       expectedCloseFailure: failure,

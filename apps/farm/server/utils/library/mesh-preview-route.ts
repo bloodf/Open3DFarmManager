@@ -4,12 +4,15 @@ import { z } from 'zod'
 import { createLogger } from '@open3dfarmmanager/shared'
 import {
   MESH_DISPLAY_LIMITS,
+  type CompatibleMeshDisplayDTO,
   type MeshDisplayDTO,
+  type MeshDisplayProfile,
   type MeshDisplayRefusalCode,
   type MeshDisplayResponse,
 } from '../../../../../packages/shared/src/print-file/library-mesh-selection.ts'
 import type { LibraryMeshInstanceKey } from '../../../../../packages/shared/src/print-file/3mf-mesh-read-model.ts'
 import { readPrinterAssignmentBody } from '../../services/printer-assignments.ts'
+import { selectedFaceAnalysisAvailability } from './selected-face-executor.ts'
 import type { BlobStore } from './blob-store.ts'
 import {
   readVerifiedLibraryMesh,
@@ -29,11 +32,12 @@ import {
  * The route selects the live server 3MF row the store already scoped to the
  * caller's farm, copies it through the verified-source constructor, reads it
  * with the registered source-bound mesh reader under lower-only display
- * budgets and returns the strict library-mesh-selection-v1 DTO. Positions are
+ * budgets and defaults to the strict library-mesh-selection-v1 DTO. Positions are
  * the reader's plate-frame positions (world, component and plate origin
  * applied once by the reader, never again here); indices are the geometry's
  * original triangle triples. No matrix, local vertex, source byte, path or
- * snapshot handle leaves the server, and no analysis is offered.
+ * snapshot handle leaves the server. Explicit v2 requests observe analysis
+ * availability without reserving execution.
  *
  * Application resource bounds, not machine settings: one extraction per
  * process with no queue (429 on contention), released only after the snapshot
@@ -64,6 +68,7 @@ export const MESH_PREVIEW_READER_LIMITS = Object.freeze({
 const previewBody = z.strictObject({
   sha256: z.string().regex(SHA256),
   plate: z.number().int().min(1).max(MAX_PLATE),
+  parserProfile: z.literal('library-mesh-selection-v2').optional(),
 })
 export type MeshPreviewBody = z.infer<typeof previewBody>
 
@@ -92,7 +97,10 @@ const STATUS: Partial<Record<MeshDisplayRefusalCode, number>> = {
   'storage-unavailable': 503,
 }
 
-export type MeshRefusal = Extract<MeshDisplayResponse, { ok: false }>
+export type MeshRefusal = Extract<
+  MeshDisplayResponse<MeshDisplayProfile>,
+  { ok: false }
+>
 
 export const meshRefusal = (code: MeshDisplayRefusalCode): MeshRefusal =>
   Object.freeze({ ok: false, code, reason: REASONS[code] ?? UNAVAILABLE })
@@ -100,12 +108,12 @@ export const meshRefusal = (code: MeshDisplayRefusalCode): MeshRefusal =>
 /** One serialized body and its HTTP status, measured before sending. */
 export interface MeshPreviewOutcome {
   readonly status: number
-  readonly response: MeshDisplayResponse
+  readonly response: MeshDisplayResponse<MeshDisplayProfile>
   readonly json: string
 }
 
 const outcome = (
-  response: MeshDisplayResponse,
+  response: MeshDisplayResponse<MeshDisplayProfile>,
   json?: string,
 ): MeshPreviewOutcome => ({
   status: response.ok ? 200 : (STATUS[response.code] ?? 422),
@@ -323,7 +331,7 @@ export function meshDisplayDTO(
  * accepted; one more refuses with `response-too-large`.
  */
 export function serializeMeshDisplay(
-  mesh: MeshDisplayDTO,
+  mesh: CompatibleMeshDisplayDTO,
 ): { ok: true; json: string } | MeshRefusal {
   const json = JSON.stringify({ ok: true, mesh })
   return Buffer.byteLength(json, 'utf8') <= MESH_PREVIEW_MAX_RESPONSE_BYTES
@@ -350,7 +358,9 @@ export interface MeshPreviewInput {
 export async function meshPreview(
   input: MeshPreviewInput,
 ): Promise<MeshPreviewOutcome> {
-  const { signal, blobs, version, body } = input
+  // Validate even internal callers before admission, source checks or blob work.
+  const body = previewBody.parse(input.body)
+  const { signal, blobs, version } = input
   const rejected = precheck(version, body.sha256)
   if (rejected) return outcome(rejected)
   if (!blobs)
@@ -398,10 +408,18 @@ export async function meshPreview(
       return outcome(meshRefusal('source-changed'))
     const built = meshDisplayDTO(read.mesh)
     if (!built.ok) return outcome(built)
-    const serialized = serializeMeshDisplay(built.mesh)
+    const mesh: CompatibleMeshDisplayDTO =
+      body.parserProfile === 'library-mesh-selection-v2'
+        ? {
+            ...built.mesh,
+            profile: 'library-mesh-selection-v2',
+            analysis: selectedFaceAnalysisAvailability(),
+          }
+        : built.mesh
+    const serialized = serializeMeshDisplay(mesh)
     if (!serialized.ok) return outcome(serialized)
     if (signal.aborted) return outcome(meshRefusal('cancelled'))
-    return outcome({ ok: true, mesh: built.mesh }, serialized.json)
+    return outcome({ ok: true, mesh }, serialized.json)
   } catch (error) {
     if (error instanceof Error && 'status' in error) throw error
     log.error('mesh preview failed')

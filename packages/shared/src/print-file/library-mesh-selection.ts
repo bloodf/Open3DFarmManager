@@ -28,6 +28,16 @@ export interface MeshDisplayDTO {
     readonly indices: readonly number[]
   }[]
 }
+export type MeshDisplayProfile =
+  'library-mesh-selection-v1' | 'library-mesh-selection-v2'
+
+export type MeshDisplayV2DTO = Omit<MeshDisplayDTO, 'profile' | 'analysis'> & {
+  readonly profile: 'library-mesh-selection-v2'
+  readonly analysis: 'unavailable' | 'requestable'
+}
+
+export type CompatibleMeshDisplayDTO = MeshDisplayDTO | MeshDisplayV2DTO
+
 type SourceRefusalCode =
   | 'source-changed'
   | 'unsupported-for-apply'
@@ -35,8 +45,13 @@ type SourceRefusalCode =
   | 'storage-unavailable'
 export type MeshDisplayRefusalCode =
   LibraryMeshRefusalCode | SourceRefusalCode | 'response-too-large'
-export type MeshDisplayResponse =
-  | { readonly ok: true; readonly mesh: MeshDisplayDTO }
+export type MeshDisplayResponse<
+  Profile extends MeshDisplayProfile = 'library-mesh-selection-v1',
+> =
+  | {
+      readonly ok: true
+      readonly mesh: Extract<CompatibleMeshDisplayDTO, { profile: Profile }>
+    }
   | {
       readonly ok: false
       readonly code: MeshDisplayRefusalCode
@@ -142,7 +157,10 @@ function validKey(value: unknown): value is LibraryMeshInstanceKey {
   )
 }
 
-function validMesh(value: unknown): value is MeshDisplayDTO {
+function validMesh(
+  value: unknown,
+  expectedProfile: MeshDisplayProfile,
+): value is CompatibleMeshDisplayDTO {
   if (
     !fields(value, [
       'profile',
@@ -155,9 +173,11 @@ function validMesh(value: unknown): value is MeshDisplayDTO {
       'analysis',
       'instances',
     ]) ||
-    value.profile !== 'library-mesh-selection-v1' ||
+    value.profile !== expectedProfile ||
     value.units !== 'mm' ||
-    value.analysis !== 'unavailable' ||
+    (value.analysis !== 'unavailable' &&
+      (expectedProfile !== 'library-mesh-selection-v2' ||
+        value.analysis !== 'requestable')) ||
     typeof value.sourceSHA !== 'string' ||
     !/^[a-f0-9]{64}$/.test(value.sourceSHA) ||
     !uuid(value.versionId) ||
@@ -254,7 +274,27 @@ function validMesh(value: unknown): value is MeshDisplayDTO {
 }
 
 /** Parse an untrusted complete response. Throws on malformed or oversized input. */
-export function parseMeshDisplayResponse(value: unknown): MeshDisplayResponse {
+export function parseMeshDisplayResponse(
+  value: unknown,
+  expectedProfile?: 'library-mesh-selection-v1',
+): MeshDisplayResponse
+export function parseMeshDisplayResponse(
+  value: unknown,
+  expectedProfile: 'library-mesh-selection-v2',
+): MeshDisplayResponse<'library-mesh-selection-v2'>
+export function parseMeshDisplayResponse(
+  value: unknown,
+  expectedProfile: MeshDisplayProfile,
+): MeshDisplayResponse<MeshDisplayProfile>
+export function parseMeshDisplayResponse(
+  value: unknown,
+  expectedProfile: MeshDisplayProfile = 'library-mesh-selection-v1',
+): MeshDisplayResponse<MeshDisplayProfile> {
+  if (
+    expectedProfile !== 'library-mesh-selection-v1' &&
+    expectedProfile !== 'library-mesh-selection-v2'
+  )
+    throw new TypeError('Invalid mesh display profile')
   let serialized: string | undefined
   try {
     serialized = JSON.stringify(value)
@@ -266,7 +306,7 @@ export function parseMeshDisplayResponse(value: unknown): MeshDisplayResponse {
   if (
     fields(value, ['ok', 'mesh']) &&
     value.ok === true &&
-    validMesh(value.mesh)
+    validMesh(value.mesh, expectedProfile)
   )
     return { ok: true, mesh: value.mesh }
   if (

@@ -78,6 +78,8 @@ export interface SelectedFaceInput {
 }
 
 export interface SelectedFaceExecutor {
+  /** Snapshot only; neither reserves a slot nor launches a worker. */
+  availability(): 'unavailable' | 'requestable'
   run(
     input: SelectedFaceInput,
     signal?: AbortSignal,
@@ -604,6 +606,15 @@ export function createSelectedFaceExecutor(
   }
 
   return {
+    availability() {
+      return workerURL !== null &&
+        !closed &&
+        !broken &&
+        active === null &&
+        lastJob < Number.MAX_SAFE_INTEGER
+        ? 'requestable'
+        : 'unavailable'
+    },
     async run(input, signal) {
       if (closed || broken || active !== null)
         return selectedFaceRefusal('analysis-unavailable')
@@ -633,6 +644,12 @@ export function createSelectedFaceExecutor(
 }
 
 let processExecutor: SelectedFaceExecutor | null = null
+
+/** Unknown process state stays unavailable; observation never creates an executor. */
+export function selectedFaceAnalysisAvailability():
+  'unavailable' | 'requestable' {
+  return processExecutor?.availability() ?? 'unavailable'
+}
 
 /** The single executor for this Node process (packaged worker only). */
 export function selectedFaceExecutor(): SelectedFaceExecutor {

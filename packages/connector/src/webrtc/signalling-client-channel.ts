@@ -1,4 +1,3 @@
-import { runSynchronous } from './readonly-session.ts'
 import {
   EXPANDED_INVENTORY_SIGNALLING_PROTOCOL,
   decodeNegotiatedSignallingServerFrame,
@@ -6,9 +5,23 @@ import {
   type ExpandedInventoryServerControl,
   type ExpandedInventoryNegotiationState,
 } from '../../../farm-protocol/src/expanded-inventory-negotiation.ts'
-/** Explicit future carrier hook. Controls grant no role, inventory rows or command authority. */
 export type ReadonlyInventoryAdapter = Readonly<{
   onControl(control: ExpandedInventoryServerControl): void
+}>
+
+/** Inventory controls from the negotiated socket and its bounded proof sender. */
+export type ConnectorInventoryAdapter = Readonly<{
+  onControl(
+    control: ExpandedInventoryServerControl,
+    sendProof: (
+      frame: Extract<
+        ExpandedInventoryClientControl,
+        {
+          t: 'connector.inventory-service-proof'
+        }
+      >,
+    ) => void,
+  ): void | Promise<void>
 }>
 export type SignallingSocketAttempt = Readonly<{ protocol: string }>
 export const LEGACY_SIGNALLING_PROTOCOL = 'open3dfarm.signalling.v1'
@@ -49,7 +62,7 @@ type ChannelOptions<ServerFrame> = {
   onTerminal: (reason: string) => void
   clock?: ChannelClock
   inventory?: Readonly<{
-    adapter: ReadonlyInventoryAdapter
+    adapter: ConnectorInventoryAdapter
     transportId(): string | undefined
   }>
 }
@@ -148,10 +161,13 @@ class ClientChannel<ClientFrame, ServerFrame> {
             }
             if (control.t === 'rtc.inventory-unavailable')
               this.#inventoryState = 'unavailable'
-            runSynchronous(() =>
-              this.#options.inventory?.adapter.onControl(
-                Object.freeze(control),
-              ),
+            await this.#options.inventory.adapter.onControl(
+              Object.freeze(control),
+              (frame) => {
+                if (frame.t !== 'connector.inventory-service-proof')
+                  throw Error('Connector inventory proof required')
+                this.sendInventory(frame)
+              },
             )
             return
           }

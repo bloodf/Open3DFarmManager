@@ -415,3 +415,62 @@ describe('createMeshPreviewFetch', () => {
     })
   })
 })
+
+describe('finite display and view gesture boundaries', () => {
+  test('refuses an accepted huge finite DTO before publishing geometry', async () => {
+    const dto = mesh([
+      {
+        ...instance(1),
+        platePositionsMm: [-1e308, 0, 0, 1e308, 0, 0, 1e308, 1e308, 0],
+      },
+    ])
+    const original = structuredClone(dto)
+    const { controller } = await readyController(dto)
+    expect(controller.state()).toMatchObject({
+      status: 'refused',
+      kind: 'unsafe',
+    })
+    expect(controller.state()).not.toHaveProperty('selection')
+    expect(dto).toEqual(original)
+    expect(() => projectionViewBox(dto, 0, 'top')).toThrow(RangeError)
+    expect(() => faceCard(dto, 0, 0)).toThrow(RangeError)
+    expect(pickFaces(dto, 0, 'top', [0, 0])).toEqual([])
+  })
+
+  test('rejects overflow hits and keeps a finite degenerate projection', async () => {
+    const dto = mesh([
+      { ...instance(1), platePositionsMm: [2, 3, 4, 2, 3, 4, 2, 3, 4] },
+    ])
+    const { controller } = await readyController(dto)
+    expect(controller.state().status).toBe('ready')
+    expect(projectionViewBox(dto, 0, 'top')).toEqual([1.45, -3.55, 1.1, 1.1])
+    expect(faceCard(dto, 0, 0)).toMatchObject({
+      centreMm: [2, 3, 4],
+      areaMm2: 0,
+      windingNormal: null,
+    })
+    expect(pickFaces(dto, 0, 'top', [2, -3])).toEqual([])
+    expect(pickFaces(mesh(), 0, 'top', [1e308, -1e308])).toEqual([])
+  })
+
+  test('invalidates old view keys while retaining the canonical selected face', async () => {
+    const { controller } = await readyController()
+    controller.selectTriangle(0)
+    const before = controller.state()
+    const key = faceKey(before, 0)!
+    controller.setView('front')
+    const after = controller.state()
+    expect(matchesFaceKey(after, key, 0)).toBe(false)
+    expect(after.status === 'ready' && after.selection).toEqual(
+      before.status === 'ready' && before.selection,
+    )
+    const frontKey = faceKey(after, 0)!
+    controller.setView('top')
+    expect(matchesFaceKey(controller.state(), key, 0)).toBe(false)
+    expect(matchesFaceKey(controller.state(), frontKey, 0)).toBe(false)
+    expect(
+      matchesFaceKey(controller.state(), faceKey(controller.state(), 0)!, 0),
+    ).toBe(true)
+    controller.dispose()
+  })
+})

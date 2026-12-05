@@ -28,6 +28,18 @@ export const FACE_PAGE_SIZE = 12
 /** Fixed edge tolerance in millimetres for pointer picking. */
 export const PICK_TOLERANCE_MM = 1e-6
 
+// Conservative SVG coordinate bound, leaving room for padding and hit arithmetic.
+// Values outside it are refused, never rescaled or written back to the DTO.
+const DISPLAY_LIMIT_MM = 1e30
+function finiteDisplay(values: readonly number[]): void {
+  if (
+    !values.every(
+      (value) => Number.isFinite(value) && Math.abs(value) <= DISPLAY_LIMIT_MM,
+    )
+  )
+    throw new RangeError('Unrenderable mesh geometry')
+}
+
 const SHA256 = /^[0-9a-f]{64}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
@@ -95,7 +107,9 @@ export function projectTriangle(
   view: 'top' | 'front' | 'side',
 ): readonly [Point2, Point2, Point2] {
   const [a, b, c] = vertices(mesh, instance, triangle)
-  return [project(a, view), project(b, view), project(c, view)]
+  const points = [project(a, view), project(b, view), project(c, view)] as const
+  for (const point of points) finiteDisplay(point)
+  return points
 }
 
 const cross2 = (a: Point2, b: Point2, p: Point2) =>
@@ -103,7 +117,7 @@ const cross2 = (a: Point2, b: Point2, p: Point2) =>
 
 function contains(points: readonly [Point2, Point2, Point2], p: Point2) {
   const area2 = cross2(points[0], points[1], points[2])
-  if (!(Math.abs(area2) > 0)) return false
+  if (!Number.isFinite(area2) || !(Math.abs(area2) > 0)) return false
   const sign = Math.sign(area2)
   const edges = [
     [points[0], points[1]],
@@ -112,7 +126,13 @@ function contains(points: readonly [Point2, Point2, Point2], p: Point2) {
   ] as const
   for (const [a, b] of edges) {
     const length = Math.hypot(b[0] - a[0], b[1] - a[1])
-    if (length === 0 || (sign * cross2(a, b, p)) / length < -PICK_TOLERANCE_MM)
+    const distance = (sign * cross2(a, b, p)) / length
+    if (
+      !Number.isFinite(length) ||
+      !Number.isFinite(distance) ||
+      length === 0 ||
+      distance < -PICK_TOLERANCE_MM
+    )
       return false
   }
   return true
@@ -125,8 +145,13 @@ export function hasProjectedArea(
   triangle: number,
   view: MeshView,
 ): boolean {
-  const [a, b, c] = projectTriangle(mesh, instance, triangle, view)
-  return Math.abs(cross2(a, b, c)) > 0
+  try {
+    const [a, b, c] = projectTriangle(mesh, instance, triangle, view)
+    const area = cross2(a, b, c)
+    return Number.isFinite(area) && Math.abs(area) > 0
+  } catch {
+    return false
+  }
 }
 
 /** Every original triangle containing the point, in original order. */
@@ -136,12 +161,21 @@ export function pickFaces(
   view: 'top' | 'front' | 'side',
   pointMm: Point2,
 ): readonly number[] {
-  if (!pointMm.every(Number.isFinite)) return []
+  if (
+    !pointMm.every(
+      (value) => Number.isFinite(value) && Math.abs(value) <= DISPLAY_LIMIT_MM,
+    )
+  )
+    return []
   const hits: number[] = []
   const total = triangleCount(mesh, instance)
-  for (let triangle = 0; triangle < total; triangle++)
-    if (contains(projectTriangle(mesh, instance, triangle, view), pointMm))
-      hits.push(triangle)
+  try {
+    for (let triangle = 0; triangle < total; triangle++)
+      if (contains(projectTriangle(mesh, instance, triangle, view), pointMm))
+        hits.push(triangle)
+  } catch {
+    return []
+  }
   return hits
 }
 
@@ -181,12 +215,14 @@ export function projectionViewBox(
   const width = maxX - minX || 1
   const height = maxY - minY || 1
   const pad = Math.max(width, height) * 0.05
-  return [
+  const box = [
     minX - pad - (maxX === minX ? 0.5 : 0),
     minY - pad - (maxY === minY ? 0.5 : 0),
     width + pad * 2,
     height + pad * 2,
-  ]
+  ] as const
+  finiteDisplay(box)
+  return box
 }
 
 export interface FaceCard {
@@ -218,15 +254,17 @@ export function faceCard(
   ]
   const length = Math.hypot(n[0], n[1], n[2])
   const centreMm: Point3 = [
-    clean((a[0] + b[0] + c[0]) / 3),
-    clean((a[1] + b[1] + c[1]) / 3),
-    clean((a[2] + b[2] + c[2]) / 3),
+    clean(a[0] / 3 + b[0] / 3 + c[0] / 3),
+    clean(a[1] / 3 + b[1] / 3 + c[1] / 3),
+    clean(a[2] / 3 + b[2] / 3 + c[2] / 3),
   ]
   const windingNormal: Point3 | null =
     length > 0
       ? [clean(n[0] / length), clean(n[1] / length), clean(n[2] / length)]
       : null
   const areaMm2 = length / 2
+  if (![...centreMm, areaMm2, ...(windingNormal ?? [])].every(Number.isFinite))
+    throw new RangeError('Unrenderable mesh readout')
   return {
     triangleIndex: triangle,
     centreMm,
@@ -390,6 +428,7 @@ export interface MeshSelectionController {
   setContext(context: MeshContext | null): void
   load(): Promise<void>
   cancel(): void
+  setView(view: MeshView): void
   selectInstance(index: number): void
   selectTriangle(index: number): void
   state(): MeshSelectionState
@@ -433,6 +472,7 @@ export function createMeshSelectionController(options: {
   let current: MeshSelectionState = { status: 'idle', generation, context }
   let controller: AbortController | null = null
   let disposed = false
+  let view: MeshView = 'top'
 
   const publish = (next: MeshSelectionState) => {
     current = next
@@ -493,6 +533,20 @@ export function createMeshSelectionController(options: {
         mesh.plate !== bound.plate
       )
         return refuse('changed')
+      try {
+        for (let instance = 0; instance < mesh.instances.length; instance++) {
+          for (const projection of ['top', 'front', 'side'] as const)
+            projectionViewBox(mesh, instance, projection)
+          for (
+            let triangle = 0;
+            triangle < triangleCount(mesh, instance);
+            triangle++
+          )
+            faceCard(mesh, instance, triangle)
+        }
+      } catch {
+        return refuse('unsafe')
+      }
       publish({
         status: 'ready',
         generation,
@@ -507,6 +561,13 @@ export function createMeshSelectionController(options: {
       if (disposed || current.status !== 'loading') return
       advance()
       refuse('aborted')
+    },
+    setView(next) {
+      if (disposed || next === view) return
+      view = next
+      if (current.status !== 'ready') return
+      advance()
+      publish({ ...current, generation })
     },
     selectInstance(index) {
       if (disposed || current.status !== 'ready') return

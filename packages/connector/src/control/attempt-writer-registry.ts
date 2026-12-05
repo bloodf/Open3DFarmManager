@@ -8,8 +8,10 @@
  */
 const handleBrand = Symbol('original writer')
 const permitBrand = Symbol('synchronous handoff')
+const quiescentBrand = Symbol('quiescent writer')
 export type AttemptWriterHandle = Readonly<{ [handleBrand]: true }>
 export type HandoffPermit = Readonly<{ [permitBrand]: true }>
+export type QuiescentWriter = Readonly<{ [quiescentBrand]: true }>
 
 export interface AttemptWriterIdentity {
   readonly journal: string
@@ -33,6 +35,12 @@ interface Writer {
   permitIssued: boolean
   outcome: WriterQuiescence['outcome']
   evidence: WriterQuiescence | null
+  proof: QuiescentWriter | null
+  failure: unknown
+  waiters: Array<{
+    resolve: (proof: QuiescentWriter) => void
+    reject: (error: unknown) => void
+  }>
 }
 
 export function createAttemptWriterRegistry() {
@@ -50,6 +58,13 @@ export function createAttemptWriterRegistry() {
   }
 
   function settle(writer: Writer) {
+    if (!writer.cleanupStarted || writer.pending !== 0 || !writer.closeSettled)
+      return
+    if (writer.state === 'poisoned') {
+      for (const waiter of writer.waiters.splice(0))
+        waiter.reject(writer.failure ?? new Error('writer poisoned'))
+      return
+    }
     if (
       writer.state === 'revoking' &&
       writer.pending === 0 &&
@@ -60,7 +75,11 @@ export function createAttemptWriterRegistry() {
         identity: writer.identity,
         outcome: writer.outcome,
       })
+      writer.proof = Object.freeze({ [quiescentBrand]: true })
     }
+    if (writer.proof)
+      for (const waiter of writer.waiters.splice(0))
+        waiter.resolve(writer.proof)
   }
 
   return {
@@ -86,6 +105,9 @@ export function createAttemptWriterRegistry() {
         permitIssued: false,
         outcome: 'not-handed-off',
         evidence: null,
+        proof: null,
+        failure: undefined,
+        waiters: [],
       })
       return handle
     },
@@ -113,6 +135,8 @@ export function createAttemptWriterRegistry() {
         (error: unknown) => {
           writer.pending--
           writer.state = 'poisoned'
+          writer.failure = error
+          settle(writer)
           throw error
         },
       )
@@ -163,8 +187,9 @@ export function createAttemptWriterRegistry() {
       if (writer.state === 'active') writer.state = 'revoking'
       try {
         cleanup.cancel()
-      } catch {
+      } catch (error) {
         writer.state = 'poisoned'
+        writer.failure = error
       }
       let close: Promise<void>
       try {
@@ -179,9 +204,21 @@ export function createAttemptWriterRegistry() {
         },
         (error: unknown) => {
           writer.state = 'poisoned'
+          writer.failure = error
+          writer.closeSettled = true
+          settle(writer)
           throw error
         },
       )
+    },
+
+    waitForDrain(handle: AttemptWriterHandle): Promise<QuiescentWriter> {
+      const writer = writerOf(handle)
+      if (!writer.cleanupStarted) throw new Error('writer not sealed')
+      return new Promise((resolve, reject) => {
+        writer.waiters.push({ resolve, reject })
+        settle(writer)
+      })
     },
 
     inspect(handle: AttemptWriterHandle) {

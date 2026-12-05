@@ -3,6 +3,7 @@ import {
   type AttemptWriterHandle,
   type AttemptWriterIdentity,
   type HandoffPermit,
+  type QuiescentWriter,
 } from './attempt-writer-registry.ts'
 
 // INACTIVE. This barrier requires all descendants and the real driver close to
@@ -19,6 +20,7 @@ export function createJournalLifetime<Journal>(
     {
       cancel: () => void
       close: () => PromiseLike<void>
+      completion?: Promise<QuiescentWriter>
     }
   >()
   const tasks = new Set<Promise<unknown>>()
@@ -27,6 +29,50 @@ export function createJournalLifetime<Journal>(
   let failure: unknown
   function active() {
     if (state !== 'active') throw new Error('Journal lifetime sealed')
+  }
+  function complete(handle: AttemptWriterHandle): Promise<QuiescentWriter> {
+    const hooks = writers.get(handle)
+    if (!hooks) throw new Error('original writer required')
+    if (hooks.completion) return hooks.completion
+    const cleanup = registry.revoke(handle, {
+      cancel: () => {},
+      close: () =>
+        Promise.resolve().then(async () => {
+          let cancelFailure: unknown
+          let cancelFailed = false
+          try {
+            hooks.cancel()
+          } catch (error) {
+            cancelFailed = true
+            cancelFailure = error
+          }
+          try {
+            await hooks.close()
+          } catch (error) {
+            if (cancelFailed)
+              throw new AggregateError(
+                [cancelFailure, error],
+                'Writer cleanup failed',
+              )
+            throw error
+          }
+          if (cancelFailed) throw cancelFailure
+        }),
+    })
+    // The registry waits for both close and all retained work, even on failure.
+    void cleanup.catch(() => {})
+    hooks.completion = registry
+      .waitForDrain(handle)
+      .then((proof) => {
+        if (state === 'poisoned')
+          throw failure ?? new Error('Journal lifetime poisoned')
+        return proof
+      })
+      .catch((error: unknown) => {
+        lifetime.poison(error)
+        throw error
+      })
+    return hooks.completion
   }
   const lifetime = Object.freeze({
     journal,
@@ -62,12 +108,17 @@ export function createJournalLifetime<Journal>(
       active()
       return registry.issuePermit(handle)
     },
+    completeAttempt(handle: AttemptWriterHandle): Promise<QuiescentWriter> {
+      return complete(handle)
+    },
     handoff(
       handle: AttemptWriterHandle,
       permit: HandoffPermit,
       send: () => undefined,
     ): void {
       active()
+      if (registry.inspect(handle).state !== 'active')
+        throw new Error('handoff unavailable')
       try {
         registry.handoff(handle, permit, send)
       } catch (error) {
@@ -94,21 +145,7 @@ export function createJournalLifetime<Journal>(
       if (state === 'active') state = 'revoking'
       // Seal every writer synchronously before invoking any cancellation hooks.
       // Registry revoke seals before cleanup; defer hooks until all are sealed.
-      const cleanup = [...writers].map(([handle, hooks]) =>
-        registry.revoke(handle, {
-          cancel: () => {},
-          close: () =>
-            Promise.resolve().then(() => {
-              try {
-                hooks.cancel()
-              } catch (error) {
-                failure = error
-                state = 'poisoned'
-              }
-              return hooks.close()
-            }),
-        }),
-      )
+      const cleanup = [...writers.keys()].map((handle) => complete(handle))
       drain = Promise.all([...cleanup, ...tasks])
         .then(() => {
           for (const handle of writers.keys()) {

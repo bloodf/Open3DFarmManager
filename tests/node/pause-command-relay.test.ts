@@ -24,6 +24,7 @@ import {
   readPrinterBinding,
 } from '../../packages/connector/src/control/printer-binding.ts'
 import type { PreparedPauseDriver } from '../../packages/connector/src/control/pause-dispatcher.ts'
+import { DriverRefusalError } from '../../packages/connector/src/control/driver-refusal.ts'
 import {
   encodeCommandV2,
   decodeCommandV2,
@@ -62,7 +63,11 @@ async function waitFor(condition: () => boolean, timeoutMs = 5000) {
  */
 async function relayFixture(
   t: test.TestContext,
-  options: { hold?: boolean; wallNow?: () => number } = {},
+  options: {
+    hold?: boolean
+    wallNow?: () => number
+    libraryRefusal?: 'driver' | 'guard'
+  } = {},
 ) {
   const cleanup: Array<() => unknown | Promise<unknown>> = []
   t.after(async () => {
@@ -150,6 +155,38 @@ async function relayFixture(
     entered = resolve
   })
   const driver: PreparedPauseDriver = {
+    ...(options.libraryRefusal
+      ? ({
+          controls: () => ['start_library_print' as const],
+          async execute(_action, _input, { binding, beforeSend }) {
+            if (options.libraryRefusal === 'driver')
+              throw new DriverRefusalError(
+                'state',
+                'Refused before the write',
+                {
+                  userMessage: 'A impressora não aceita o arquivo agora.',
+                },
+              )
+            if (options.libraryRefusal === 'guard') {
+              const mapping = readPrinterBinding(binding)
+              const observed = monotonicNow()
+              if (mapping)
+                relay.observe(binding, {
+                  assignmentId: mapping.assignment_id,
+                  printerKey: mapping.printer_key,
+                  connectionGeneration: 1,
+                  sequence: 2,
+                  ready: true,
+                  printState: 'printing',
+                  readyObservedMono: observed,
+                  printStateObservedMono: observed,
+                  receivedMono: observed,
+                })
+            }
+            return { acknowledged: beforeSend() }
+          },
+        } satisfies Partial<PreparedPauseDriver>)
+      : {}),
     prepare: async ({ binding }) => {
       const mapping = readPrinterBinding(binding)
       const now = performance.now()
@@ -160,7 +197,7 @@ async function relayFixture(
           connectionGeneration: 1,
           sequence: 1,
           ready: true,
-          printState: 'printing',
+          printState: options.libraryRefusal ? 'idle' : 'printing',
           readyObservedMono: now,
           printStateObservedMono: now,
           receivedMono: now,
@@ -330,7 +367,9 @@ async function relayFixture(
             printer_key: printerKey,
             control_binding_sha256: bindingHash,
             admission_nonce: admissionNonce,
-            actions: ['pause'],
+            actions: options.libraryRefusal
+              ? ['start_library_print']
+              : ['pause'],
           },
           issuer.privateKey,
         )
@@ -365,7 +404,9 @@ async function relayFixture(
         return signCommandV2(
           {
             v: 2,
-            purpose: 'printer-pause',
+            purpose: options.libraryRefusal
+              ? 'printer-control'
+              : 'printer-pause',
             cmd_id: randomUUID(),
             farm_id: binding.farm_id,
             agent_id: binding.agent_id,
@@ -374,8 +415,12 @@ async function relayFixture(
             transport_id: binding.transport_id,
             capability_id: capabilityId,
             assignment_id: binding.assignment_id,
-            action: 'pause',
-            args: {},
+            ...(options.libraryRefusal
+              ? {
+                  action: 'start_library_print' as const,
+                  args: { sha256: 'a'.repeat(64) },
+                }
+              : { action: 'pause' as const, args: {} }),
             issued_at: issuedAt,
             expires_at: issuedAt + 5000,
             nonce: randomBytes(16).toString('base64url'),
@@ -411,6 +456,55 @@ async function relayFixture(
     enteredRpc,
     releaseHold,
   }
+}
+
+for (const scenario of [
+  {
+    refusal: 'driver',
+    expected: {
+      outcome: 'not-sent',
+      code: 'state',
+      message: 'A impressora não aceita o arquivo agora.',
+    },
+  },
+  {
+    refusal: 'guard',
+    expected: { outcome: 'not-sent', code: 'guard-denied' },
+  },
+] as const) {
+  test(`library start ${scenario.refusal} refusal sends a coded result`, async (t) => {
+    const f = await relayFixture(t, { libraryRefusal: scenario.refusal })
+    assert.equal(f.open(), true)
+    const nonce = f.phases[0] as { admission_nonce: string }
+    const issued = await f.issueCapability(nonce.admission_nonce)
+    assert.deepEqual(
+      await f.relay.admitPeer({
+        transportId: f.transportId,
+        capabilityWire: issued.capabilityWire,
+        admissionProofWire: issued.admissionProofWire,
+      }),
+      { ok: true },
+    )
+    const signed = await f.signedCommand()
+    assert.equal(
+      await f.relay.commandPeer({
+        transportId: f.transportId,
+        wire: encodeCommandV2(signed),
+      }),
+      'not-sent',
+    )
+    assert.deepEqual(f.results, [
+      {
+        t: 'control.result',
+        command_id: signed.cmd_id,
+        ...scenario.expected,
+      },
+    ])
+    assert.equal(
+      readCommandOutcome(f.journal, signed.cmd_id)?.status,
+      'not-sent',
+    )
+  })
 }
 
 test('an admitted peer answers its single command with the exact decoded command id', async (t) => {

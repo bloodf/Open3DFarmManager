@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Ported from bloodf/embedder@cd06ce1b4120f8e991b632108892edbef760eaee
 
-import { normalize, type Vector3 } from './embedder-frames'
+import { normalize, type Vector3 } from './embedder-frames.ts'
 
-type Triangle = readonly [Vector3, Vector3, Vector3]
+export type Triangle = readonly [Vector3, Vector3, Vector3]
 const sub = (a: Vector3, b: Vector3): Vector3 => [
   a[0] - b[0],
   a[1] - b[1],
@@ -44,7 +44,12 @@ function round4(value: number): number {
   return Number(value.toFixed(4))
 }
 
-function edgeKeys(cs: Triangle): string[] {
+/**
+ * Undirected edge keys of one triangle: corners rounded to four decimals
+ * (Python-compatible halfway rounding), collapsed endpoints kept as one key.
+ * Shared with the selected-face preflight so both count the same edges.
+ */
+export function roundedTriangleEdgeKeys(cs: Triangle): string[] {
   const keys = cs.map((c) => c.map(round4).join(','))
   return [
     [keys[0]!, keys[1]!],
@@ -78,7 +83,7 @@ export function face_centre(
     }
     if (dot(nk, n) < cos_tol) continue
     flat.set(k, cs)
-    for (const edge of edgeKeys(cs))
+    for (const edge of roundedTriangleEdgeKeys(cs))
       byEdge.set(edge, [...(byEdge.get(edge) ?? []), k])
   }
   if (!flat.has(tri)) return null
@@ -86,7 +91,7 @@ export function face_centre(
   const todo = [tri]
   while (todo.length) {
     const current = todo.pop()!
-    for (const edge of edgeKeys(flat.get(current)!)) {
+    for (const edge of roundedTriangleEdgeKeys(flat.get(current)!)) {
       for (const k of byEdge.get(edge) ?? []) {
         if (!face.has(k)) {
           face.add(k)

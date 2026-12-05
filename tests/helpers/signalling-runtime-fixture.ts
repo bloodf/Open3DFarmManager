@@ -34,6 +34,10 @@ import {
   type SignallingClientFrame,
   type SignallingServerFrame,
 } from '../../packages/farm-protocol/src/signalling-socket.ts'
+import {
+  ExpandedInventoryServerControl,
+  decodeNegotiatedSignallingServerFrame,
+} from '../../packages/farm-protocol/src/expanded-inventory-negotiation.ts'
 import { signBrowserTransportProof } from '../../packages/farm-protocol/src/browser-transport-proof.ts'
 import {
   CredentialProofRequest,
@@ -64,6 +68,13 @@ export const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
 export class Native extends EventEmitter {
   _autoPong = false
   bufferedAmount = 0
+  /** The token the native handshake selected. A real `ws` server echoes the
+   * single offered token; a fixture may model a different actual selection. */
+  readonly protocol: string
+  constructor(protocol = '') {
+    super()
+    this.protocol = protocol
+  }
   terminate() {
     this.emit('terminated')
   }
@@ -73,6 +84,8 @@ export interface TestPeer {
   native: Native
   mode: SignallingMode
   wires: (SignallingServerFrame | PauseSignallingServerFrame)[]
+  /** Extension controls stay separate so legacy wire assertions stay exact. */
+  extensionWires: ExpandedInventoryServerControl[]
   request: { _req: IncomingMessage }
   _internal: { ws: Native }
   send(wire: string): void
@@ -377,6 +390,10 @@ export async function fixture(
     role: 'browser' | 'connector',
     headers: string[] = [],
     mode: SignallingMode = 'read-only',
+    protocol: string = mode === 'pause'
+      ? PAUSE_SIGNALLING_SUBPROTOCOL
+      : SIGNALLING_SUBPROTOCOL,
+    selectedProtocol: string = protocol,
   ): TestPeer {
     const raw = new IncomingMessage(new Socket())
     raw.method = 'GET'
@@ -393,25 +410,29 @@ export async function fixture(
       'Sec-WebSocket-Key',
       randomBytes(16).toString('base64'),
       'Sec-WebSocket-Protocol',
-      mode === 'pause' ? PAUSE_SIGNALLING_SUBPROTOCOL : SIGNALLING_SUBPROTOCOL,
+      protocol,
       ...(role === 'browser' ? ['Origin', origin, 'Cookie', sealed!] : []),
       ...headers,
     ]
-    const native = new Native(),
-      wires: (SignallingServerFrame | PauseSignallingServerFrame)[] = []
+    const native = new Native(selectedProtocol),
+      wires: (SignallingServerFrame | PauseSignallingServerFrame)[] = [],
+      extensionWires: ExpandedInventoryServerControl[] = []
     const value = {
       mode,
       raw,
       native,
       wires,
+      extensionWires,
       request: { _req: raw },
       _internal: { ws: native },
       send(wire: string) {
-        wires.push(
-          mode === 'pause'
-            ? decodePauseSignallingServerFrame(wire)
-            : decodeSignallingServerFrame(wire),
-        )
+        if (mode === 'pause') wires.push(decodePauseSignallingServerFrame(wire))
+        else {
+          const frame = decodeNegotiatedSignallingServerFrame(wire)
+          const expanded = ExpandedInventoryServerControl.safeParse(frame)
+          if (expanded.success) extensionWires.push(expanded.data)
+          else wires.push(frame as SignallingServerFrame)
+        }
         changes.emit('changed')
       },
       terminate() {
@@ -426,8 +447,12 @@ export async function fixture(
   async function connect(
     role: 'browser' | 'connector',
     mode: SignallingMode = 'read-only',
+    protocol: string = mode === 'pause'
+      ? PAUSE_SIGNALLING_SUBPROTOCOL
+      : SIGNALLING_SUBPROTOCOL,
+    headers: string[] = [],
   ) {
-    const p = peer(role, [], mode)
+    const p = peer(role, headers, mode, protocol)
     assert.equal(await runtime.upgrade(p.request, role, mode), undefined)
     runtime.open(p)
     assert.equal(p.raw.socket.destroyed, false)
@@ -492,8 +517,14 @@ export async function fixture(
       ),
     )
   }
-  async function inbox(mode: SignallingMode = 'read-only') {
-    const p = await connect('connector', mode)
+  async function inbox(
+    mode: SignallingMode = 'read-only',
+    protocol: string = mode === 'pause'
+      ? PAUSE_SIGNALLING_SUBPROTOCOL
+      : SIGNALLING_SUBPROTOCOL,
+    headers: string[] = [],
+  ) {
+    const p = await connect('connector', mode, protocol, headers)
     await send(p, {
       v: 1,
       t: mode === 'pause' ? 'pause.connector-begin' : 'connector.begin',
@@ -524,8 +555,13 @@ export async function fixture(
       )
     return p
   }
-  async function browserContext(mode: SignallingMode = 'read-only') {
-    const p = await connect('browser', mode)
+  async function browserContext(
+    mode: SignallingMode = 'read-only',
+    protocol: string = mode === 'pause'
+      ? PAUSE_SIGNALLING_SUBPROTOCOL
+      : SIGNALLING_SUBPROTOCOL,
+  ) {
+    const p = await connect('browser', mode, protocol)
     await send(p, {
       v: 1,
       ...(mode === 'pause'

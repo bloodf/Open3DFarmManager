@@ -38,6 +38,8 @@ export async function connectKobraX(options: {
   mqttPort?: number
   reconnectMs?: number
   signal?: AbortSignal
+  /** Current read authority, checked immediately before setup sends. */
+  beforeSetupSend?: () => boolean
   expectedIdentity?: { deviceId: string; modelId: string }
   onError?: (error: Error) => void
   onDisconnect?: () => void
@@ -70,10 +72,27 @@ export async function connectKobraX(options: {
   } catch {
     throw new Error('Kobra X client certificate or key is invalid')
   }
+  let setupStopped = false
+  const checkSetup = () => {
+    if (setupStopped) throw new Error('Kobra X setup ended')
+    options.signal?.throwIfAborted()
+    if (options.beforeSetupSend && !options.beforeSetupSend())
+      throw new Error('Kobra X read authority revoked')
+  }
   const pin = normalizeAnycubicPin(options.pinSha256)
-  const info = await readKobraXInfo(address, options.httpPort, options.signal)
+  const info = await readKobraXInfo(
+    address,
+    options.httpPort,
+    options.signal,
+    options.beforeSetupSend,
+  )
   const { modeId, deviceId, username, password } =
-    await recoverKobraXCredentials(info, options.httpPort, options.signal)
+    await recoverKobraXCredentials(
+      info,
+      options.httpPort,
+      options.signal,
+      options.beforeSetupSend,
+    )
   if (
     options.expectedIdentity &&
     (deviceId !== options.expectedIdentity.deviceId ||
@@ -100,6 +119,7 @@ export async function connectKobraX(options: {
   let tlsEstablished = false
   const client = new MqttClient(
     () => {
+      checkSetup()
       tlsEstablished = false
       const socket = connectAnycubicTls(
         { host: address, port: options.mqttPort ?? 9883, secureContext },
@@ -163,13 +183,17 @@ export async function connectKobraX(options: {
       ? { motionResultTimeoutMs: options.motionResultTimeoutMs }
       : {}),
   })
+  let closing: Promise<void> | undefined
   const close = () => {
+    if (closing) return closing
     usage.close()
-    return client.endAsync(true).then(() => {
+    closing = client.endAsync(true).then(() => {
       state.disconnect()
     })
+    return closing
   }
   function query(type: KobraXQuery) {
+    checkSetup()
     if (!client.connected) return
     // The Orca LAN client sends timestamped, null-data requests for info,
     // print, and multiColorBox. Keep the supplemental query frames as-is.
@@ -190,11 +214,13 @@ export async function connectKobraX(options: {
     )
   }
   let abort = () => {}
+  let clearSetupTimer = () => {}
   const started = new Promise<void>((resolve, reject) => {
     const timer = setTimeout(
       () => reject(new Error('Kobra X MQTT connection timed out')),
       4000,
     )
+    clearSetupTimer = () => clearTimeout(timer)
     function failed(error: Error) {
       clearTimeout(timer)
       if (ready) options.onError?.(error)
@@ -229,6 +255,12 @@ export async function connectKobraX(options: {
       accepted = false
     })
     client.on('connect', () => {
+      try {
+        checkSetup()
+      } catch (error) {
+        failed(error instanceof Error ? error : new Error(String(error)))
+        return
+      }
       accepted = true
       // The public tree carries `<type>/report` and the per-request
       // `response` acknowledgements ("received" only).
@@ -237,15 +269,20 @@ export async function connectKobraX(options: {
           failed(new Error('Kobra X status subscription failed'))
           return
         }
-        for (const type of [
-          'info',
-          'status',
-          'print',
-          'tempature',
-          'multiColorBox',
-          'extfilbox',
-        ] as const)
-          query(type)
+        try {
+          for (const type of [
+            'info',
+            'status',
+            'print',
+            'tempature',
+            'multiColorBox',
+            'extfilbox',
+          ] as const)
+            query(type)
+        } catch (error) {
+          failed(error instanceof Error ? error : new Error(String(error)))
+          return
+        }
         clearTimeout(timer)
         ready = true
         resolve()
@@ -320,12 +357,19 @@ export async function connectKobraX(options: {
   })
   try {
     options.signal?.throwIfAborted()
+    checkSetup()
     client.connect()
     await started
   } catch (error) {
+    setupStopped = true
+    // A guard can fail before we reach `await started`. Settle that promise
+    // too, so its abort rejection and timer cannot outlive this setup.
+    abort()
+    await started.catch(() => {})
     await close()
     throw error
   } finally {
+    clearSetupTimer()
     options.signal?.removeEventListener('abort', abort)
   }
   return {

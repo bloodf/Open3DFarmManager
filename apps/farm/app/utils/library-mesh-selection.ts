@@ -7,12 +7,13 @@
 // A generation covers farm, item, version, digest, plate and instance. Any
 // change, cancellation or disposal aborts the request in flight and drops
 // geometry, selection and readout; a late reply from an older generation
-// never publishes. Nothing retries, persists, applies or analyses: analysis
-// is always unavailable here.
+// never publishes. Nothing retries, persists or applies.
 
 import {
   parseMeshDisplayResponse,
+  type CompatibleMeshDisplayDTO,
   type MeshDisplayDTO,
+  type MeshDisplayProfile,
   type MeshDisplayRefusalCode,
   type MeshDisplayResponse,
   type MeshSelection,
@@ -43,9 +44,12 @@ function finiteDisplay(values: readonly number[]): void {
 const SHA256 = /^[0-9a-f]{64}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
-type Instance = MeshDisplayDTO['instances'][number]
+type Instance = CompatibleMeshDisplayDTO['instances'][number]
 
-function instanceAt(mesh: MeshDisplayDTO, instance: number): Instance {
+function instanceAt(
+  mesh: CompatibleMeshDisplayDTO,
+  instance: number,
+): Instance {
   if (!Number.isSafeInteger(instance) || instance < 0)
     throw new RangeError('Invalid mesh instance')
   const found = mesh.instances[instance]
@@ -53,13 +57,16 @@ function instanceAt(mesh: MeshDisplayDTO, instance: number): Instance {
   return found
 }
 
-export function triangleCount(mesh: MeshDisplayDTO, instance: number): number {
+export function triangleCount(
+  mesh: CompatibleMeshDisplayDTO,
+  instance: number,
+): number {
   return Math.floor(instanceAt(mesh, instance).indices.length / 3)
 }
 
 /** Original vertices of one triangle; every index is checked before access. */
 function vertices(
-  mesh: MeshDisplayDTO,
+  mesh: CompatibleMeshDisplayDTO,
   instance: number,
   triangle: number,
 ): readonly [Point3, Point3, Point3] {
@@ -101,7 +108,7 @@ const project = ([x, y, z]: Point3, view: MeshView): Point2 =>
   view === 'top' ? [x, 0 - y] : view === 'front' ? [x, 0 - z] : [y, 0 - z]
 
 export function projectTriangle(
-  mesh: MeshDisplayDTO,
+  mesh: CompatibleMeshDisplayDTO,
   instance: number,
   triangle: number,
   view: 'top' | 'front' | 'side',
@@ -140,7 +147,7 @@ function contains(points: readonly [Point2, Point2, Point2], p: Point2) {
 
 /** Whether a triangle has area in a view; edge-on faces are not pickable. */
 export function hasProjectedArea(
-  mesh: MeshDisplayDTO,
+  mesh: CompatibleMeshDisplayDTO,
   instance: number,
   triangle: number,
   view: MeshView,
@@ -156,7 +163,7 @@ export function hasProjectedArea(
 
 /** Every original triangle containing the point, in original order. */
 export function pickFaces(
-  mesh: MeshDisplayDTO,
+  mesh: CompatibleMeshDisplayDTO,
   instance: number,
   view: 'top' | 'front' | 'side',
   pointMm: Point2,
@@ -180,7 +187,7 @@ export function pickFaces(
 }
 
 export function selectFace(
-  mesh: MeshDisplayDTO,
+  mesh: CompatibleMeshDisplayDTO,
   instance: number,
   triangle: number,
 ): MeshSelection {
@@ -196,7 +203,7 @@ export function selectFace(
 
 /** Finite padded viewBox of one instance; a zero span displays as 1 mm. */
 export function projectionViewBox(
-  mesh: MeshDisplayDTO,
+  mesh: CompatibleMeshDisplayDTO,
   instance: number,
   view: MeshView,
 ): readonly [number, number, number, number] {
@@ -240,7 +247,7 @@ const triple = (p: Point3) => p.map((v) => decimal.format(v)).join('; ')
 const clean = (v: number) => (Object.is(v, -0) ? 0 : v)
 
 export function faceCard(
-  mesh: MeshDisplayDTO,
+  mesh: CompatibleMeshDisplayDTO,
   instance: number,
   triangle: number,
 ): FaceCard {
@@ -294,7 +301,7 @@ export interface FacePage {
  * `triangles` is omitted). Each card keeps its original triangle index.
  */
 export function facePage(
-  mesh: MeshDisplayDTO,
+  mesh: CompatibleMeshDisplayDTO,
   instance: number,
   page: number,
   triangles?: readonly number[],
@@ -318,7 +325,10 @@ export function facePage(
 }
 
 /** Navigation label only; identity stays in the instance key. */
-export function instanceLabel(mesh: MeshDisplayDTO, instance: number): string {
+export function instanceLabel(
+  mesh: CompatibleMeshDisplayDTO,
+  instance: number,
+): string {
   const { key } = instanceAt(mesh, instance)
   const component =
     key.component.kind === 'component'
@@ -335,11 +345,17 @@ export interface MeshContext {
   readonly plate: number
 }
 
+export type MeshPreviewBody = {
+  readonly sha256: string
+  readonly plate: number
+  readonly profile?: 'library-mesh-selection-v2'
+}
+
 export type MeshPreviewFetch = (
   url: string,
-  body: { readonly sha256: string; readonly plate: number },
+  body: MeshPreviewBody,
   signal: AbortSignal,
-) => Promise<MeshDisplayResponse>
+) => Promise<MeshDisplayResponse<MeshDisplayProfile>>
 
 export type MeshRefusalKind =
   | 'invalid'
@@ -411,10 +427,10 @@ export type MeshSelectionState =
       readonly status: 'ready'
       readonly generation: number
       readonly context: MeshContext
-      readonly mesh: MeshDisplayDTO
+      readonly mesh: CompatibleMeshDisplayDTO
       readonly instance: number
       readonly selection: MeshSelection | null
-      readonly analysis: 'unavailable'
+      readonly analysis: 'unavailable' | 'requestable'
     }
   | {
       readonly status: 'refused'
@@ -466,6 +482,7 @@ const sameContext = (a: MeshContext | null, b: MeshContext | null) =>
 export function createMeshSelectionController(options: {
   fetcher: MeshPreviewFetch
   changed: () => void
+  profile?: 'library-mesh-selection-v2'
 }): MeshSelectionController {
   let context: MeshContext | null = null
   let generation = 0
@@ -509,15 +526,20 @@ export function createMeshSelectionController(options: {
       const abort = new AbortController()
       controller = abort
       publish({ status: 'loading', generation, context: bound })
-      let response: MeshDisplayResponse
+      let response: MeshDisplayResponse<MeshDisplayProfile>
       try {
-        response = parseMeshDisplayResponse(
-          await options.fetcher(
-            meshPreviewURL(bound),
-            { sha256: bound.sourceSHA, plate: bound.plate },
-            abort.signal,
-          ),
+        const value = await options.fetcher(
+          meshPreviewURL(bound),
+          {
+            sha256: bound.sourceSHA,
+            plate: bound.plate,
+            ...(options.profile ? { profile: options.profile } : {}),
+          },
+          abort.signal,
         )
+        response = options.profile
+          ? parseMeshDisplayResponse(value, options.profile)
+          : parseMeshDisplayResponse(value)
       } catch {
         if (mine !== generation || abort.signal.aborted) return
         controller = null
@@ -554,7 +576,7 @@ export function createMeshSelectionController(options: {
         mesh,
         instance: 0,
         selection: null,
-        analysis: 'unavailable',
+        analysis: mesh.analysis,
       })
     },
     cancel() {
@@ -661,15 +683,16 @@ export function createMeshPreviewFetch(
     url: string,
     init: {
       readonly method: 'POST'
-      readonly body: { readonly sha256: string; readonly plate: number }
+      readonly body: MeshPreviewBody
       readonly signal: AbortSignal
     },
   ) => Promise<Response>,
 ): MeshPreviewFetch {
   return async (url, body, signal) => {
     const response = await request(url, { method: 'POST', body, signal })
-    return parseMeshDisplayResponse(
-      await readBoundedMeshResponse(response, signal),
-    )
+    const value = await readBoundedMeshResponse(response, signal)
+    return body.profile
+      ? parseMeshDisplayResponse(value, body.profile)
+      : parseMeshDisplayResponse(value)
   }
 }

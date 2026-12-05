@@ -2,6 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { answerApiQuery } from '../../packages/connector/src/runtime/api-query.ts'
 import type { FileListTarget } from '../../packages/connector/src/runtime/file-list.ts'
+import { randomUUID } from 'node:crypto'
+import { provisionKobraXPrinter } from '../../packages/connector/src/control/printer-binding.ts'
+import type { KobraXFileConnect } from '../../packages/connector/src/kobra-x/file-list.ts'
 import {
   MAX_API_QUERY_RESULT_BYTES,
   type ApiQueryRequest,
@@ -275,4 +278,98 @@ test('creality and anycubic stay unsupported', async () => {
     const page = await ask({ backend } as FileListTarget, 0, 10)
     assert.deepEqual(page, { kind: 'error', error: 'unsupported' })
   }
+})
+
+test('kobra-x API listing reads the list only and keeps the page shape', async () => {
+  const calls: string[] = []
+  let closes = 0
+  const connect: KobraXFileConnect = async (options) => {
+    assert.equal(options.reconnectMs, 0)
+    return {
+      identity: { deviceId: 'synthetic-device', modelId: '20030' },
+      async close() {
+        closes++
+      },
+      control: {
+        files: {
+          async list(call) {
+            calls.push('list')
+            assert.equal(call?.beforeSend(), true)
+            return {
+              kind: 'confirmed',
+              correlated: true,
+              report: {
+                type: 'file',
+                action: 'listLocal',
+                msgid: 'm',
+                state: 'done',
+                code: 200,
+                data: {},
+              },
+              data: [
+                {
+                  filename: 'sample.3mf',
+                  sizeBytes: 1234,
+                  modifiedAtMs: 1700000000,
+                },
+                { filename: 'sample.gcode', sizeBytes: 500 },
+              ],
+            }
+          },
+          async details(filename) {
+            calls.push(`details:${filename}`)
+            return { kind: 'unanswered' }
+          },
+        },
+      },
+    }
+  }
+  const target: FileListTarget = {
+    backend: 'kobra-x',
+    binding: provisionKobraXPrinter(
+      {
+        assignment_id: randomUUID(),
+        farm_id: randomUUID(),
+        agent_id: randomUUID(),
+        printer_key: 'synthetic',
+      },
+      {
+        printerKey: 'synthetic',
+        host: '192.0.2.10',
+        modelId: '20030',
+        deviceId: 'synthetic-device',
+        clientCertFile: '/synthetic/client.json',
+        pinSha256: 'a'.repeat(64),
+      },
+    ),
+    connect,
+    readCertificate: () => ({
+      ok: true,
+      cert: {
+        version: 1,
+        format: 'pem',
+        subject: 'CN=AnycubicSlicer',
+        commonName: 'AnycubicSlicer',
+        notBefore: 0,
+        notAfter: Number.MAX_SAFE_INTEGER,
+        notBeforeIso: '1970-01-01T00:00:00.000Z',
+        notAfterIso: '2100-01-01T00:00:00.000Z',
+        fingerprintSha256: 'b'.repeat(64),
+        certificatePem: 'synthetic-certificate',
+        keyPem: 'synthetic-key',
+      },
+    }),
+  }
+  const page = await ask(target, 0, 10)
+  // Previews stay off: no details fan-out, and no layer field on the API row.
+  assert.deepEqual(calls, ['list'])
+  assert.equal(closes, 1)
+  assert.deepEqual(page, {
+    kind: 'files',
+    data: [
+      { name: 'sample.3mf', sizeBytes: 1234, modifiedAt: 1700000000 },
+      { name: 'sample.gcode', sizeBytes: 500, modifiedAt: 0 },
+    ],
+    nextOffset: null,
+  })
 })

@@ -280,12 +280,10 @@ function parseSliceInfo(
       const colour = attrs.get('color')
       const meters = number(attrs.get('used_m'))
       const grams = number(attrs.get('used_g'))
-      if (
-        rejectNegativeUsage &&
-        ((meters !== undefined && meters < 0) ||
-          (grams !== undefined && grams < 0))
-      )
-        throw new InvalidUsageError()
+      if (rejectNegativeUsage) {
+        validateLibraryUsage(attrs.get('used_m'))
+        validateLibraryUsage(attrs.get('used_g'))
+      }
       if (type) filament.type = type
       if (colour) filament.colour = colour
       if (meters !== undefined && meters >= 0) filament.usedMeters = meters
@@ -300,6 +298,7 @@ function parseSliceInfo(
     }
     const plate: SliceInfoPlate = { index, filaments, objects }
     const prediction = number(meta.get('prediction'))
+    if (rejectNegativeUsage) validateLibraryUsage(meta.get('weight'))
     const weight = number(meta.get('weight'))
     const nozzle = number(meta.get('nozzle_diameters')?.split(/[;,]/)[0])
     const model = meta.get('printer_model_id')
@@ -450,6 +449,21 @@ function unescapeXml(value: string): string {
 
 function decode(data: Uint8Array): string {
   return new TextDecoder().decode(data)
+}
+
+/** Strict refusal only; extraction retains the source decimal grammar below. */
+function validateLibraryUsage(value: string | undefined): void {
+  if (value === undefined) return
+  const match = /^\s*([+-]?)(\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$/.exec(
+    value,
+  )
+  if (!match) return
+  // Inspect the mantissa before conversion: negative nonzero values can underflow to -0.
+  if (
+    (match[1] === '-' && /[1-9]/.test(match[2]!)) ||
+    !Number.isFinite(Number(value))
+  )
+    throw new InvalidUsageError()
 }
 
 function number(value: string | undefined): number | undefined {

@@ -84,7 +84,8 @@ node --test tests/node/moonraker-pause-driver.test.ts
 
 ## 8. Acceptance
 
-- Zero bytes reach the socket before the returned closure runs.
+- No physical command frame reaches the socket before the guarded handoff invokes the returned closure. Read-only `printer.objects.query` preflight may reach the socket earlier, but must remain retained on the writer and drain on close before quiescence can be certified.
+- The reply deadline starts when the reply slot is armed, before the command is sent. No `await` may be introduced between guarded preparation resolution and the final `guard.handoff`.
 - The closure writes one frame whose method and params match the section 2 anchors and the pinned fixtures.
 - A delayed child or close keeps the writer non-quiescent; a rejected close never settles.
 - A revoke before the closure produces no later write.
@@ -93,6 +94,10 @@ node --test tests/node/moonraker-pause-driver.test.ts
 - With no guard present, legacy `execute`/`pauseOnce` behaviour is unchanged.
 - No proof from status, timestamp, timeout, absence, the public result or early promise resolution.
 
+These F1/F2 corrections follow the integrated source reviewed in [moonraker-guarded-lifecycle-review.md](moonraker-guarded-lifecycle-review.md). In `packages/connector/src/moonraker/pause-driver.ts`, `query` uses `printer.objects.query`, `guardedExecute` retains its dispatch, `enclose` calls `armRequest` before returning the send closure, and `armRequest` starts the reply timer while arming. The dispatcher in `packages/connector/src/control/pause-dispatcher.ts` retains guarded preparation and performs the final checks and `guard.handoff` without an intervening `await`. The driver's `close()` drains retained children and send callbacks on successful close. A failed close remains fail-closed under the existing writer-poisoning requirement. The arm-to-handoff interval consumes the existing reply window. This correction records that contract without changing timer behavior, activation or authority, and makes no hardware acceptance claim.
+
 ## 9. Validation and resources
 
 This document changes no executable file and owns no unit test; validation is Prettier on this file and `git diff --check`. Lint, typecheck and build remain owned by the native publication gate; integration, database, security and e2e acceptance stay deferred under the project completion rule. Formatting used the repository's pinned Prettier 3.10.1; nothing was installed. No container, simulator, database, printer or service was started, so no task-owned runtime resource required cleanup.
+
+The F1/F2 wording correction was checked against the integrated source and with `git diff --check`. No formatter, test, lint, typecheck or build was run for this correction. Native independent review and qualification remain required before publication. Gortex returned no result for the bounded symbol query, so source verification used bounded text reads without creating an index. No hardware acceptance is claimed.

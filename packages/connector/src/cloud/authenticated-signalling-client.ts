@@ -39,7 +39,7 @@ import { ConnectorIdentity } from '../identity/store.ts'
 import {
   SignallingClientChannel,
   type SocketPort,
-  type ReadonlyInventoryAdapter,
+  type ConnectorInventoryAdapter,
   type SignallingSocketAttempt,
   type ChannelClock,
 } from '../webrtc/signalling-client-channel.ts'
@@ -90,8 +90,7 @@ export function connectorSocket(
   return fixedConnectorSocket(
     url,
     '/api/signalling/connector',
-    inventoryProtocol === EXPANDED_INVENTORY_SIGNALLING_PROTOCOL &&
-      !supportsApiQueries
+    inventoryProtocol === EXPANDED_INVENTORY_SIGNALLING_PROTOCOL
       ? inventoryProtocol
       : 'open3dfarm.signalling.v1',
     MAX_SIGNALLING_SOCKET_BYTES,
@@ -259,7 +258,7 @@ type Options = {
     frame: Extract<SignallingServerFrame, { t: 'connector.api-command' }>,
     report: (wire: string) => void,
   ) => void
-  inventory?: ReadonlyInventoryAdapter
+  inventory?: ConnectorInventoryAdapter
   /**
    * Owner-supplied expanded inventory mount for one admitted transport. Absent
    * keeps every peer free of an inventory channel. Supplying it never creates
@@ -381,20 +380,24 @@ export class AuthenticatedConnectorSignallingClient {
     this.#tokenHash = createHash('sha256')
       .update(scope.token)
       .digest('base64url')
+    // The owner-installed read mount can share the admitted inbox. A bare
+    // control adapter cannot opt an API-capable client into the extension.
     this.#channel = new SignallingClientChannel({
-      ...(options.inventory && !options.onApiCommand && !options.onApiQuery
+      ...(options.inventory &&
+      (options.inventoryMount || (!options.onApiCommand && !options.onApiQuery))
         ? {
             inventory: {
               adapter: {
-                onControl: (control) => {
-                  options.inventory?.onControl(control)
+                onControl: async (control, sendProof) => {
+                  await options.inventory?.onControl(control, sendProof)
                   if (!this.#channel.current()) return
                   // Owner-driven triggers only. A control can never create a
                   // channel on its own: the peer still requires mutual support
                   // and a current authenticated observation.
-                  if (control.t === 'rtc.inventory-support')
+                  if (control.t === 'connector.inventory-role-observation')
                     this.#peer?.mountInventory?.()
-                  else this.#peer?.closeInventory?.('inventory-unavailable')
+                  else if (control.t === 'rtc.inventory-unavailable')
+                    this.#peer?.closeInventory?.('inventory-unavailable')
                 },
               },
               transportId: () =>

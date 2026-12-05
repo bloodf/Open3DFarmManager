@@ -54,10 +54,12 @@ import { loadExistingIdentity } from '../identity/store.ts'
 import { readDurableRevision } from '../provisioning/revision.ts'
 import { createInventoryPurposeKeySource } from '../webrtc/inventory-purpose-key-source.ts'
 import { createInventoryServiceResponder } from '../webrtc/inventory-service-responder.ts'
-import { createInventoryReadDispatcher } from '../webrtc/inventory-read-dispatcher.ts'
-import type { ConnectorInventoryMount } from '../webrtc/readonly-peer.ts'
+import { createConnectorInventoryMount } from '../webrtc/inventory-mount.ts'
 import type { ExpandedInventoryServiceStatement } from '../../../farm-protocol/src/expanded-inventory-service.ts'
-import { createInventoryServiceObservationSource } from './inventory-service-observation.ts'
+import {
+  createInventoryServiceObservationSource,
+  type InventoryServiceRuntime,
+} from './inventory-service-observation.ts'
 import {
   createRfidObservationProducer,
   createRfidOfferProvider,
@@ -913,7 +915,6 @@ async function runConnectorAgentOnce(
       const inventoryPurpose = createExpandedInventoryPurpose(
         config.expandedInventory,
       )
-      let inventorySupportedTransport: string | undefined
       const inventorySource = inventoryPurpose
         ? createInventoryPurposeKeySource({
             metadataPath: inventoryPurpose.metadataPath,
@@ -943,96 +944,38 @@ async function runConnectorAgentOnce(
           },
           bindingExpiresAt: inventoryPurpose.bindingExpiresAt,
         })
+      let inventoryRuntime: InventoryServiceRuntime | null = null
       const inventoryObservation = createInventoryServiceObservationSource({
         scope: { farmId: credential.farm_id, agentId: credential.agent_id },
-        currentRuntime: () =>
-          inventoryProvider === null
-            ? null
-            : {
-                farmId: credential.farm_id,
-                agentId: credential.agent_id,
-                configurationRevision:
-                  readDurableRevision(input.dataDirectory) ?? -1,
-                collection: { spoolman: config.collection.spoolman },
-                assignments: config.assignments,
-                provider: inventoryProvider,
-              },
+        currentRuntime: () => {
+          const revision = readDurableRevision(input.dataDirectory)
+          if (!inventoryProvider || revision === null) {
+            inventoryRuntime = null
+          } else if (
+            inventoryRuntime?.provider !== inventoryProvider ||
+            inventoryRuntime.configurationRevision !== revision
+          ) {
+            inventoryRuntime = {
+              farmId: credential.farm_id,
+              agentId: credential.agent_id,
+              configurationRevision: revision,
+              collection: { spoolman: config.collection.spoolman },
+              assignments: config.assignments,
+              provider: inventoryProvider,
+            }
+          }
+          return inventoryRuntime
+        },
         readDurableRevision: () => readDurableRevision(input.dataDirectory),
       })
       rfidServiceSource = inventoryObservation
+      const inventoryClock = {
+        sample: () => ({ wall: Date.now(), monotonic: performance.now() }),
+      }
       const inventoryResponder = createInventoryServiceResponder({
         source: inventoryObservation,
-        clock: {
-          sample: () => ({ wall: Date.now(), monotonic: performance.now() }),
-        },
+        clock: inventoryClock,
       })
-      let inventoryResponderCurrent = false
-      // Default-disabled production mount. Every gate below is Connector-owned:
-      // the socket adapter must report mutual support for this exact admitted
-      // transport, the purpose pin and the service observation must both be
-      // current, and the opaque observation must authenticate against that pin.
-      const inventoryMount = (
-        transportId: () => string | undefined,
-      ): ConnectorInventoryMount | undefined => {
-        if (!inventoryPurpose) return undefined
-        return {
-          supported: () => {
-            const id = transportId()
-            return id !== undefined && inventorySupportedTransport === id
-          },
-          eligible: () => {
-            const lease = inventorySource?.current()
-            return (
-              lease !== null &&
-              lease !== undefined &&
-              inventoryProvider !== null &&
-              inventoryResponderCurrent
-            )
-          },
-          open: async ({ attestation, port, currentPeer }) => {
-            const lease = inventorySource?.current()
-            const assignment = config.assignments.find(
-              (value) =>
-                value.farm_id === credential.farm_id &&
-                value.agent_id === credential.agent_id,
-            )
-            if (
-              !lease ||
-              !assignment ||
-              inventoryProvider === null ||
-              !currentPeer()
-            )
-              return null
-            const service = await inventoryObservation.current({
-              assignmentId: assignment.assignment_id,
-              printerKey: assignment.printer_key,
-            })
-            if (!service) return null
-            return createInventoryReadDispatcher({
-              attestation,
-              // The observation challenge record has no trusted carrier yet:
-              // no server control delivers it and no browser frame can
-              // provision it. Null revokes; it never falls back to metadata.
-              localCurrent: () => null,
-              clock: {
-                sample: () => ({
-                  wall: Date.now(),
-                  monotonic: performance.now(),
-                }),
-              },
-              provider: inventoryProvider,
-              service,
-              currentService: () =>
-                inventoryObservation.current({
-                  assignmentId: assignment.assignment_id,
-                  printerKey: assignment.printer_key,
-                }),
-              port,
-              currentPeer,
-            })
-          },
-        }
-      }
       const readApiQuery = createApiQueryReader(
         config,
         input.dataDirectory,
@@ -1050,6 +993,15 @@ async function runConnectorAgentOnce(
           onReconnect: () => logger.info('reconnect'),
           createSession(onTerminal, onAdmitted) {
             const inbox = new AbortController()
+            const inventory = inventorySource
+              ? createConnectorInventoryMount({
+                  responder: inventoryResponder,
+                  keys: inventorySource,
+                  source: inventoryObservation,
+                  provider: () => inventoryProvider,
+                  clock: inventoryClock,
+                })
+              : undefined
             let pendingQueries = 0
             let socket: SocketPort | undefined
             let detachJobReports: (() => void) | undefined
@@ -1072,27 +1024,18 @@ async function runConnectorAgentOnce(
               {
                 genuineStatus: { assignmentRefs: refs, detailSourceFor },
                 ...(cameraMedia ? { cameraMedia } : {}),
-                ...(inventoryPurpose
+                ...(inventory
                   ? {
-                      inventory: {
-                        onControl(control) {
-                          // Mutual support is recorded only for the exact
-                          // admitted transport it names; any other control
-                          // withdraws it immediately.
-                          inventorySupportedTransport =
-                            control.t === 'rtc.inventory-support'
-                              ? control.transport_id
-                              : undefined
-                        },
-                      },
-                      inventoryMount,
+                      inventory: inventory.adapter,
+                      inventoryMount: inventory.mount,
                     }
                   : {}),
-                async socketFactory() {
+                async socketFactory(attempt) {
                   socket = await connectorSocket(
                     signalling.endpoint,
                     undefined,
                     true,
+                    attempt.protocol,
                   )
                   return socket
                 },
@@ -1212,19 +1155,14 @@ async function runConnectorAgentOnce(
                 },
                 onAuthorityRevoked(serverSeq) {
                   closeInbox()
+                  inventory?.close()
                   offline?.revoke(serverSeq)
                 },
                 onVerifiedAdmission: (admission) => {
                   diagnostic({ kind: 'readonly-admitted' })
-                  if (!inventoryPurpose) return
-                  // Admitted v2 state plus the real enrolled identity signer.
-                  // The proof can only be produced for this exact binding; no
-                  // challenge carrier exists yet to request one.
-                  const sampled = {
-                    wall: Date.now(),
-                    monotonic: performance.now(),
-                  }
-                  inventoryResponderCurrent = inventoryResponder.update({
+                  if (!inventory || admission.binding.v !== 2) return
+                  const sampled = inventoryClock.sample()
+                  inventory.admit({
                     binding: admission.binding,
                     assignments: refs,
                     enrollment: {
@@ -1259,8 +1197,7 @@ async function runConnectorAgentOnce(
                 },
                 onTerminal(reason) {
                   closeInbox()
-                  inventoryResponderCurrent = false
-                  inventoryResponder.update(null)
+                  inventory?.close()
                   try {
                     diagnostic({
                       kind: 'readonly-terminal',
@@ -1299,7 +1236,9 @@ async function runConnectorAgentOnce(
               dispose: (ms) => client.dispose(ms),
             }
           },
-        }).catch(fail),
+        })
+          .finally(() => inventorySource?.close())
+          .catch(fail),
       )
     }
     // Credential renewal: a persisted, server-confirmed successor restarts the

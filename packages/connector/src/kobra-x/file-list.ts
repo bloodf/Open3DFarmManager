@@ -67,6 +67,8 @@ export async function listKobraXFiles(input: {
       return false
     }
   }
+  const owned = new AbortController()
+  const signal = AbortSignal.any([input.signal, owned.signal])
   const check = () => {
     if (!current()) throw unavailable()
   }
@@ -78,21 +80,26 @@ export async function listKobraXFiles(input: {
   check()
   const disconnected = new AbortController()
   const connect: KobraXFileConnect = input.connect ?? connectKobraX
-  const session = await connect({
-    address: local.host,
-    printerKey: local.printerKey,
-    pinSha256: local.pinSha256,
-    expectedIdentity: { deviceId: local.deviceId, modelId: local.modelId },
-    ...(local.reportIdentity ? { reportIdentity: local.reportIdentity } : {}),
-    clientIdentity: {
-      cert: certificate.cert.certificatePem,
-      key: certificate.cert.keyPem,
-    },
-    reconnectMs: 0,
-    signal: input.signal,
-    onDisconnect: () => disconnected.abort(),
-  })
+  let session: KobraXFileSession | undefined
   try {
+    session = await connect({
+      address: local.host,
+      printerKey: local.printerKey,
+      pinSha256: local.pinSha256,
+      expectedIdentity: { deviceId: local.deviceId, modelId: local.modelId },
+      ...(local.reportIdentity ? { reportIdentity: local.reportIdentity } : {}),
+      clientIdentity: {
+        cert: certificate.cert.certificatePem,
+        key: certificate.cert.keyPem,
+      },
+      reconnectMs: 0,
+      signal,
+      beforeSetupSend: () => {
+        if (!current()) owned.abort()
+        return !owned.signal.aborted && current()
+      },
+      onDisconnect: () => disconnected.abort(),
+    })
     if (
       session.identity.deviceId !== local.deviceId ||
       session.identity.modelId !== local.modelId
@@ -119,7 +126,8 @@ export async function listKobraXFiles(input: {
     check()
     return rows
   } finally {
-    await session.close().catch(() => {})
+    owned.abort()
+    await session?.close().catch(() => {})
   }
 }
 

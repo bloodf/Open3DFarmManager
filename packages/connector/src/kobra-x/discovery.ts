@@ -23,9 +23,13 @@ async function request(
   path: string,
   method: string,
   signal?: AbortSignal,
+  beforeSend?: () => boolean,
 ) {
   if (!isLocalAddress(address))
     throw new Error('Kobra X requires a local IPv4 address')
+  signal?.throwIfAborted()
+  if (beforeSend && !beforeSend())
+    throw new Error('Kobra X read authority revoked')
   const response = await fetch(new URL(path, `http://${address}:${port}`), {
     method,
     headers: method === 'POST' ? { Connection: 'close' } : {},
@@ -56,8 +60,9 @@ export async function readKobraXInfo(
   address: string,
   port = 18910,
   signal?: AbortSignal,
+  beforeSend?: () => boolean,
 ) {
-  const info = await request(address, port, '/info', 'GET', signal)
+  const info = await request(address, port, '/info', 'GET', signal, beforeSend)
   if (
     info.ctrlType !== 'lan' ||
     info.modelId !== '20030' ||
@@ -148,6 +153,7 @@ export async function recoverKobraXCredentials(
   info: Awaited<ReturnType<typeof readKobraXInfo>>,
   port = 18910,
   signal?: AbortSignal,
+  beforeSend?: () => boolean,
 ) {
   try {
     if (!/^[\x20-\x7e]{32}$/.test(info.token)) throw new Error()
@@ -163,6 +169,7 @@ export async function recoverKobraXCredentials(
       '/ctrl?' + query,
       'POST',
       signal,
+      beforeSend,
     )
     const { token: iv, info: encoded } = record(response.data)
     if (

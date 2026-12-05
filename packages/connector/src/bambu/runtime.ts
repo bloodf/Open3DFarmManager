@@ -1,6 +1,7 @@
 import { mapBambuFirmware } from './firmware.ts'
 import { mergeBambuMachineProfile } from '../machine-profile/bambu.ts'
-import { applyBambuAmsReport } from './ams.ts'
+import { applyBambuAmsReport, decodeBambuAms } from './ams.ts'
+import type { BambuMaterial } from './ams.ts'
 import type { MachineProfile } from '../../../farm-protocol/src/machine-profile.ts'
 import { decodeBambuVersion } from './version.ts'
 import type { RawPrinterObservation } from '../runtime/farm-snapshot-provider.ts'
@@ -19,11 +20,44 @@ import {
 } from './transport.ts'
 
 type Fields = Omit<PrinterState, 'printerKey' | 'observedAt'>
+/** One slot as this report itself described it, with its literal evidence. */
+type ReportedRfidSlot = Readonly<{
+  slot: string
+  rfidEvidence?: BambuMaterial['rfidEvidence']
+}>
+/**
+ * The literal RFID evidence one report carried, taken before any merge with
+ * previously known slots, so a slot retained from an earlier report can never
+ * pass for a fresh observation. Only `slot` and `rfidEvidence` travel: no
+ * other material field is an identity.
+ */
+function reportedRfid(
+  print: Record<string, unknown>,
+  observedAtMonoMs: number,
+  ttl: number,
+) {
+  const reported = decodeBambuAms(print)
+  if (!reported.materials.length) return undefined
+  return {
+    observedAtMonoMs,
+    validUntilMonoMs: observedAtMonoMs + ttl,
+    materials: reported.materials.map((item): ReportedRfidSlot => ({
+      slot: item.slot,
+      ...(item.rfidEvidence ? { rfidEvidence: item.rfidEvidence } : {}),
+    })),
+  }
+}
 export type BambuRuntimeEvent =
   | {
       kind: 'snapshot'
       printer: PrinterState
       firmwareObservation?: RawPrinterObservation['firmwareObservation']
+      /** Present only when this very report described slots. */
+      rfidReport?: Readonly<{
+        observedAtMonoMs: number
+        validUntilMonoMs: number
+        materials: ReportedRfidSlot[]
+      }>
       source: {
         serial: string
         epoch: number
@@ -70,6 +104,9 @@ export function createBambuRuntimeSubscription(input: {
   let connected = false
   let activeJob = false
   let filamentUsage: FilamentUsage[] | undefined
+  // Evidence of the report currently being applied; consumed by its own
+  // publish, so a timer-driven republish never re-sends it.
+  let pendingRfid: ReturnType<typeof reportedRfid>
   const clear = () => {
     firmwareObservation = undefined
     machine = undefined
@@ -79,6 +116,7 @@ export function createBambuRuntimeSubscription(input: {
     times = {}
     activeJob = false
     filamentUsage = undefined
+    pendingRfid = undefined
     clearTimeout(timer)
   }
   const unavailable = (
@@ -109,10 +147,15 @@ export function createBambuRuntimeSubscription(input: {
       printerKey: binding.printerKey,
       observedAt: Date.now(),
     })
+    // Evidence rides only with the fields this report stamped: a pruned
+    // materials field leaves nothing current to describe.
+    const rfid = fields.materials === undefined ? undefined : pendingRfid
+    pendingRfid = undefined
     if (parsed.success)
       input.onEvent({
         kind: 'snapshot',
         ...(firmwareObservation ? { firmwareObservation } : {}),
+        ...(rfid ? { rfidReport: rfid } : {}),
         printer: parsed.data,
         source: {
           serial: binding.serial,
@@ -166,6 +209,8 @@ export function createBambuRuntimeSubscription(input: {
         },
         onReport(payload) {
           if (signal.aborted || !connected) return
+          // This report replaces any evidence it did not itself carry.
+          pendingRfid = undefined
           let rawFirmware: unknown
           try {
             rawFirmware = JSON.parse(payload.toString('utf8'))
@@ -280,6 +325,13 @@ export function createBambuRuntimeSubscription(input: {
             const materials = applyBambuAmsReport(
               fields.materials,
               reportedPrint as Record<string, unknown>,
+            )
+            // Read the same report again, before the merge above: only this
+            // report's own trays are a current observation.
+            pendingRfid = reportedRfid(
+              reportedPrint as Record<string, unknown>,
+              now,
+              ttl,
             )
             if (materials) {
               observed.materials = materials.map((item) =>

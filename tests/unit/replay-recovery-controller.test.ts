@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   createReplayAttemptStore,
+  replaySha256,
   type ReplayAttempt,
 } from '../../apps/farm/app/utils/replay-attempt-store'
 import {
@@ -10,6 +11,8 @@ import {
   type RecoveryTransport,
   type VerifiedRecoveryControl,
 } from '../../apps/farm/app/utils/replay-recovery-controller'
+import { createRecoveryChannelTransport } from '../../apps/farm/app/utils/webrtc/replay-recovery-transport'
+import { canonicalize } from '../../packages/farm-protocol/src/canonical'
 import {
   decodeReplayRecoveryRequest,
   encodeReplayRecoveryReply,
@@ -261,6 +264,85 @@ async function reload(db: ReturnType<typeof database>) {
 }
 
 describe('inactive replay recovery controller', () => {
+  it.each(['applied', 'not-sent', 'outcome-unknown'] as const)(
+    'keeps a handoff blocked with historical %s evidence',
+    async (outcome) => {
+      const db = database()
+      const store = createReplayAttemptStore(db.factory)
+      const prepared: ReplayAttempt = {
+        ...preparedFor(id),
+        originalOutcome: 'pending',
+        contextCommitment: await replaySha256(canonicalize(context)),
+      }
+      const { handle } = await store.prepareReplayHandoff(prepared, 10)
+      const evidence = { outcome, claimed_at: 10, finished_at: 20 }
+      await store.recordReplayEvidence(context, attempt, evidence)
+      const originalTransportResult =
+        outcome === 'outcome-unknown' ? { outcome, recordedAt: 21 } : null
+      if (originalTransportResult)
+        await store.recordOriginalTransportResult({
+          context,
+          attempt,
+          handle,
+          result: originalTransportResult,
+        })
+
+      const before = db.rows()
+      const sent: string[] = []
+      const channel = {
+        readyState: 'open',
+        send: (wire: string) => sent.push(wire),
+        onmessage: null as ((event: { data: string }) => void) | null,
+      }
+      const transport = createRecoveryChannelTransport({
+        channel: channel as unknown as RTCDataChannel,
+        transportId: () => transportId,
+        available: () => true,
+      })
+      const controller = createReplayRecoveryController({
+        store,
+        context,
+        currentControl: () => controlFor(),
+        transport,
+        now: () => 2000,
+        requestId: () => inspectionId,
+      })
+      const read = controller.resolvePending(id, 'user-read')
+      channel.onmessage?.({
+        data: encodeReplayRecoveryReply({
+          v: 1,
+          t: 'control.recovery-result',
+          request_id: inspectionId,
+          transport_id: transportId,
+          seq: 0,
+          attempt,
+          result: {
+            status: 'evidence',
+            evidence: {
+              ...evidence,
+              outcome: outcome === 'not-sent' ? 'not-sent' : 'applied',
+            },
+            inspection: null,
+          },
+        }),
+      })
+      await expect(read).resolves.toEqual({ status: 'unavailable' })
+      expect(sent).toEqual([])
+      expect(controller.requestsSent).toBe(0)
+      expect(db.rows()).toEqual(before)
+      expect(await reload(db)).toMatchObject({
+        status: 'available',
+        records: [{ originalTransportResult, evidence, receipt: null }],
+      })
+      await expect(
+        store.prepareReplayHandoff(
+          { ...prepared, attempt: attemptFor(cmdB) },
+          2001,
+        ),
+      ).rejects.toThrow('blocked')
+    },
+  )
+
   it('emits nothing and touches no store under the default unsupported negotiation', async () => {
     const calls: string[] = []
     const controller = createReplayRecoveryController({

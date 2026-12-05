@@ -379,6 +379,19 @@ export function createReplayRecoveryController(
   }
 
   return {
+    /**
+     * A pending handoff can only be resolved by a terminal read with
+     * authenticated provenance. The current transport exposes generic replies.
+     */
+    async resolvePending(
+      _cmdId: string,
+      trigger: 'user-read',
+    ): Promise<RecoveryOutcome> {
+      if (trigger !== 'user-read')
+        return { status: 'refused', reason: 'unauthorized' }
+      if (disposed) return { status: 'refused', reason: 'disposed' }
+      return { status: 'unavailable' }
+    },
     /** Explicit user read of one exact stored attempt. Never automatic. */
     read(cmdId: string, trigger: 'user-read'): Promise<RecoveryOutcome> {
       if (trigger !== 'user-read')

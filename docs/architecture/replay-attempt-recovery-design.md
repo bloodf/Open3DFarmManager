@@ -161,3 +161,29 @@ The remaining implementation units have these acceptance boundaries:
 The coordinator selects exact changed test paths for each unit; no broad or unchanged contract suite is implied.
 This design's required evidence is `git diff --check && test -s docs/architecture/replay-attempt-recovery-design.md`.
 Lint, typecheck, and build belong to the publication gate and are not unit tests. Integration, database, security, browser/e2e, and final acceptance checks remain pending until the owner's whole-project completion declaration.
+
+## Terminal read for a pending local handoff
+
+`resolvePending` remains unavailable. `readReplayRecovery` on the Connector
+checks the current admitted capability and compares the requested attempt with
+the original browser provenance in the journal. On the browser side, the
+controller receives control facts through an injected callback and replies
+through a generic transport interface. The channel adapter can be constructed
+with a caller-supplied channel and availability check. A correlated reply
+through that interface cannot prove it came from the authenticated peer after
+the Connector authorized the read.
+
+Enabling this operation requires a read result bound to the authenticated peer
+and its current authority. Correlate the request, transport and sequence with
+the original command ID, account, browser key and thumbprint, origin, farm,
+agent, assignment, printer, browser provenance and command wire digest.
+Recheck the current session and authority before the durable write. Persist an
+authorized `applied` or `not-sent` read with its recovery provenance in a separate
+record and leave the first transport result absent.
+
+Missing, stale or revoked authority, an absent or unknown Connector outcome,
+mismatched provenance and historical evidence all leave the pending attempt
+blocked. A recorded unknown remains eligible only for its separate exact
+authorized inspection flow. Terminal pending recovery is limited to the exact
+read and its local evidence write. The Connector continues to enforce its
+holds.

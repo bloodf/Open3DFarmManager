@@ -1,3 +1,4 @@
+import type { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { resolveCrealityEndpoint } from '../discovery/creality.ts'
 import { decodeCrealityStatus } from './index.ts'
@@ -17,6 +18,7 @@ import type {
 import {
   buildCrealityCommand,
   buildCrealitySpeedFrames,
+  CREALITY_ACTIONS,
   CREALITY_SPEED_PERCENT,
   CrealityRefused,
   type CrealitySpeedLevel,
@@ -46,6 +48,10 @@ const TRACKED = [
   'boxsInfo',
 ] as const
 type Tracked = (typeof TRACKED)[number]
+type CrealitySocket = Pick<WebSocket, 'readyState' | 'terminate'> &
+  Pick<EventEmitter, 'on' | 'off' | 'once'> & {
+    send(bytes: string, callback: (error?: Error) => void): void
+  }
 export class CrealityControlTimeout extends Error {
   readonly code = 'CREALITY_CONTROL_TIMEOUT'
   constructor() {
@@ -53,7 +59,7 @@ export class CrealityControlTimeout extends Error {
   }
 }
 
-/** One guarded request on one local connection. MQTT delivery alone never confirms a command. */
+/** One guarded request on one local connection. A WebSocket write alone never confirms a command. */
 export function openFixedCrealityControl(input: {
   binding: PrinterBinding
   connectionGeneration: number
@@ -61,10 +67,19 @@ export function openFixedCrealityControl(input: {
   publish(observation: ControlObservation | null): void
   signal: AbortSignal
   timeoutMs?: number
+  resolveEndpoint?: typeof resolveCrealityEndpoint
+  connectCreality?: (
+    url: string,
+    options: WebSocket.ClientOptions,
+  ) => CrealitySocket
 }) {
-  const local = readCrealityPrinterBinding(input.binding)
-  const mapping = readPrinterBinding(input.binding)
-  if (!local || !mapping || input.signal.aborted)
+  const { binding, connectionGeneration, clock, publish, signal } = input
+  const resolveEndpoint = input.resolveEndpoint ?? resolveCrealityEndpoint
+  const dial =
+    input.connectCreality ?? ((url, options) => new WebSocket(url, options))
+  const local = readCrealityPrinterBinding(binding)
+  const mapping = readPrinterBinding(binding)
+  if (!local || !mapping || signal.aborted)
     throw new Error('Creality control unavailable')
   const timeoutMs = input.timeoutMs ?? 5000
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 5000)
@@ -72,6 +87,7 @@ export function openFixedCrealityControl(input: {
   let latest: ControlObservation | undefined
   let sequence = 0
   let attempted = false
+  let preparing = false
   let prepared = false
   let stopped = false
   let action: ExtendedControlAction | undefined
@@ -86,54 +102,106 @@ export function openFixedCrealityControl(input: {
   let state: { value: ControlObservation['printState']; mono: number }
   let confirmedMono: number | undefined
   let notify: (() => void) | undefined
-  const controller = new AbortController()
+  const pending = new Set<Promise<unknown>>()
+  let closing: Promise<void> | undefined
+  let socket: CrealitySocket | undefined
   let failureReason = 'Creality control unavailable'
   const failure = () => new Error(failureReason)
   function current() {
     if (
       stopped ||
-      input.signal.aborted ||
-      readCrealityPrinterBinding(input.binding) !== local
+      signal.aborted ||
+      readCrealityPrinterBinding(binding) !== local
     )
       throw failure()
   }
-  function stop() {
-    if (stopped) return
+  function track<T>(child: Promise<T>): Promise<T> {
+    pending.add(child)
+    const settled = () => pending.delete(child)
+    void child.then(settled, settled)
+    return child
+  }
+  function run<T>(start: () => Promise<T>): Promise<T> {
+    const child = Promise.withResolvers<T>()
+    track(child.promise)
+    child.resolve(start())
+    return child.promise
+  }
+  function readySocket(requestSignal: AbortSignal): CrealitySocket {
+    current()
+    if (requestSignal.aborted || socket?.readyState !== WebSocket.OPEN)
+      throw failure()
+    return socket
+  }
+  function writeFrame(peer: CrealitySocket, bytes: string): Promise<void> {
+    const callback = Promise.withResolvers<void>()
+    track(callback.promise)
+    try {
+      peer.send(bytes, (error) => {
+        if (error) callback.reject(error)
+        else callback.resolve()
+      })
+    } catch (error) {
+      callback.reject(error)
+      throw error
+    }
+    return callback.promise
+  }
+  async function closeSocket() {
+    const peer = socket
+    if (!peer) return
+    peer.off('message', onMessage)
+    await new Promise<void>((resolve) => {
+      const closed = () => {
+        peer.off('close', stop)
+        peer.off('error', stop)
+        resolve()
+      }
+      if (peer.readyState === WebSocket.CLOSED) closed()
+      else {
+        peer.once('close', closed)
+        peer.terminate()
+      }
+    })
+  }
+  function close(): Promise<void> {
+    if (closing) return closing
+    const done = Promise.withResolvers<void>()
+    closing = done.promise
     stopped = true
     clearTimeout(lifetime)
-    input.signal.removeEventListener('abort', stop)
-    controller.abort()
+    signal.removeEventListener('abort', stop)
     latest = undefined
-    input.publish(null)
     notify?.()
+    const shutdown = Promise.resolve().then(closeSocket)
+    const closedStatus = Promise.withResolvers<void>()
+    done.resolve(
+      Promise.allSettled([shutdown, closedStatus.promise, ...pending]).then(
+        ([transport, status]) => {
+          if (transport.status === 'rejected') throw transport.reason
+          if (status.status === 'rejected') throw status.reason
+        },
+      ),
+    )
+    try {
+      publish(null)
+      closedStatus.resolve()
+    } catch (error) {
+      closedStatus.reject(error)
+    }
+    return closing
+  }
+  function stop() {
+    // Event handlers cannot return a rejection. close() retains it for the owner.
+    void close().catch(() => {})
   }
   const lifetime = setTimeout(stop, 30000)
-  let socket: WebSocket | undefined
-  const transport = {
-    /** One command: every frame of it leaves on this same synchronous stack. */
-    async publish(payloads: readonly unknown[], guard: () => boolean) {
-      if (!socket || socket.readyState !== WebSocket.OPEN || !guard())
-        throw failure()
-      for (const payload of payloads) socket.send(JSON.stringify(payload))
-    },
-    close() {
-      if (!socket || socket.readyState === WebSocket.CLOSED)
-        return Promise.resolve()
-      return new Promise<void>((resolve) => {
-        socket!.once('close', resolve)
-        socket!.terminate()
-      })
-    },
-  }
-  controller.signal.addEventListener('abort', () => socket?.terminate(), {
-    once: true,
-  })
   async function connect() {
     try {
-      const endpoint = await resolveCrealityEndpoint(local!)
+      const endpoint = await resolveEndpoint(local!)
       if (stopped) return
       const host = local!.host.includes(':') ? `[${local!.host}]` : local!.host
-      socket = new WebSocket(
+      socket = dial(
         `${endpoint.secure ? 'wss' : 'ws'}://${host}:${endpoint.port}`,
         {
           ...(endpoint.ca ? { ca: endpoint.ca } : {}),
@@ -170,7 +238,7 @@ export function openFixedCrealityControl(input: {
     if (!sent || !action || !confirmable(action)) return undefined
     if (confirmedMono === undefined) {
       if (!confirmed()) return undefined
-      confirmedMono = input.clock.monotonicNow()
+      confirmedMono = clock.monotonicNow()
     }
     return action === 'set_speed'
       ? {
@@ -200,15 +268,16 @@ export function openFixedCrealityControl(input: {
         known[field] = { value: raw[field], frame: frames }
     const report = decodeCrealityStatus(text)
     if (report?.state)
-      state = { value: report.state, mono: input.clock.monotonicNow() }
+      state = { value: report.state, mono: clock.monotonicNow() }
     const done = effect()
     // A frame without a state publishes only to deliver a confirmation.
     if (!state || (!report?.state && !done)) return notify?.()
-    const now = input.clock.monotonicNow()
+    const now = clock.monotonicNow()
+    if (stopped) return
     latest = Object.freeze({
       assignmentId: mapping!.assignment_id,
       printerKey: mapping!.printer_key,
-      connectionGeneration: input.connectionGeneration,
+      connectionGeneration,
       sequence: ++sequence,
       ready: state.value !== 'error',
       printState:
@@ -220,14 +289,15 @@ export function openFixedCrealityControl(input: {
       receivedMono: now,
       ...(done ? { effect: done } : {}),
     })
-    input.publish(latest)
+    publish(latest)
     notify?.()
   }
   /** Guards `next` against the reports and builds the frames of one command. */
   async function plan(
     next: ExtendedControlAction,
     args: Record<string, unknown>,
-  ): Promise<readonly unknown[]> {
+    requestSignal: AbortSignal,
+  ) {
     if (next === 'set_speed') {
       reportsSpeedMode = known.speedMode !== undefined
       // Maker UI: Sleep Mode blocks speed changes; F022 allows them only
@@ -255,10 +325,15 @@ export function openFixedCrealityControl(input: {
       })
       // A read, not the command: slot reports are only sent when asked.
       const before = frames
-      if (socket?.readyState !== WebSocket.OPEN) throw failure()
-      socket.send(JSON.stringify(CREALITY_BOXES_REQUEST))
+      const read = writeFrame(
+        readySocket(requestSignal),
+        JSON.stringify(CREALITY_BOXES_REQUEST),
+      )
       try {
-        await wait(() => (known.boxsInfo?.frame ?? 0) > before)
+        await Promise.all([
+          read,
+          wait(() => (known.boxsInfo?.frame ?? 0) > before, requestSignal),
+        ])
       } catch (error) {
         if (!(error instanceof CrealityControlTimeout)) throw error
         throw new CrealityRefused('state', 'Creality CFS did not report slots')
@@ -285,25 +360,53 @@ export function openFixedCrealityControl(input: {
       throw failure()
     }
   }
-  void connect()
-  input.signal.addEventListener('abort', stop, { once: true })
-  if (input.signal.aborted) stop()
-  function wait(predicate: () => boolean): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        notify = undefined
-        reject(new CrealityControlTimeout())
-      }, timeoutMs)
-      const check = () => {
-        if (!stopped && !predicate()) return
-        clearTimeout(timer)
-        notify = undefined
-        if (stopped) reject(failure())
-        else resolve()
-      }
-      notify = check
-      check()
-    })
+  signal.addEventListener('abort', stop, { once: true })
+  if (signal.aborted) stop()
+  else void run(connect)
+  function wait(predicate: () => boolean, requestSignal: AbortSignal) {
+    const child = Promise.withResolvers<void>()
+    track(child.promise)
+    const timer = setTimeout(
+      () => finish(new CrealityControlTimeout()),
+      timeoutMs,
+    )
+    const check = () => {
+      if (stopped || requestSignal.aborted) finish(failure())
+      else if (predicate()) finish()
+    }
+    function finish(error?: Error) {
+      clearTimeout(timer)
+      requestSignal.removeEventListener('abort', check)
+      if (notify === check) notify = undefined
+      if (error) child.reject(error)
+      else child.resolve()
+    }
+    notify = check
+    requestSignal.addEventListener('abort', check, { once: true })
+    check()
+    return child.promise
+  }
+  function begin(requestBinding: PrinterBinding, requestSignal: AbortSignal) {
+    current()
+    if (
+      !prepared ||
+      attempted ||
+      requestBinding !== binding ||
+      requestSignal.aborted
+    )
+      throw failure()
+    attempted = true
+  }
+  function capture(
+    next: ExtendedControlAction,
+    args: Record<string, unknown>,
+    mono: number,
+  ) {
+    action = next
+    actionArgs = args
+    sentSequence = sequence
+    sentFrame = frames
+    sentMono = mono
   }
   /**
    * The single command of this attempt. Lifecycle actions are confirmed by their
@@ -312,48 +415,94 @@ export function openFixedCrealityControl(input: {
    * acknowledged by the first report received after the send. That proves the
    * printer kept serving this connection, not that the setting took effect.
    */
-  async function send(
+  async function acknowledge(
     next: ExtendedControlAction,
-    args: Record<string, unknown>,
-    request: Parameters<PauseDriver['pauseOnce']>[0],
-  ): Promise<{ acknowledged: boolean }> {
-    current()
-    if (
-      !prepared ||
-      attempted ||
-      request.binding !== input.binding ||
-      request.signal.aborted
-    )
-      throw failure()
-    attempted = true
-    const payloads = await plan(next, args)
-    current()
-    if (request.signal.aborted) throw failure()
-    action = next
-    actionArgs = args
-    sentSequence = sequence
-    sentFrame = frames
-    sentMono = input.clock.monotonicNow()
-    await transport.publish(payloads, () => {
-      current()
-      return (sent = !request.signal.aborted && request.beforeSend())
-    })
-    await wait(
-      () =>
-        !!latest &&
-        latest.sequence > sentSequence &&
-        (!confirmable(next) || !!latest.effect) &&
-        (!lifecycle(next) || latest.printState === controlTargetState(next)),
-    )
+    requestSignal: AbortSignal,
+    writes: readonly Promise<void>[],
+  ) {
+    await Promise.all([
+      ...writes,
+      wait(
+        () =>
+          !!latest &&
+          latest.sequence > sentSequence &&
+          (!confirmable(next) || !!latest.effect) &&
+          (!lifecycle(next) || latest.printState === controlTargetState(next)),
+        requestSignal,
+      ),
+    ])
     return { acknowledged: true }
   }
-  const driver: PauseDriver = {
-    execute: (next, args, request) => send(next, args, request),
-    pauseOnce: (request) => send(request.action ?? 'pause', {}, request),
+  function sendLegacy(
+    next: ExtendedControlAction,
+    callerArgs: Record<string, unknown>,
+    request: Parameters<PauseDriver['pauseOnce']>[0],
+  ) {
+    return run(async () => {
+      const { binding: requestBinding, signal: requestSignal } = request
+      begin(requestBinding, requestSignal)
+      const args = { ...callerArgs }
+      const payloads = await plan(next, args, requestSignal)
+      current()
+      if (requestSignal.aborted) throw failure()
+      capture(next, args, clock.monotonicNow())
+      const peer = readySocket(requestSignal)
+      if (!request.beforeSend() || stopped || requestSignal.aborted)
+        throw failure()
+      sent = true
+      const writes = payloads.map((payload) =>
+        writeFrame(peer, JSON.stringify(payload)),
+      )
+      return acknowledge(next, requestSignal, writes)
+    })
+  }
+  const guardedExecute: NonNullable<PauseDriver['guardedExecute']> = (
+    next,
+    callerArgs,
+    { binding: requestBinding, signal: requestSignal },
+  ) =>
+    run(async () => {
+      if (!CREALITY_ACTIONS.some((action) => action === next) && !feeding(next))
+        throw new CrealityRefused(
+          'unsupported-action',
+          'Creality control action unavailable',
+        )
+      begin(requestBinding, requestSignal)
+      const args = { ...callerArgs }
+      const payloads = await plan(next, args, requestSignal)
+      const bytes = payloads.map((payload) => JSON.stringify(payload))
+      // The owner samples the final cursor. Keep injected clock calls outside handoff.
+      const preflightMono = clock.monotonicNow()
+      const peer = readySocket(requestSignal)
+      const writes: Promise<void>[] = []
+      let acknowledgement: ReturnType<typeof acknowledge> | undefined
+      return Object.freeze({
+        send(): undefined {
+          if (sent || readySocket(requestSignal) !== peer) throw failure()
+          capture(next, args, preflightMono)
+          sent = true
+          for (const frame of bytes) writes.push(writeFrame(peer, frame))
+          return undefined
+        },
+        async waitForAcknowledgement() {
+          current()
+          if (!sent || requestSignal.aborted) throw failure()
+          return (acknowledgement ??= run(() =>
+            acknowledge(next, requestSignal, writes),
+          ))
+        },
+      })
+    })
+  const driver = {
+    guardedExecute,
+    guardedPauseOnce: (request) =>
+      guardedExecute(request.action ?? 'pause', request.args ?? {}, request),
+    execute: (next, args, request) => sendLegacy(next, args, request),
+    pauseOnce: (request) => sendLegacy(request.action ?? 'pause', {}, request),
     async waitForPaused(request) {
       current()
       if (
-        request.binding !== input.binding ||
+        request.binding !== binding ||
         request.signal.aborted ||
         (request.action !== undefined && request.action !== action) ||
         !latest ||
@@ -367,19 +516,22 @@ export function openFixedCrealityControl(input: {
         return null
       return latest
     },
-  }
+  } satisfies PauseDriver
   return {
     driver,
-    async prepare() {
-      current()
-      if (prepared) throw failure()
-      await wait(() => !!latest)
-      current()
-      prepared = true
-    },
-    close() {
-      stop()
-      return transport.close()
-    },
+    prepare: () =>
+      run(async () => {
+        current()
+        if (prepared || preparing) throw failure()
+        preparing = true
+        try {
+          await wait(() => !!latest, signal)
+          current()
+          prepared = true
+        } finally {
+          preparing = false
+        }
+      }),
+    close,
   }
 }

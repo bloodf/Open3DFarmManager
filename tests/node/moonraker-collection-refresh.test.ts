@@ -203,7 +203,11 @@ function setup(
   }
 }
 
-async function startRuntime(t: TestContext, keys: string[]) {
+async function startRuntime(
+  t: TestContext,
+  keys: string[],
+  afterClose: () => void = () => {},
+) {
   const directory = mkdtempSync(join(tmpdir(), 'moonraker-collection-refresh-'))
   const fixtures: Awaited<ReturnType<typeof fixture>>[] = []
   let runtime: ReturnType<typeof setup> | undefined
@@ -214,7 +218,11 @@ async function startRuntime(t: TestContext, keys: string[]) {
       try {
         await Promise.all(fixtures.map((server) => server.close()))
       } finally {
-        rmSync(directory, { recursive: true, force: true })
+        try {
+          rmSync(directory, { recursive: true, force: true })
+        } finally {
+          afterClose()
+        }
       }
     }
   })
@@ -362,11 +370,12 @@ test('collection release publishes an unchanged complete read for that printer o
 })
 
 test('release survives repeated disconnects, a timestamp tie, and a dropped write', async (t) => {
+  let restoreClock = () => {}
   const {
     directory,
     runtime,
     fixtures: [a],
-  } = await startRuntime(t, ['a'])
+  } = await startRuntime(t, ['a'], () => restoreClock())
   assert.ok(a)
   const initial = await a.request(0, 'subscribe')
   initial.reply(10)
@@ -385,6 +394,7 @@ test('release survives repeated disconnects, a timestamp tie, and a dropped writ
   // forward.
   let wall = Date.now()
   const clock = t.mock.method(Date, 'now', () => wall)
+  restoreClock = () => clock.mock.restore()
   inFlight.socket.terminate()
   const reconnect = await a.request(2, 'subscribe')
   const offline = runtime.observed.at(-1)
@@ -394,7 +404,7 @@ test('release survives repeated disconnects, a timestamp tie, and a dropped writ
   // An online observation with the same wall time cannot replace the offline
   // row, but still reports the status and transition with safe capabilities.
   wall = offline.observedAt
-  try {
+  {
     reconnect.reply(1)
     const online = await until(
       () => runtime.states('a')[2],
@@ -421,10 +431,9 @@ test('release survives repeated disconnects, a timestamp tie, and a dropped writ
       () => runtime.queue.batch(offline.observedAt - 1),
       /clock regressed/,
     )
-  } finally {
-    clock.mock.restore()
   }
 
+  wall = offline.observedAt + 1
   reconnect.socket.terminate()
   const storageAttempt = await a.request(3, 'subscribe')
   const offlineAgain = runtime.observed.at(-1)
@@ -485,6 +494,7 @@ test('release survives repeated disconnects, a timestamp tie, and a dropped writ
   )
 
   const next = await a.request(4, 'query')
+  wall = offlineAgain.observedAt + 1
   const sentAt = Date.now()
   next.reply(1)
   const last = await until(

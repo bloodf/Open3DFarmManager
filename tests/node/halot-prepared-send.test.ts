@@ -29,12 +29,24 @@ async function setup(
   t: TestContext,
   naturalFinish = false,
   deferPrepare = false,
+  scenario: {
+    /** H9's stand-in enters this word on pause. */
+    pauseWord?: 'PRINT_PAUSE' | 'PRINT_STOP'
+    stopWord?: 'PRINT_END' | 'PRINT_STOP' | 'TEST_CANCELLED'
+    /** The printer's word when the driver prepares, before any command. */
+    statusBeforePrepare?: string
+    cancelReached?: readonly string[]
+  } = {},
 ) {
   const simulator = await startHalotSimulator({
-    stopWord: naturalFinish ? 'PRINT_END' : 'TEST_CANCELLED',
+    pauseWord: scenario.pauseWord ?? 'PRINT_PAUSE',
+    stopWord:
+      scenario.stopWord ?? (naturalFinish ? 'PRINT_END' : 'TEST_CANCELLED'),
   })
   t.after(() => simulator.close())
   simulator.beginPrint('part.cxdlpv4')
+  if (scenario.statusBeforePrepare)
+    simulator.machine.printStatus = scenario.statusBeforePrepare
   const directory = await mkdtemp(join(tmpdir(), 'halot-prepared-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const origin = `ws://127.0.0.1:${simulator.port}`
@@ -68,7 +80,7 @@ async function setup(
       model: 'HALOT-MAGE PRO',
       cancelReached: naturalFinish
         ? ['PRINT_END', 'PRINT_GENERAL', 'PRINT_COMPLETE']
-        : ['TEST_CANCELLED'],
+        : (scenario.cancelReached ?? ['TEST_CANCELLED']),
     },
   ]
   const fixed = openFixedHalotControl({
@@ -386,4 +398,97 @@ test('HALOT opening-session close failure remains owned after prepare rejects', 
   await assert.rejects(s.fixed.close(), /opening close failed/)
   await until(() => s.simulator.connections() === 0)
   assert.deepEqual(s.simulator.writes(), [])
+})
+
+// PRINT_STOP is a legal starting and a legal confirming word: a state already
+// read before the frame is stale and cannot prove that frame's effect.
+test('HALOT guarded cancel cannot confirm a status that was already present', async (t) => {
+  const s = await setup(t, false, false, {
+    pauseWord: 'PRINT_STOP',
+    stopWord: 'PRINT_STOP',
+    statusBeforePrepare: 'PRINT_STOP',
+    cancelReached: ['PRINT_STOP'],
+  })
+  const operation = await s.prepare()
+  assert.ok(operation)
+  s.handoff(operation.send)
+  await assert.rejects(operation.waitForAcknowledgement(), /uncertain/)
+  assert.deepEqual(s.simulator.writes(), ['PRINT_STOP'])
+  assert.equal(s.simulator.machine.printStatus, 'PRINT_STOP')
+  assert.equal(
+    s.observations.some((observed) => observed?.printState === 'cancelled'),
+    false,
+  )
+  await s.revoke()
+  await s.guard.waitForDrain(s.writer)
+})
+
+test('HALOT guarded cancel confirms a distinct transition out of PRINT_STOP', async (t) => {
+  const s = await setup(t, false, false, {
+    pauseWord: 'PRINT_STOP',
+    stopWord: 'TEST_CANCELLED',
+    statusBeforePrepare: 'PRINT_STOP',
+    cancelReached: ['TEST_CANCELLED'],
+  })
+  const operation = await s.prepare()
+  assert.ok(operation)
+  s.handoff(operation.send)
+  assert.deepEqual(await operation.waitForAcknowledgement(), {
+    acknowledged: true,
+  })
+  assert.deepEqual(s.simulator.writes(), ['PRINT_STOP'])
+  assert.equal(s.simulator.machine.printStatus, 'TEST_CANCELLED')
+  assert.equal(s.observations.at(-1)?.printState, 'cancelled')
+  await s.revoke()
+  await s.guard.waitForDrain(s.writer)
+})
+
+test('HALOT guarded cancel confirms a lost job name under an unchanged status', async (t) => {
+  const s = await setup(t, false, false, {
+    pauseWord: 'PRINT_STOP',
+    stopWord: 'PRINT_STOP',
+    statusBeforePrepare: 'PRINT_STOP',
+    cancelReached: ['PRINT_STOP'],
+  })
+  const operation = await s.prepare()
+  assert.ok(operation)
+  s.handoff(operation.send)
+  // The frame has left; the printer now reports the same word and no job.
+  s.simulator.machine.filename = ''
+  assert.deepEqual(await operation.waitForAcknowledgement(), {
+    acknowledged: true,
+  })
+  assert.deepEqual(s.simulator.writes(), ['PRINT_STOP'])
+  assert.equal(s.observations.at(-1)?.printState, 'cancelled')
+  await s.revoke()
+  await s.guard.waitForDrain(s.writer)
+})
+
+test('HALOT legacy cancel cannot claim cancelled without a distinct transition', async (t) => {
+  const s = await setup(t, false, false, {
+    pauseWord: 'PRINT_STOP',
+    stopWord: 'PRINT_STOP',
+    statusBeforePrepare: 'PRINT_STOP',
+    cancelReached: ['PRINT_STOP'],
+  })
+  await assert.rejects(
+    s.fixed.driver.execute!(
+      'cancel',
+      {},
+      {
+        binding: s.binding,
+        beforeSend: () => true,
+        signal: s.controller.signal,
+      },
+    ),
+    /uncertain/,
+  )
+  assert.deepEqual(s.simulator.writes(), ['PRINT_STOP'])
+  assert.equal(s.simulator.machine.printStatus, 'PRINT_STOP')
+  assert.equal(
+    s.observations.some((observed) => observed?.printState === 'cancelled'),
+    false,
+  )
+  await s.revoke()
+  await s.guard.waitForDrain(s.writer)
 })

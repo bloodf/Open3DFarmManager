@@ -90,7 +90,8 @@ export function swapSpool<T extends SubstitutionSpool>(input: {
             b.first_used || b.registered || '\uffff',
           ) || compareIds(a.id, b.id),
       )
-      first.set(fid, opened[0].id)
+      const selected = opened[0]
+      if (selected) first.set(fid, selected.id)
     }
   }
   const options = input.spools.filter((s) => {

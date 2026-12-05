@@ -17,7 +17,7 @@ describe('plate substitution snapshots', () => {
     },
     { id: 2, filament: { id: 9, name: 'PLA Blue' }, remaining_weight: 100 },
     { id: 3, filament: { id: 10, name: 'PLA Red' }, remaining_weight: 500 },
-  ]
+  ] as const
   it('selects matching subtype or preserves all when unknown', () => {
     expect(subTypePick(spools, 'pla_red')).toEqual([spools[0], spools[2]])
     expect(subTypePick(spools, 'unknown')).toEqual(spools)

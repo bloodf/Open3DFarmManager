@@ -43,6 +43,7 @@ import { printableFile } from '../../utils/files-view.ts'
 import {
   contextKey,
   createKobraFilePicker,
+  watchKobraFilePickerContext,
   type KobraFilePickerContext,
 } from '../../utils/kobra-file-picker.ts'
 import {
@@ -731,20 +732,19 @@ const kobraPickerContext = computed<KobraFilePickerContext | null>(() => {
     keyId: keys.selected,
   }
 })
-watch(
-  () => contextKey(kobraPickerContext.value),
-  () => {
-    if (kobraPicker.setContext(kobraPickerContext.value)) {
-      // A previous printer's name or mapping must never start another's file.
-      printFile.value = ''
-      kobraInputCount.value = 1
-      kobraInputs.value = ['', '', '', '', '', '', '']
-    }
-  },
-  { immediate: true },
-)
-watch(printFile, (value) => kobraPicker.manualInput(value))
 const kobraListAvailability = computed(() => availability('start_print'))
+watchKobraFilePickerContext({
+  picker: kobraPicker,
+  context: () => kobraPickerContext.value,
+  available: () => kobraListAvailability.value.available,
+  identityChanged() {
+    // A previous printer's name or mapping must never start another's file.
+    printFile.value = ''
+    kobraInputCount.value = 1
+    kobraInputs.value = ['', '', '', '', '', '', '']
+  },
+})
+watch(printFile, (value) => kobraPicker.manualInput(value))
 const canListKobraFiles = computed(
   () =>
     !!kobraPickerContext.value &&
@@ -755,8 +755,8 @@ function refreshKobraFiles() {
   if (canListKobraFiles.value) void kobraPicker.refresh()
 }
 function selectKobraFile(name: string) {
-  const selected = kobraPicker.select(name)
-  if (selected) printFile.value = selected
+  const selected = kobraPicker.select(name, printFile.value)
+  if (selected !== undefined) printFile.value = selected
 }
 onBeforeUnmount(() => {
   kobraPicker.dispose()

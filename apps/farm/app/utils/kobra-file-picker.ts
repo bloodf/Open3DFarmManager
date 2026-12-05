@@ -1,3 +1,4 @@
+import { watch } from 'vue'
 import type { FileListResult } from '../../../../packages/farm-protocol/src/file-list.ts'
 import type { FarmPauseControl } from './webrtc/farm-pause-control.ts'
 
@@ -171,16 +172,17 @@ export function createKobraFilePicker(input: {
     /**
      * Applies the page's current context. Returns true when the printer or
      * farm identity changed, so the caller clears its own manual inputs.
+     * Availability is the existing list admission, not start authorization.
      */
-    setContext(next: KobraFilePickerContext | null) {
+    setContext(next: KobraFilePickerContext | null, available = true) {
       if (disposed) return false
-      const key = contextKey(next)
-      if (key === state.context) return false
-      invalidate()
-      context = next
       const nextIdentity = next ? identityKey(next) : identity
       const changed = identity !== null && nextIdentity !== identity
       identity = nextIdentity
+      const key = available ? contextKey(next) : null
+      if (key === state.context) return changed
+      invalidate()
+      context = available ? next : null
       publish({
         context: key,
         generation: state.generation + 1,
@@ -231,12 +233,13 @@ export function createKobraFilePicker(input: {
         await session?.dispose()
       }
     },
-    /** Copies the exact name for the caller's text box; never submits. */
-    select(name: string) {
+    /** Returns a text box update, including clearing a picker-derived name. */
+    select(name: string, currentFilename?: string) {
       if (disposed) return undefined
       if (!name) {
+        const previous = state.selectedName
         publish({ selectedName: '' })
-        return undefined
+        return previous && currentFilename === previous ? '' : undefined
       }
       if (
         state.status !== 'ready' ||
@@ -267,3 +270,20 @@ export function createKobraFilePicker(input: {
 }
 
 export type KobraFilePicker = ReturnType<typeof createKobraFilePicker>
+
+/** Bind the page's existing list admission to the controller's invalidation. */
+export function watchKobraFilePickerContext(input: {
+  picker: KobraFilePicker
+  context(): KobraFilePickerContext | null
+  available(): boolean
+  identityChanged(): void
+}) {
+  return watch(
+    () => [input.context(), input.available()] as const,
+    ([context, available]) => {
+      if (input.picker.setContext(context, available)) input.identityChanged()
+    },
+    // Invalidate even if admission is restored before Vue's next render.
+    { immediate: true, flush: 'sync' },
+  )
+}

@@ -167,7 +167,7 @@ const PERIODS = new Map([
   ['all', -1],
 ])
 
-function period_start(period: unknown, now: number, clock: LocalClock): number {
+export function period_start(period: unknown, now: number, clock: LocalClock): number {
   const key =
     typeof period === 'string' || typeof period === 'number'
       ? String(period)

@@ -1,10 +1,17 @@
 import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { ToolTemperatureArgs } from '../../../farm-protocol/src/control-actions.ts'
-import { SignedCommandV2 } from '../../../farm-protocol/src/command-v2.ts'
+import {
+  LibraryPrintArgs,
+  ToolTemperatureArgs,
+} from '../../../farm-protocol/src/control-actions.ts'
+import {
+  SignedCommandV2,
+  decodeCommandV2,
+  encodeCommandV2,
+} from '../../../farm-protocol/src/command-v2.ts'
 import { BrowserDeviceUuid } from '../../../farm-protocol/src/browser-device-proof.ts'
 import { canonicalize } from '../../../farm-protocol/src/canonical.ts'
 import {
@@ -13,6 +20,7 @@ import {
   ApiRunAction,
   ApiEnvelopeV1,
 } from '../../../farm-protocol/src/api-envelope.ts'
+import { ReplayAttemptRef } from '../../../farm-protocol/src/replay-recovery.ts'
 import { appendPrivateAudit } from './private-audit.ts'
 
 const originalEmitWarning = process.emitWarning.bind(process)
@@ -51,7 +59,7 @@ if (
 const RETENTION_MS = 600_000
 const MAX_CAPACITY = 10_000
 const APPLICATION_ID = 0x4f334450
-const SCHEMA_VERSION = 20
+const SCHEMA_VERSION = 21
 const MAX_CLOCK_STEP_MS = RETENTION_MS + 1_000
 const reasons = [
   'guard-denied',
@@ -159,8 +167,33 @@ const printerKey = z
       return false
     }
   })
+/** Inactive evidence only. The signed command has no library item/version identity. */
+// Internal claim metadata supplied only after live admission and signature verification.
+// This schema parses evidence; it does not authenticate callers or grant authority.
+const OriginalBrowserInput = z.strictObject({
+  origin: ReplayAttemptRef.shape.origin,
+  browser_thumbprint: ReplayAttemptRef.shape.browser_thumbprint,
+  wire: z.string().max(8192),
+  control_binding_sha256: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+})
+const OriginalBrowserProvenance = z.strictObject({
+  v: z.literal(1),
+  attempt: ReplayAttemptRef,
+  control_binding_sha256: OriginalBrowserInput.shape.control_binding_sha256,
+  library_context: z.strictObject({
+    kind: z.literal('signed-content-only'),
+    args: LibraryPrintArgs,
+    args_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  }),
+})
+export type OriginalBrowserProvenance = z.infer<
+  typeof OriginalBrowserProvenance
+>
+const sha256 = (wire: string) =>
+  createHash('sha256').update(wire, 'utf8').digest('hex')
 const ClaimInput = z.strictObject({
   command: SignedCommandV2,
+  originalBrowser: OriginalBrowserInput.optional(),
   printerKey,
   wireSha256: z.string().regex(/^[0-9a-f]{64}$/),
 })
@@ -392,7 +425,12 @@ const previousActionSchemas: Record<number, readonly string[]> = {
 }
 /** Claims that restart the printer; `config_write` only with `restart: true`. */
 const restartSchema = `CREATE TABLE control_command_restarts (cmd_id TEXT PRIMARY KEY) STRICT`
+const provenanceSchema = `CREATE TABLE original_browser_provenance (
+    cmd_id TEXT PRIMARY KEY REFERENCES pause_commands(cmd_id) ON DELETE CASCADE,
+    provenance TEXT NOT NULL CHECK(length(provenance)<=4096)
+  ) STRICT`
 const schema = [
+  provenanceSchema,
   actionSchema,
   toolArgsSchema,
   restartSchema,
@@ -419,7 +457,8 @@ const schema = [
   `CREATE INDEX pause_recent_printer ON pause_commands(farm_id,printer_key,claimed_at)`,
   `CREATE INDEX pause_terminal_retention ON pause_commands(retain_until) WHERE status IN ('not-sent','applied')`,
 ]
-const v19Schema = schema.map((sql) =>
+const v20Schema = schema.filter((sql) => sql !== provenanceSchema)
+const v19Schema = v20Schema.map((sql) =>
   sql === actionSchema ? v19ActionSchema : sql,
 )
 const v18Schema = v19Schema.filter((sql) => sql !== restartSchema)
@@ -607,6 +646,7 @@ export function openCommandJournal(input: {
         17,
         18,
         19,
+        20,
         SCHEMA_VERSION,
       ].includes(Number(initialVersion)) ||
         initialApplication !== APPLICATION_ID)
@@ -753,17 +793,38 @@ export function openCommandJournal(input: {
           )!,
         )
         database.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
+      } else if (version === 20 && app === APPLICATION_ID) {
+        const definitions = database
+          .prepare(
+            "SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY sql",
+          )
+          .all()
+          .map((row) => row.sql)
+        const expected = [...v20Schema].sort()
+        if (
+          definitions.length !== expected.length ||
+          definitions.some((sql, index) => sql !== expected[index])
+        )
+          throw new Error('Invalid command journal schema')
+        database.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
       } else if (version !== SCHEMA_VERSION || app !== APPLICATION_ID)
         throw new Error('Unknown command journal version')
       // Every upgrade from before v19 gains the restart table. A restart action
       // claimed just before the upgrade still counts; old rows never kept a
       // config write's `restart` flag.
-      if (!created && version !== 19 && version !== SCHEMA_VERSION) {
+      if (
+        !created &&
+        version !== 19 &&
+        version !== 20 &&
+        version !== SCHEMA_VERSION
+      ) {
         database.exec(restartSchema)
         database.exec(
           "INSERT INTO control_command_restarts(cmd_id) SELECT cmd_id FROM control_command_actions WHERE action IN ('firmware_restart','service')",
         )
       }
+      if (!created && version !== SCHEMA_VERSION)
+        database.exec(provenanceSchema)
       const definitions = database
         .prepare(
           "SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY sql",
@@ -822,11 +883,54 @@ export function openCommandJournal(input: {
 /** Durable replay and exclusion only. A receipt never authorizes a driver. */
 export function claimCommand(
   handle: CommandJournalHandle,
-  input: { command: SignedCommandV2; printerKey: string; wireSha256: string },
+  input: {
+    command: SignedCommandV2
+    printerKey: string
+    wireSha256: string
+    originalBrowser?: z.infer<typeof OriginalBrowserInput>
+  },
 ): CommandClaimResult {
   const parsed = ClaimInput.safeParse(input)
   if (!parsed.success) return { ok: false, reason: 'storage-unavailable' }
   const command = parsed.data.command
+  let provenance: OriginalBrowserProvenance | undefined
+  if (parsed.data.originalBrowser) {
+    try {
+      const original = parsed.data.originalBrowser
+      if (
+        command.action !== 'start_library_print' ||
+        encodeCommandV2(decodeCommandV2(original.wire)) !==
+          encodeCommandV2(command)
+      )
+        return { ok: false, reason: 'storage-unavailable' }
+      const args = LibraryPrintArgs.parse(command.args)
+      provenance = OriginalBrowserProvenance.parse({
+        v: 1,
+        control_binding_sha256: original.control_binding_sha256,
+        attempt: {
+          command_origin: 'browser-v2',
+          cmd_id: command.cmd_id,
+          farm_id: command.farm_id,
+          agent_id: command.agent_id,
+          assignment_id: command.assignment_id,
+          account_id: command.account_id,
+          key_id: command.key_id,
+          origin: original.origin,
+          browser_thumbprint: original.browser_thumbprint,
+          printer_key: parsed.data.printerKey,
+          action: command.action,
+          command_wire_sha256: sha256(original.wire),
+        },
+        library_context: {
+          kind: 'signed-content-only',
+          args,
+          args_sha256: sha256(canonicalize(args)),
+        },
+      })
+    } catch {
+      return { ok: false, reason: 'storage-unavailable' }
+    }
+  }
   return claimRow(
     handle,
     {
@@ -839,6 +943,7 @@ export function claimCommand(
     },
     parsed.data.printerKey,
     parsed.data.wireSha256,
+    provenance,
   )
 }
 /**
@@ -890,6 +995,7 @@ function claimRow(
   command: ClaimRow,
   printerKey: string,
   wireSha256: string,
+  provenance?: OriginalBrowserProvenance,
 ): CommandClaimResult {
   const state = stateOf(handle)
   if (!state) return { ok: false, reason: 'storage-unavailable' }
@@ -997,6 +1103,15 @@ function claimRow(
             state.writerId,
             now,
           )
+        state.database
+          .prepare(
+            'DELETE FROM original_browser_provenance WHERE cmd_id NOT IN (SELECT cmd_id FROM pause_commands)',
+          )
+          .run()
+        if (provenance)
+          state.database
+            .prepare('INSERT INTO original_browser_provenance VALUES(?,?)')
+            .run(command.cmd_id, canonicalize(provenance))
         state.database
           .prepare(
             'DELETE FROM control_command_actions WHERE cmd_id NOT IN (SELECT cmd_id FROM pause_commands)',
@@ -1344,4 +1459,51 @@ export function readCommandAction(
     .prepare('SELECT action FROM control_command_actions WHERE cmd_id=?')
     .get(cmdId)
   return typeof row?.action === 'string' ? row.action : null
+}
+
+/** Trusted internal evidence accessor, never authorization, completion or release evidence.
+ * Item/version provenance is absent at this boundary, so these records are unrecoverable.
+ */
+export function readOriginalBrowserProvenance(
+  handle: CommandJournalHandle,
+  commandId: unknown,
+): OriginalBrowserProvenance | null {
+  const state = stateOf(handle)
+  const id = BrowserDeviceUuid.safeParse(commandId)
+  if (!state || !id.success) return null
+  try {
+    const row = state.database
+      .prepare(
+        'SELECT p.*,a.action,b.provenance FROM original_browser_provenance b JOIN pause_commands p USING(cmd_id) JOIN control_command_actions a USING(cmd_id) WHERE cmd_id=?',
+      )
+      .get(id.data)
+    if (typeof row?.provenance !== 'string' || row.provenance.length > 4096)
+      return null
+    const parsed = OriginalBrowserProvenance.safeParse(
+      JSON.parse(row.provenance),
+    )
+    if (
+      !parsed.success ||
+      parsed.data.attempt.cmd_id !== id.data ||
+      sha256(canonicalize(parsed.data.library_context.args)) !==
+        parsed.data.library_context.args_sha256
+    )
+      return null
+    const attempt = parsed.data.attempt
+    for (const field of [
+      'cmd_id',
+      'account_id',
+      'key_id',
+      'farm_id',
+      'agent_id',
+      'assignment_id',
+      'printer_key',
+      'action',
+    ] as const) {
+      if (attempt[field] !== row[field]) return null
+    }
+    return parsed.data
+  } catch {
+    return null
+  }
 }

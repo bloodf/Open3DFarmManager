@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import Button from '../../components/ui/Button.vue'
 import Dialog from '../../components/ui/Dialog.vue'
 import EmptyState from '../../components/ui/EmptyState.vue'
@@ -30,7 +30,11 @@ import type {
   UsageReport,
   UsageReportRow,
 } from '../../utils/spool-features-types.ts'
-import { spoolDisplayTitle } from '../../utils/spool-library-format.ts'
+import { runUsageWrite } from '../../utils/spool-usage-write-state.ts'
+import {
+  extractApiError,
+  spoolDisplayTitle,
+} from '../../utils/spool-library-format.ts'
 import {
   appliedUsageExport,
   createUsageQueryState,
@@ -60,6 +64,7 @@ const usage = createUsageQueryState({
   },
 })
 let loadedFarm = ''
+let farmGeneration = 0
 const { result } = usage
 const printers = computed(() => usage.metadata.value?.printers ?? [])
 const spools = computed(() => usage.metadata.value?.spools.items ?? [])
@@ -100,10 +105,7 @@ function draftQuery(farmId: string): UsageQuery {
 }
 
 async function load(id: string, current = () => farmId.value === id) {
-  if (loadedFarm !== id) {
-    usage.clear()
-    loadedFarm = id
-  }
+  resetFarm(id)
   const query =
     appliedQuery.value?.farmId === id ? appliedQuery.value : draftQuery(id)
   await usage.refresh(query, current)
@@ -123,15 +125,64 @@ const {
   actionError,
   selectFarm,
 } = page
-watch(
-  farmId,
-  (next) => {
-    if (next) return
-    usage.clear()
-    loadedFarm = ''
-  },
-  { flush: 'sync' },
-)
+function resetFarm(id: string) {
+  if (loadedFarm === id) return
+  farmGeneration++
+  loadedFarm = id
+  usage.clear()
+  Object.assign(filters, { printerId: '', spoolId: '', jobId: '' })
+  Object.assign(manual, { spoolId: '', grams: '', printerId: '' })
+  manualOpen.value = false
+  manualError.value = ''
+  correctOpen.value = false
+  correcting.value = null
+  correctGrams.value = ''
+  correctError.value = ''
+  busy.value = false
+}
+watch(farmId, (next) => resetFarm(next), { flush: 'sync' })
+onBeforeUnmount(() => {
+  farmGeneration++
+  usage.clear()
+})
+
+async function saveUsage(options: {
+  write: (id: string) => Promise<unknown>
+  saved: () => void
+  failed: (message: string) => void
+  success: string
+  failure: string
+}) {
+  const id = farmId.value
+  if (!id || busy.value) return
+  const generation = farmGeneration
+  const current = () => farmGeneration === generation && farmId.value === id
+  busy.value = true
+  statusMessage.value = ''
+  actionError.value = ''
+  try {
+    await runUsageWrite({
+      current,
+      write: () => options.write(id),
+      saved: () => {
+        options.saved()
+        statusMessage.value = options.success
+      },
+      failed: (cause) => {
+        const message = extractApiError(cause, options.failure).message
+        actionError.value = message
+        options.failed(message)
+      },
+      refresh: () => load(id, current),
+      refreshFailed: () => {
+        actionError.value =
+          'Consumo salvo. Não foi possível atualizar os dados exibidos.'
+      },
+    })
+  } finally {
+    if (current()) busy.value = false
+  }
+}
 
 const exportHref = computed(() =>
   appliedQuery.value ? appliedUsageExport(appliedQuery.value) : '',
@@ -231,27 +282,31 @@ async function submitCorrect() {
     correctError.value = parsed.error
     return
   }
-  busy.value = true
-  const ok = await page.act(
-    async () => {
-      await featureFetch(farmId.value, `usage/${record.id}`, {
+  if (!correctOpen.value) return
+  await saveUsage({
+    write: (id) =>
+      featureFetch(id, `usage/${record.id}`, {
         method: 'PATCH',
         body: { grams: parsed.value },
-      })
-      await load(farmId.value)
+      }),
+    saved: () => {
+      correctOpen.value = false
+      correcting.value = null
+      correctGrams.value = ''
+      correctError.value = ''
     },
-    `Consumo corrigido para ${formatGrams(parsed.value)} na bobina #${record.spoolId}.`,
-    'Não foi possível corrigir o consumo.',
-  )
-  busy.value = false
-  if (ok) correctOpen.value = false
-  else correctError.value = actionError.value
+    failed: (message) => {
+      correctError.value = message
+    },
+    success: `Consumo corrigido para ${formatGrams(parsed.value)} na bobina #${record.spoolId}.`,
+    failure: 'Não foi possível corrigir o consumo.',
+  })
 }
 
 async function submitManual() {
   const grams = parseAmount(manual.grams, { min: 0.1, max: 1_000_000 })
   const spoolId = Number(manual.spoolId)
-  if (busy.value) return
+  if (busy.value || !manualOpen.value) return
   if (!Number.isSafeInteger(spoolId) || spoolId < 1) {
     manualError.value = 'Escolha uma bobina.'
     return
@@ -260,27 +315,28 @@ async function submitManual() {
     manualError.value = grams.error
     return
   }
-  busy.value = true
-  const ok = await page.act(
-    async () => {
-      await featureFetch(farmId.value, 'usage', {
+  const printerId = manual.printerId
+  await saveUsage({
+    write: (id) =>
+      featureFetch(id, 'usage', {
         method: 'POST',
         body: {
           spoolId,
           grams: grams.value,
-          ...(manual.printerId ? { printerId: manual.printerId } : {}),
+          ...(printerId ? { printerId } : {}),
         },
-      })
-      await load(farmId.value)
+      }),
+    saved: () => {
+      manualOpen.value = false
+      Object.assign(manual, { spoolId: '', grams: '', printerId: '' })
+      manualError.value = ''
     },
-    `Consumo de ${formatGrams(grams.value)} registrado na bobina #${spoolId}.`,
-    'Não foi possível registrar o consumo.',
-  )
-  busy.value = false
-  if (ok) {
-    manualOpen.value = false
-    manual.grams = ''
-  } else manualError.value = actionError.value
+    failed: (message) => {
+      manualError.value = message
+    },
+    success: `Consumo de ${formatGrams(grams.value)} registrado na bobina #${spoolId}.`,
+    failure: 'Não foi possível registrar o consumo.',
+  })
 }
 </script>
 

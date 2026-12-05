@@ -216,3 +216,7 @@ only `adapter?.close()` can make close reject.
 - **Navigation:** bounded `git grep`, `git show` and exact file ranges. No code graph index was built.
 - No hardware, simulator, service, browser, integration, security or e2e run. No activation, no physical send, no
   retry. No drain proof or manufacturer qualification is claimed for any family.
+
+## 5. Phrozen F1 follow-up
+
+The follow-up fix waits for opening to settle without treating its already reported failure as a close failure. It still awaits adapter close and preserves adapter-close and retained writer/drain failures. The changed `tests/node/phrozen-prepared-send.test.ts` covers a rejected identity check followed by a successful close and a later successful preparation, alongside the existing transport-close and retained-drain failure cases. The qualification list remains empty and no manufacturer qualification or activation is claimed. The verdicts above describe the earlier reviewed commit; KobraLink F0 remains open in that review.

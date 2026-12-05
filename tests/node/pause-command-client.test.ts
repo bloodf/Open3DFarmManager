@@ -5,6 +5,7 @@ import {
   createPauseCommandClient,
   type PauseCommandIssuer,
   type PauseResultDriverFamily,
+  type BeforeCommandHandoff,
 } from '../../apps/farm/app/utils/webrtc/pause-command-client.ts'
 import {
   controlBindingHash,
@@ -57,6 +58,9 @@ async function clientFixture(
     monotonicNow?: () => number
     actions?: ExtendedControlAction[]
     driverFamily?: PauseResultDriverFamily
+    beforeCommandHandoff?: BeforeCommandHandoff
+    current?: () => boolean
+    now?: () => number
   } = {},
 ) {
   const browser = await crypto.subtle.generateKey(
@@ -144,7 +148,11 @@ async function clientFixture(
   const client = createPauseCommandClient({
     privateKey: browser.privateKey,
     ...(options.driverFamily ? { driverFamily: options.driverFamily } : {}),
-    now: () => Date.now(),
+    now: options.now ?? (() => Date.now()),
+    ...(options.beforeCommandHandoff
+      ? { beforeCommandHandoff: options.beforeCommandHandoff }
+      : {}),
+    ...(options.current ? { current: options.current } : {}),
     monotonicNow: options.monotonicNow ?? (() => performance.now()),
     onOutcome: (outcome) => {
       outcomes.push(outcome)
@@ -745,4 +753,122 @@ test('a monotonic clock failure at admission ends without calling the issuer', a
   await f.client.settled
   assert.equal(calls, 0)
   assert.equal(f.phases.length, 0)
+})
+
+test('an aborted durable commit refuses the handoff and never invokes settlement', async (t) => {
+  let preparations = 0
+  let settlements = 0
+  const f = await clientFixture(t, {
+    beforeCommandHandoff: async () => {
+      preparations++
+      throw new Error('transaction aborted')
+    },
+  })
+  f.proofsReady()
+  f.client.phase(f.nonceFrame())
+  assert.equal(await f.client.pause(), 'rejected')
+  assert.equal(preparations, 1)
+  assert.equal(settlements, 0)
+  assert.equal(f.commands.length, 0)
+  assert.equal(f.client.state.commandSent, false)
+})
+
+for (const invalidated of [
+  'abort',
+  'command-expiry',
+  'capability-expiry',
+  'selection',
+  'session',
+] as const) {
+  test(`${invalidated} while durable preparation awaits prevents send and leaves preparation unsettled`, async (t) => {
+    let release!: () => void
+    const committed = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let preparing = false
+    let settlements = 0
+    let current = true
+    let offset = 0
+    let mono = performance.now()
+    const f = await clientFixture(t, {
+      now: () => Date.now() + offset,
+      monotonicNow: () => mono,
+      current: () => current,
+      beforeCommandHandoff: async ({ signed, wire, issued }) => {
+        assert.equal(encodeCommandV2(signed), wire)
+        assert.equal(signed.capability_id, issued.capability_id)
+        preparing = true
+        await committed
+        return {
+          async settle() {
+            settlements++
+          },
+        }
+      },
+    })
+    f.proofsReady()
+    f.client.phase(f.nonceFrame())
+    const pending = f.client.pause()
+    await waitFor(t.signal, () => preparing)
+    assert.equal(f.commands.length, 0)
+    assert.equal(f.client.state.commandSent, false)
+    if (invalidated === 'abort') f.client.abort()
+    if (invalidated === 'command-expiry') offset += 5000
+    if (invalidated === 'capability-expiry') offset += 30_000
+    if (invalidated === 'selection') current = false
+    if (invalidated === 'session') mono += 30_000
+    release()
+    assert.equal(await pending, 'rejected')
+    await f.client.settled
+    assert.equal(f.commands.length, 0)
+    assert.equal(f.client.state.commandSent, false)
+    assert.equal(settlements, 0)
+  })
+}
+
+test('durable settlement belongs only to the first matching actual command result', async (t) => {
+  const results: string[] = []
+  const f = await clientFixture(t, {
+    beforeCommandHandoff: async () => ({
+      async settle(outcome) {
+        results.push(outcome)
+      },
+    }),
+  })
+  f.proofsReady()
+  f.client.phase(f.nonceFrame())
+  const pending = f.client.pause()
+  await waitFor(t.signal, () => f.commands.length === 1)
+  const command = decodeCommandV2(f.commands[0]!.wire)
+  f.client.data(f.resultFrame(randomUUID(), 'applied'))
+  assert.deepEqual(results, [])
+  f.client.data(f.resultFrame(command.cmd_id, 'applied'))
+  f.client.data(f.resultFrame(command.cmd_id, 'rejected'))
+  assert.equal(await pending, 'applied')
+  await f.client.settled
+  assert.deepEqual(results, ['applied'])
+  assert.equal(f.commands.length, 1)
+})
+
+test('lost result persistence never resends and still settles the original transport result', async (t) => {
+  let settlements = 0
+  const f = await clientFixture(t, {
+    beforeCommandHandoff: async () => ({
+      async settle() {
+        settlements++
+        throw new Error('storage lost')
+      },
+    }),
+  })
+  f.proofsReady()
+  f.client.phase(f.nonceFrame())
+  const pending = f.client.pause()
+  await waitFor(t.signal, () => f.commands.length === 1)
+  const command = decodeCommandV2(f.commands[0]!.wire)
+  f.client.data(f.resultFrame(command.cmd_id, 'applied'))
+  assert.equal(await pending, 'applied')
+  await f.client.settled
+  assert.equal(settlements, 1)
+  assert.equal(f.commands.length, 1)
+  assert.equal(await f.client.pause(), 'rejected')
 })

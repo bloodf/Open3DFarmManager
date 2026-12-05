@@ -32,12 +32,14 @@ import {
   closeCommandJournal,
   hasUncertainHold,
   openCommandJournal,
+  openGuardedJournal,
 } from '../control/command-journal.ts'
 import {
   createPauseCommandRelay,
   type PauseRelayOutcome,
   type PauseRelayReason,
 } from '../control/pause-command-relay.ts'
+import type { PreparedPauseDriver } from '../control/pause-dispatcher.ts'
 import { loadPauseIssuerKeys } from '../config/pause.ts'
 import { credentialLookupId } from '../config/signalling.ts'
 import type { AgentRuntimeConfig } from '../config/runtime.ts'
@@ -150,6 +152,11 @@ type PauseControlInput = {
   credential: RuntimeCredential
   identity: ConnectorIdentity
   dataDirectory: string
+  /** Optional guarded composition. Production uses the existing router. */
+  guardedDriverFor?: (
+    assignmentId: string,
+    observe: (binding: PrinterBinding, evidence: ControlObservation) => boolean,
+  ) => PreparedPauseDriver
   signal: AbortSignal
   onDiagnostic(value: PauseControlDiagnostic): void
   /** SDCP camera stream state shared with the camera and detail paths. */
@@ -225,10 +232,18 @@ type PauseControlInput = {
   ) => PauseClient
 }
 
-/** Each opted-in assignment owns its relay, journal handle and signalling lifecycle. */
+/** Each opted-in assignment owns its relay and signalling lifecycle. */
 export async function runPauseControl(input: PauseControlInput): Promise<void> {
   const ids = input.config.pause?.control?.assignmentIds
   if (!ids?.length) throw new Error('Pause control is not enabled')
+  const guard = input.guardedDriverFor
+    ? classified('journal', () =>
+        openGuardedJournal({
+          directory: join(input.dataDirectory, 'pause-journal'),
+          clock: Date.now,
+        }),
+      )
+    : undefined
   const owner = new AbortController()
   const abort = () => owner.abort()
   input.signal.addEventListener('abort', abort, { once: true })
@@ -282,6 +297,7 @@ export async function runPauseControl(input: PauseControlInput): Promise<void> {
           : {}),
       },
       assignmentId,
+      guard,
     ).catch((error: unknown) => {
       owner.abort()
       throw error
@@ -295,12 +311,14 @@ export async function runPauseControl(input: PauseControlInput): Promise<void> {
       if (result.status === 'rejected') throw result.reason
   } finally {
     input.signal.removeEventListener('abort', abort)
+    if (guard) await guard.revokeAndDrain()
   }
 }
 
 async function runAssignmentControl(
   input: PauseControlInput,
   assignmentId: string,
+  guard: ReturnType<typeof openGuardedJournal> | undefined,
 ): Promise<void> {
   const { config, credential } = input
   const pause = config.pause
@@ -327,14 +345,16 @@ async function runAssignmentControl(
   const jti = classified('credential', () =>
     credentialLookupId(credential.device_token),
   )
-  const journal = classified('journal', () =>
-    openCommandJournal({
-      // Separate handles retain the legacy durable store. Its assignment and
-      // printer indexes preserve replay/busy safety across config upgrades.
-      directory: join(input.dataDirectory, 'pause-journal'),
-      clock: Date.now,
-    }),
-  )
+  const journal =
+    guard?.journal ??
+    classified('journal', () =>
+      openCommandJournal({
+        // Separate handles retain the legacy durable store. Its assignment and
+        // printer indexes preserve replay/busy safety across config upgrades.
+        directory: join(input.dataDirectory, 'pause-journal'),
+        clock: Date.now,
+      }),
+    )
   const clock = Object.freeze({
     wallNow: () => Date.now(),
     monotonicNow: () => performance.now(),
@@ -396,6 +416,11 @@ async function runAssignmentControl(
   let relay: ReturnType<typeof createPauseCommandRelay>
   const apiWork = new Set<Promise<unknown>>()
   let observation: ControlObservation | null = null
+  const observe = (binding: PrinterBinding, next: ControlObservation) => {
+    const accepted = relay.observe(binding, next)
+    observation = accepted ? next : null
+    return accepted
+  }
   try {
     const router = createPauseDriverRouter({
       allowedOrigins: [
@@ -422,11 +447,7 @@ async function runAssignmentControl(
       gcodeConsole: (binding) =>
         binding === printerBinding &&
         pause.control?.consoleAssignmentIds?.includes(assignmentId) === true,
-      observe(binding, next) {
-        const accepted = relay.observe(binding, next)
-        observation = accepted ? next : null
-        return accepted
-      },
+      observe,
     })
     // The browser path starts library prints with the same starter as the
     // API path (#386); the API path keeps the plain router and its own steps.
@@ -484,7 +505,9 @@ async function runAssignmentControl(
           input.libraryLinks?.remember(mapping.printer_key, link, sentAt)
       },
     })
-    const browserDriver = hold(libraryDriver)
+    const browserDriver = input.guardedDriverFor
+      ? input.guardedDriverFor(assignmentId, observe)
+      : hold(libraryDriver)
     input.onMacroParams?.((id) => {
       const binding = config.bindingFor(id)
       return binding ? router.macroParams?.(binding) : undefined
@@ -497,7 +520,7 @@ async function runAssignmentControl(
       const readControls = (id: string): readonly ExtendedControlAction[] => {
         const binding = config.bindingFor(id)
         if (!binding) return []
-        const base = browserDriver.controls(binding)
+        const base = browserDriver.controls?.(binding) ?? []
         const mapping = readPrinterBinding(binding)
         // Offered only while there is something to clear.
         return mapping &&
@@ -511,7 +534,7 @@ async function runAssignmentControl(
       }
       input.onControls(readControls)
       try {
-        await router.detect(printerBinding, input.signal)
+        if (!guard) await router.detect(printerBinding, input.signal)
       } catch {
         // Failed detection retains the driver's conservative capabilities.
       }
@@ -525,6 +548,7 @@ async function runAssignmentControl(
       },
       clock,
       journal,
+      guard,
       driver: browserDriver,
       ...(input.storageDegraded
         ? { storageDegraded: input.storageDegraded }
@@ -551,6 +575,7 @@ async function runAssignmentControl(
           agentId: credential.agent_id,
           keys: trustedKeys,
           journal,
+          ...(guard ? { guard } : {}),
           clock,
           driver: apiDriver,
           ...(input.resinCapabilities
@@ -629,7 +654,7 @@ async function runAssignmentControl(
     input.onMacroParams?.(() => undefined)
     input.onMacros?.(() => undefined)
     input.onControls?.(() => [])
-    closeCommandJournal(journal)
+    if (!guard) closeCommandJournal(journal)
     throw error
   }
   const createClient =
@@ -767,9 +792,6 @@ async function runAssignmentControl(
     })
   } finally {
     input.apiHandlers?.delete(assignmentId)
-    input.onMacroParams?.(() => undefined)
-    input.onMacros?.(() => undefined)
-    input.onControls?.(() => [])
     relay.close()
     // A stalled driver close retains the journal; it is never force-closed.
     const stall = setTimeout(
@@ -781,10 +803,15 @@ async function runAssignmentControl(
       PAUSE_CLOSE_STALL_MS,
     )
     try {
-      await Promise.all([relay.settled, ...apiWork])
+      const shutdown = await Promise.allSettled([relay.settled, ...apiWork])
+      for (const result of shutdown)
+        if (result.status === 'rejected') throw result.reason
+      if (!guard) closeCommandJournal(journal)
     } finally {
       clearTimeout(stall)
+      input.onMacroParams?.(() => undefined)
+      input.onMacros?.(() => undefined)
+      input.onControls?.(() => [])
     }
-    closeCommandJournal(journal)
   }
 }

@@ -177,6 +177,15 @@ export async function collectIntoQueue(input: {
     onCapabilitiesChange?: () => void
   }
   onInventory?: (snapshot: SpoolmanSnapshot) => void
+  /**
+   * Trusted accessor for the collector-owned Spoolman provider. It reports the
+   * single live provider instance when collection starts and `null` when this
+   * collection ends, so a consumer can never observe a stale or duplicated
+   * provider. Read-only: the receiver must not close, replace or re-create it.
+   */
+  onSpoolmanProvider?: (
+    provider: ReturnType<typeof createSpoolmanProvider> | null,
+  ) => void
   onPrinterState?: (printer: PrinterState) => void
   onRawObservation?: (observation: RawPrinterObservation) => void
   onRawUnavailable?: (event: RawPrinterUnavailable) => void
@@ -395,6 +404,7 @@ export async function collectIntoQueue(input: {
         },
       })
       subscriptions.push({ done: provider.done.catch(fail) })
+      input.onSpoolmanProvider?.(provider)
     }
     for (const assignment of config.printers) {
       if (signal.aborted) break
@@ -1155,6 +1165,9 @@ export async function collectIntoQueue(input: {
     fail(error)
   } finally {
     controller.abort()
+    // The collector-owned provider is invalid from here on; report it before
+    // any consumer can keep a handle to a finished collection.
+    input.onSpoolmanProvider?.(null)
     for (const refresh of input.moonrakerCollectionRefresh?.values() ?? [])
       delete refresh.request
     await Promise.all(materialReads)

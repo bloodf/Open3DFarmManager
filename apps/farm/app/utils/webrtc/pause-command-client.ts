@@ -68,6 +68,18 @@ export type PauseCommandTransport = Readonly<{
   sendCommand?(message: PauseCommandMessage): boolean
 }>
 
+/** Returned only after durable preparation commits. The client owns first-result settlement. */
+export type PauseCommandHandoff = Readonly<{
+  settle(outcome: PauseCommandOutcome): Promise<void>
+}>
+export type BeforeCommandHandoff = (
+  input: Readonly<{
+    issued: SignedPauseCapabilityV1
+    signed: SignedCommandV2
+    wire: string
+  }>,
+) => Promise<PauseCommandHandoff | void>
+
 export type PauseCommandClientOptions = Readonly<{
   /** Existing enrolled nonextractable P-256 private key of this browser. */
   privateKey: CryptoKey
@@ -75,6 +87,10 @@ export type PauseCommandClientOptions = Readonly<{
   driverFamily?: PauseResultDriverFamily
   issuer: PauseCommandIssuer
   transport?: PauseCommandTransport
+  /** Optional, unmounted durable preparation before the synchronous send boundary. */
+  beforeCommandHandoff?: BeforeCommandHandoff
+  /** Selection/session generation fence, separate from durable identity. */
+  current?(): boolean
   /** Wall clock of the browser. Injectable for tests only. */
   now?(): number
   /**
@@ -235,7 +251,12 @@ export function createPauseCommandClient(
   /** Monotonic session deadline. It is only ever tightened. */
   let sessionDeadline = Infinity
   let command:
-    { id: string; settle: (outcome: PauseCommandOutcome) => void } | undefined
+    | {
+        id: string
+        settle: (outcome: PauseCommandOutcome) => void
+        handoff: PauseCommandHandoff | void
+      }
+    | undefined
   function track<T>(work: Promise<T>): Promise<T> {
     pending.add(work)
     const drop = () => {
@@ -266,6 +287,12 @@ export function createPauseCommandClient(
     resultTimer = undefined
     terminal = true
     current.settle(outcome)
+    if (commandSent && current.handoff) {
+      // First settlement is captured synchronously. Storage failure retains the pending hold.
+      try {
+        void track(current.handoff.settle(outcome)).catch(() => {})
+      } catch {}
+    }
     try {
       options.onOutcome?.(outcome, code, message)
     } catch {
@@ -471,13 +498,31 @@ export function createPauseCommandClient(
         return 'rejected'
       }
       if (aborted) return 'rejected'
-      // Reserved before the send: one command per session, never a resend.
+      const wire = encodeCommandV2(signed)
+      const handoff = options.beforeCommandHandoff
+        ? await options.beforeCommandHandoff({ issued, signed, wire })
+        : undefined
+      const at = now()
+      const mono = sampleMonotonic()
+      if (
+        aborted ||
+        options.current?.() === false ||
+        binding === undefined ||
+        mono === undefined ||
+        mono >= sessionDeadline ||
+        !Number.isSafeInteger(at) ||
+        at < signed.issued_at ||
+        at >= signed.expires_at ||
+        at < issued.issued_at ||
+        at >= issued.expires_at
+      )
+        return 'rejected'
+      // Reserved after persistence and all live fences. No await before the transport call.
       let settle!: (outcome: PauseCommandOutcome) => void
       const reservedCommand = new Promise<PauseCommandOutcome>((resolve) => {
         settle = resolve
       })
-      command = { id: signed.cmd_id, settle }
-      const wire = encodeCommandV2(signed)
+      command = { id: signed.cmd_id, settle, handoff }
       // From here the command is on its way. A refused or faulted hand over is
       // never reported as a clean rejection: the frame may have left the
       // transport before the failure.

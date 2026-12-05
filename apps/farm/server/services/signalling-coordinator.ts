@@ -21,8 +21,15 @@ import {
 import { acceptSignallingProof } from './signalling-proof-acceptance.ts'
 import { decodeAuthenticatedSignallingFrame } from '../../../../packages/farm-protocol/src/authenticated-signalling.ts'
 import {
+  encodeExpandedInventoryServerFrame,
+  expandedInventoryMutualSupport,
+  type ExpandedInventoryEndpointSupport,
+  type ExpandedInventoryServerControl,
+} from '../../../../packages/farm-protocol/src/expanded-inventory-negotiation.ts'
+import {
   signallingClockSample,
   signallingRemaining,
+  type SignallingClockSample,
   type SignallingReadBudget,
 } from './signalling-clock.ts'
 import type { PostgresConnectorCredentialAcceptance } from '../storage/postgres-connector-credential-acceptance.ts'
@@ -74,6 +81,8 @@ export interface SignallingEndpoint {
   send(wire: string): void
   bindReadOnly(binding: RtcSessionBinding): void
   close(): void
+  /** Facts read from this peer's own native socket. Absent means no opt-in. */
+  readonly expandedInventory?: ExpandedInventoryEndpointSupport
 }
 export interface SignallingClock {
   wall(): number
@@ -92,6 +101,7 @@ interface Peer {
   proved: boolean
   seq: number
   ice: number
+  readonly expandedInventory: ExpandedInventoryEndpointSupport | undefined
 }
 interface Context {
   scope: SignallingScope
@@ -113,6 +123,10 @@ interface Context {
   connector: Peer | null
   browserChallenge: BrowserTransportProofChallenge
   connectorChallenge: CredentialProofChallenge | null
+  /** True only after one support control reached both peers of this transport. */
+  inventorySupport: boolean
+  /** The exact delivered v2 binding, retained for the expanded inventory carrier. */
+  binding: RtcSessionBindingV2 | null
   token: string | null
   offer: string | null
   answer: string | null
@@ -272,6 +286,7 @@ export class SignallingCoordinator {
         proved: false,
         seq: 0,
         ice: 0,
+        expandedInventory: endpoint.expandedInventory,
       }
       const context: Context = {
         scope: parsed.data,
@@ -293,6 +308,8 @@ export class SignallingCoordinator {
         connector: null,
         browserChallenge: challenge,
         connectorChallenge: null,
+        inventorySupport: false,
+        binding: null,
         token: null,
         offer: null,
         answer: null,
@@ -386,6 +403,7 @@ export class SignallingCoordinator {
       proved: false,
       seq: 0,
       ice: 0,
+      expandedInventory: endpoint.expandedInventory,
     }
     c.connector = peer
     this.handles.set(peer.handle, { context: c, peer })
@@ -527,6 +545,7 @@ export class SignallingCoordinator {
     agentId: string
     farmId: string
     jti: string
+    expandedInventorySupport: boolean
   } | null {
     const found = this.handles.get(handle)
     if (!found || !this.live(found.context)) return null
@@ -539,7 +558,83 @@ export class SignallingCoordinator {
       agentId: c.authority.agent_id,
       farmId: c.authority.farm_id,
       jti: c.authority.credential_jti,
+      expandedInventorySupport: c.inventorySupport,
     }
+  }
+  /**
+   * Retained v2 binding and current bounds of one admitted transport, addressed
+   * by the transport id the server itself minted. It reads no authority: role,
+   * assignment set and source budget stay with the dedicated SQL observation.
+   * Null once the transport is unnegotiated, unbound, not admitted or closed.
+   */
+  inventoryTransport(transportId: string): {
+    transportId: string
+    binding: RtcSessionBindingV2
+    scope: SignallingScope
+    authority: SignallingAuthority
+    budget: SignallingReadBudget
+    anchor: SignallingClockSample
+    deadline: number
+    deadlineMono: number
+    pins: string
+    inventorySupport: boolean
+  } | null {
+    for (const c of this.contexts) {
+      if (c.id !== transportId) continue
+      if (!c.binding || !c.admitted || !c.inventorySupport || !this.live(c))
+        return null
+      return {
+        transportId: c.id,
+        binding: c.binding,
+        scope: c.scope,
+        authority: c.authority,
+        budget: c.budget,
+        anchor: { wall: c.createdWall, monotonic: c.createdMono },
+        deadline: c.deadline,
+        deadlineMono: c.deadlineMono,
+        pins: c.pins,
+        inventorySupport: c.inventorySupport,
+      }
+    }
+    return null
+  }
+  /** Trusted issuer output only. No received client control calls this method.
+   * Synchronous delivery pins both exact current endpoints after final SQL. */
+  deliverInventoryObservation(
+    input: Extract<
+      ExpandedInventoryServerControl,
+      { t: 'browser.inventory-role-observation' }
+    >,
+  ): boolean {
+    const control = structuredClone(input)
+    for (const c of this.contexts) {
+      if (c.id !== control.transport_id) continue
+      const connector = c.connector
+      if (
+        !c.binding ||
+        !c.admitted ||
+        !c.inventorySupport ||
+        !connector ||
+        !this.live(c)
+      )
+        return false
+      try {
+        const browserWire = encodeExpandedInventoryServerFrame(control)
+        const connectorWire = encodeExpandedInventoryServerFrame({
+          v: 1,
+          t: 'connector.inventory-role-observation',
+          transport_id: c.id,
+          wire: control.wire,
+        })
+        connector.endpoint.send(connectorWire)
+        if (!this.live(c) || c.connector !== connector) return false
+        c.browser.endpoint.send(browserWire)
+        return this.live(c)
+      } catch {
+        return false
+      }
+    }
+    return false
   }
   receive(handle: SignallingHandle, wire: unknown): boolean {
     return this.enqueue(handle, wire, null)
@@ -660,9 +755,37 @@ export class SignallingCoordinator {
               browser_dtls: rtcDtlsFingerprint(answer),
               connector_dtls: rtcDtlsFingerprint(offer),
             })
+            // Retained before delivery: the expanded carrier binds to this exact
+            // object and the delivery clones below must never replace it.
+            c.binding = binding
             c.browser.endpoint.bindReadOnly(structuredClone(binding))
             if (!this.live(c)) throw new Error('Closed during binding')
             c.connector?.endpoint.bindReadOnly(structuredClone(binding))
+            // Exactly one mutual support control per admitted v2 transport. It
+            // proves both peer parsers and grants no role, channel or row.
+            const connector = c.connector,
+              browserSupport = c.browser.expandedInventory,
+              connectorSupport = connector?.expandedInventory
+            if (
+              connector &&
+              connectorSupport &&
+              browserSupport &&
+              c.admitted &&
+              !c.inventorySupport &&
+              expandedInventoryMutualSupport({
+                browser: browserSupport,
+                connector: connectorSupport,
+              })
+            ) {
+              const support = encodeExpandedInventoryServerFrame({
+                v: 1,
+                t: 'rtc.inventory-support',
+                transport_id: c.id,
+              })
+              c.browser.endpoint.send(support)
+              connector.endpoint.send(support)
+              c.inventorySupport = true
+            }
           }
           delivered = true
         } finally {

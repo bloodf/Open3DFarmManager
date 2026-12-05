@@ -7,6 +7,7 @@ import type { LibraryMetadata, StorageMode } from './library-view.ts'
 
 /** One library version as the replay dialog needs it. */
 export type ReplaySource = {
+  itemId?: string
   versionId?: string
   sha256: string
   name: string
@@ -19,6 +20,18 @@ export type ReplaySource = {
   /** The stored file was removed (retention or deletion). */
   purged?: boolean
 }
+/** Identifies the selected version across an asynchronous send. */
+export function sameReplaySource(
+  source: ReplaySource,
+  captured: Pick<ReplaySource, 'itemId' | 'versionId' | 'sha256'>,
+): boolean {
+  return (
+    source.itemId === captured.itemId &&
+    source.versionId === captured.versionId &&
+    source.sha256 === captured.sha256
+  )
+}
+
 export type ReplayMaterial = {
   slot: string
   materialType?: string

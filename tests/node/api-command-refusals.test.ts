@@ -10,6 +10,7 @@ import { createOfflineAuthority } from '../../packages/connector/src/auth/offlin
 import {
   closeCommandJournal,
   openCommandJournal,
+  openGuardedJournal,
   readCommandOutcome,
 } from '../../packages/connector/src/control/command-journal.ts'
 import { DriverRefusalError } from '../../packages/connector/src/control/driver-refusal.ts'
@@ -114,7 +115,7 @@ test('typed local refusals are not sent; ambiguous failures stay blocked', async
   let failure: unknown
   let calls = 0
   const reports: ReturnType<typeof decodeApiEnvelopeResultFrame>[] = []
-  const runner = createApiCommandRunner({
+  const runnerInput: Parameters<typeof createApiCommandRunner>[0] = {
     farmId: farm,
     agentId: agent,
     keys: { issuer: () => issuer.publicKey },
@@ -141,7 +142,8 @@ test('typed local refusals are not sent; ambiguous failures stay blocked', async
     },
     report: (wire) => reports.push(decodeApiEnvelopeResultFrame(wire)),
     clock,
-  })
+  }
+  const runner = createApiCommandRunner(runnerInput)
   async function wire() {
     return encodeApiEnvelopeFrame({
       v: 1,
@@ -203,5 +205,43 @@ test('typed local refusals are not sent; ambiguous failures stay blocked', async
   assert.equal(calls, 4)
   assert.equal(reports.length, 3)
   assert.equal((await runner.run(await wire())).kind, 'refused')
+  assert.equal(calls, 4)
+
+  const guardedDirectory = mkdtempSync(join(tmpdir(), 'guarded-api-refusal-'))
+  const guard = openGuardedJournal({
+    directory: guardedDirectory,
+    clock: () => wall,
+  })
+  t.after(async () => {
+    await guard.revokeAndDrain()
+    rmSync(guardedDirectory, { recursive: true })
+  })
+  const guardedRunner = createApiCommandRunner({
+    ...runnerInput,
+    journal: guard.journal,
+    guard,
+    printer() {
+      assert.fail('guarded API dispatch reached binding resolution')
+    },
+    grants: {
+      ...runnerInput.grants,
+      lookup() {
+        assert.fail('guarded API dispatch reached grant lookup')
+      },
+    },
+  })
+  const guardedCommand = await wire()
+  assert.deepEqual(await guardedRunner.run(guardedCommand), {
+    kind: 'refused',
+    code: 'unsupported',
+    detail: 'guarded API dispatch unavailable',
+  })
+  assert.equal(
+    readCommandOutcome(
+      guard.journal,
+      JSON.parse(guardedCommand).envelope.cmd_id,
+    ),
+    null,
+  )
   assert.equal(calls, 4)
 })

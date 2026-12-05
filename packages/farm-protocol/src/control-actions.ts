@@ -529,15 +529,24 @@ export const ControlArguments = z.discriminatedUnion('action', [
   }),
   z.strictObject({
     action: z.literal('load_filament'),
-    args: z.strictObject({
-      // Global tray index: 0-15, or an AMS HT unit id (128-135).
-      tray: z
-        .union([
-          z.number().int().min(0).max(15),
-          z.number().int().min(128).max(135),
-        ])
-        .optional(),
-    }),
+    args: z.union([
+      z.strictObject({
+        // Global tray index: 0-15, or an AMS HT unit id (128-135).
+        tray: z
+          .union([
+            z.number().int().min(0).max(15),
+            z.number().int().min(128).max(135),
+          ])
+          .optional(),
+      }),
+      z.strictObject({
+        cfs_target: z
+          .string()
+          .min(1)
+          .max(64)
+          .regex(/^[\x21-\x7e]+$/),
+      }),
+    ]),
   }),
   z.strictObject({
     action: z.enum([

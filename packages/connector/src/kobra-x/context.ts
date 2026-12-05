@@ -2,6 +2,7 @@ import type { KobraXFactsTracker } from './facts.ts'
 import type { KobraXPrinterState } from './gate.ts'
 import {
   refusedLocally,
+  type KobraXLocalRefusal,
   type KobraXOutcome,
   type KobraXRequestSpec,
   type KobraXRequests,
@@ -68,5 +69,80 @@ export async function runGated<T = undefined>(
     })
   } finally {
     release()
+  }
+}
+
+/**
+ * One command whose gate, printer claim and request registration are already
+ * settled, and whose single publish waits behind an explicit handoff.
+ *
+ * Unlike `runGated` this takes no guard: authorizing is not the driver's job
+ * here. The caller hands the returned closure to the core's own final
+ * authorization, so nothing in this module decides whether the command may be
+ * written. A refusal is decided now, before anything is registered.
+ */
+export type KobraXPrepared<T = undefined> =
+  | { kind: 'refused'; outcome: KobraXLocalRefusal }
+  | {
+      kind: 'prepared'
+      /** The one publish, on the caller's synchronous stack. */
+      send(): undefined
+      /** Settles once the request ends; releases the printer claim. */
+      readonly completion: Promise<KobraXOutcome<T>>
+      /** Ends the request without publishing and releases the printer claim. */
+      cancel(): void
+    }
+
+export function prepareGated<T = undefined>(
+  context: KobraXControlContext,
+  gate: {
+    action: KobraXGateAction
+    slot?: number | undefined
+    boxId?: number | undefined
+    filename?: string | undefined
+  },
+  signal: AbortSignal | undefined,
+  spec: Omit<KobraXRequestSpec<T>, 'beforeSend' | 'signal'>,
+): KobraXPrepared<T> {
+  const reason = kobraXGate({
+    ...gate,
+    state: context.state(),
+    facts: context.facts.get(),
+  })
+  if (reason) return { kind: 'refused', outcome: refusedLocally(reason) }
+  const release = context.claim()
+  if (!release) return { kind: 'refused', outcome: refusedLocally('busy') }
+  const request = context.requests.prepareSend<T>({
+    resultTimeoutMs: context.resultTimeoutMs,
+    ...spec,
+    ...(signal ? { signal } : {}),
+  })
+  if (!request) {
+    release()
+    return { kind: 'refused', outcome: refusedLocally('aborted') }
+  }
+  let released = false
+  const done = () => {
+    if (released) return
+    released = true
+    release()
+  }
+  return {
+    kind: 'prepared',
+    send: request.send,
+    completion: request.completion.then(
+      (outcome) => {
+        done()
+        return outcome
+      },
+      (error: unknown) => {
+        done()
+        throw error
+      },
+    ),
+    cancel() {
+      request.cancel()
+      done()
+    },
   }
 }

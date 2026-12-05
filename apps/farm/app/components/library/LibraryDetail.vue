@@ -115,6 +115,7 @@ async function sendReplay(
       (entry) =>
         entry.kind !== 'resin' &&
         entry.id === versionId &&
+        entry.itemId === itemId &&
         entry.sha256 === args.sha256 &&
         entry.deletedAt === null &&
         entry.purgedAt === null,
@@ -122,7 +123,7 @@ async function sendReplay(
     (selectionCurrent?.() ?? true)
   if (!props.replaySend || !stillSelected())
     return { outcome: 'not-sent', code: 'stale-selection' }
-  return props.replaySend(printerKey, args, stillSelected, versionId)
+  return props.replaySend(printerKey, args, stillSelected, versionId, itemId)
 }
 
 const current = computed(() =>
@@ -536,6 +537,7 @@ async function uploaded() {
     :item-id="replayItemId"
     :preferred-plate="replayPlate"
     :source="{
+      itemId: replayVersion.itemId,
       versionId: replayVersion.id,
       sha256: replayVersion.sha256,
       name: replayVersion.originalName,

@@ -30,6 +30,11 @@ import { signLibraryProof } from './library-proof.ts'
 import { signRenewalIntent, signRenewalProof } from './renewal-proof.ts'
 
 import { z } from 'zod'
+import { canonicalize } from '../../../farm-protocol/src/canonical.ts'
+import {
+  ExpandedInventoryServiceStatement,
+  decodeExpandedInventoryServiceProof,
+} from '../../../farm-protocol/src/expanded-inventory-service.ts'
 import { BrowserDeviceUuid } from '../../../farm-protocol/src/browser-device-proof.ts'
 import {
   RtcSessionBinding,
@@ -74,6 +79,18 @@ const ControlProofInput = z.strictObject({
   binding: ControlSessionBinding,
   expectedAgentId: BrowserDeviceUuid,
 })
+const InventoryServiceProofInput = z.strictObject({
+  statement: ExpandedInventoryServiceStatement,
+  expectedAgentId: BrowserDeviceUuid,
+})
+/**
+ * Domain separation for the expanded-inventory current-service proof. This is
+ * the same literal the protocol module signs and verifies; it is not exported
+ * there, so this signer restates it and every produced wire is re-validated
+ * through `decodeExpandedInventoryServiceProof` before it leaves this method.
+ */
+const EXPANDED_INVENTORY_SERVICE_DOMAIN =
+  'Open3DFarmManager/expanded-inventory-current-service/v1\0'
 
 const KEY_FILE = 'identity.json'
 const LIMIT = 1024
@@ -323,6 +340,45 @@ export class ConnectorIdentity {
       fingerprint: this.fingerprint,
       publicKeySpki: this.publicKeySpki,
     }
+  }
+  /**
+   * Purpose-bound signer for the expanded-inventory current-service proof.
+   *
+   * It signs only the expanded-inventory-current-service domain, and only for a
+   * statement that already names this Connector's enrolled agent and
+   * fingerprint. The private key never leaves this instance and is never
+   * exported, imported or wrapped, so no caller can obtain a generic signing
+   * oracle: an unrelated payload, another agent's statement or another
+   * fingerprint is refused before any signature is produced.
+   *
+   * Possession only. It grants no inventory read, role, membership or command
+   * authority; the responder re-verifies every produced wire against the
+   * enrolled public key before it is used.
+   */
+  signExpandedInventoryServiceProof(input: {
+    statement: unknown
+    expectedAgentId: string
+  }): string {
+    const { statement, expectedAgentId } =
+      InventoryServiceProofInput.parse(input)
+    if (
+      statement.agent_id !== expectedAgentId ||
+      statement.connector_fingerprint !== this.fingerprint
+    )
+      throw new Error(
+        'Inventory service statement does not match trusted Connector identity',
+      )
+    const signature = sign(
+      null,
+      Buffer.from(
+        EXPANDED_INVENTORY_SERVICE_DOMAIN + canonicalize(statement),
+        'utf8',
+      ),
+      this.#key,
+    ).toString('base64url')
+    const wire = canonicalize({ statement, signature })
+    decodeExpandedInventoryServiceProof(wire)
+    return wire
   }
 }
 

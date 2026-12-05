@@ -121,6 +121,35 @@ describe('sendLibraryReplay', () => {
     expect(log).toEqual(['start_library_print:aaaa', 'close', 'dispose'])
   })
 
+  it('releases the connected control if the selection changes while connecting', async () => {
+    const log: string[] = []
+    const ownedControl = control('applied', log)
+    let finishConnect: (control: ReplayControl) => void = () => {}
+    const connected = new Promise<ReplayControl>((resolve) => {
+      finishConnect = resolve
+    })
+    let current = true
+    let connections = 0
+    const result = sendLibraryReplay(
+      () => {
+        connections++
+        return connected
+      },
+      args,
+      () => current,
+    )
+
+    current = false
+    finishConnect(ownedControl)
+
+    await expect(result).resolves.toEqual({
+      outcome: 'not-sent',
+      code: 'stale-selection',
+    })
+    expect(connections).toBe(1)
+    expect(log).toEqual(['close', 'dispose'])
+  })
+
   it('carries the Connector refusal code of a rejected command', async () => {
     const result = await sendLibraryReplay(async (onState) => {
       const settled: FarmPauseControlState = {
@@ -152,9 +181,14 @@ describe('sendLibraryReplay', () => {
       sendLibraryReplay(async () => control(undefined), args),
     ).resolves.toEqual({ outcome: 'not-sent' })
     const log: string[] = []
+    let connections = 0
     await expect(
-      sendLibraryReplay(async () => control(new Error('rtc'), log), args),
+      sendLibraryReplay(async () => {
+        connections++
+        return control(new Error('rtc'), log)
+      }, args),
     ).resolves.toEqual({ outcome: 'outcome-unknown' })
-    expect(log).toContain('dispose')
+    expect(connections).toBe(1)
+    expect(log).toEqual(['start_library_print:aaaa', 'close', 'dispose'])
   })
 })

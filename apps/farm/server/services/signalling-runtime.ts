@@ -16,7 +16,7 @@ import type {
 } from './integration-delivery.ts'
 import type { IncomingMessage } from 'node:http'
 import { randomUUID } from 'node:crypto'
-import { createLogger } from '@open3dfarmmanager/shared'
+import { createLogger } from '../../../../packages/shared/src/log.ts'
 import type { SessionConfig } from 'nuxt/server'
 import {
   decodeSignallingClientFrame,
@@ -24,6 +24,16 @@ import {
   SignallingServerFrame,
   SIGNALLING_RATE_LIMIT_CLOSE_CODE,
 } from '../../../../packages/farm-protocol/src/signalling-socket.ts'
+import {
+  EXPANDED_INVENTORY_SERVICE_SUPPORT_HEADER,
+  EXPANDED_INVENTORY_SERVICE_SUPPORT_VALUE,
+  EXPANDED_INVENTORY_SIGNALLING_PROTOCOL,
+  ExpandedInventoryClientControl,
+  decodeNegotiatedSignallingClientFrame,
+  encodeExpandedInventoryServerFrame,
+  expandedInventoryCarrierDecision,
+  type ExpandedInventoryEndpointSupport,
+} from '../../../../packages/farm-protocol/src/expanded-inventory-negotiation.ts'
 import {
   decodePauseSignallingClientFrame,
   encodePauseSignallingServerFrame,
@@ -81,9 +91,24 @@ import {
   signallingNativeSocket,
   signallingMessageText,
 } from './signalling-socket.ts'
+import {
+  createInventoryIssuanceCarrier,
+  type InventoryIssuerTransport,
+} from '../utils/spool-read-issuer-runtime.ts'
+import type { ExpandedInventoryClock } from '../../../../packages/farm-protocol/src/expanded-inventory-attestation.ts'
+import { RtcAssignmentRef } from '../../../../packages/farm-protocol/src/rtc-assignment-set.ts'
 
 class AuthorityUnavailable extends Error {}
 const signallingLog = createLogger('farm-server')
+
+/**
+ * Parser-compatibility hint for the qualified service-challenge manager. It is
+ * the exact literal that manager re-parses, and it grants no support or
+ * authority: the manager still requires the purpose configuration, the retained
+ * admitted transport and the dedicated SQL observation.
+ */
+const INVENTORY_SERVICE_SUPPORT_HINT =
+  'expanded-inventory-current-service-v1' as const
 
 type Reader = Pick<
   PostgresSignallingAuthorization,
@@ -143,6 +168,14 @@ type State =
 interface Connection {
   readonly request: IncomingMessage
   readonly mode: SignallingMode
+  /** The single token this upgrade request offered. Never a list. */
+  readonly offeredProtocol: string
+  /** The token the native socket actually selected. Null until `open` proves it. */
+  selectedProtocol: string | null
+  /** Exact `1` on a read-only Connector upgrade request only. */
+  readonly serviceSupportHeader: boolean
+  /** Latched when an expanded carrier is refused; the base session stays valid. */
+  expandedInventoryRefused: boolean
   readonly pause: PauseOwner | undefined
   resource: SignallingResourceHandle
   resources: SignallingWebSocketResources
@@ -204,6 +237,18 @@ function identityPins(value: Identity): string {
   const { validUntil: _, ...identity } = value.identity
   return canonicalize(identity)
 }
+/** The token the native WebSocket actually selected during the handshake. */
+function selectedSignallingProtocol(peer: unknown): string | null {
+  if (!peer || typeof peer !== 'object' || !('_internal' in peer)) return null
+  const internal: unknown = peer._internal
+  if (!internal || typeof internal !== 'object' || !('ws' in internal))
+    return null
+  const socket: unknown = internal.ws
+  if (!socket || typeof socket !== 'object' || !('protocol' in socket))
+    return null
+  const protocol: unknown = socket.protocol
+  return typeof protocol === 'string' ? protocol : null
+}
 /** A server-owned ephemeral rendezvous. Neither a JWT nor an in-memory receipt
  * admits a later operation: relay authorization is reread through the coordinator.
  * All authority disappears on restart or socket loss. No command/media relay. */
@@ -233,6 +278,34 @@ export class SignallingRuntime {
     }
   >()
   #closed = false
+  /**
+   * At most one mounted carrier per admitted transport. A refused or completed
+   * issuance is removed, so no transport can retry or renew an issuance.
+   */
+  readonly #inventoryCarriers = new Map<
+    string,
+    Awaited<ReturnType<typeof createInventoryIssuanceCarrier>>
+  >()
+  readonly #inventoryPurpose:
+    | {
+        readonly config: unknown
+        readonly reader: Pick<
+          PostgresSignallingAuthorization,
+          'observeInventoryIssuance'
+        >
+      }
+    | undefined
+  /** Mirrors the retained Coordinator clock; no carrier supplies its own time. */
+  readonly #inventoryClock: ExpandedInventoryClock = {
+    sample: () => {
+      try {
+        const sample = signallingClockSample(this.#clock)
+        return { wall: sample.wall, monotonic: sample.monotonic }
+      } catch {
+        return null
+      }
+    },
+  }
   #apiDelivery?: Pick<
     IntegrationDeliveryService,
     'deliverPending' | 'recordResult'
@@ -426,7 +499,22 @@ export class SignallingRuntime {
     cookie: SessionConfig
     clock?: SignallingClock
     pause?: PauseConfiguration
+    /** Explicit dedicated purpose configuration. Omitted means no key I/O and
+     * no expanded issuance at all; the ordinary read-only session is unaffected. */
+    inventoryPurpose?: {
+      readonly config: unknown
+      readonly reader: Pick<
+        PostgresSignallingAuthorization,
+        'observeInventoryIssuance'
+      >
+    }
   }) {
+    this.#inventoryPurpose = input.inventoryPurpose
+      ? Object.freeze({
+          config: input.inventoryPurpose.config,
+          reader: input.inventoryPurpose.reader,
+        })
+      : undefined
     this.#pauseConfig = input.pause
       ? Object.freeze({
           ...input.pause,
@@ -520,6 +608,14 @@ export class SignallingRuntime {
       connection = {
         request,
         mode,
+        offeredProtocol: inspected.protocol,
+        selectedProtocol: null,
+        serviceSupportHeader:
+          role === 'connector' &&
+          mode === 'read-only' &&
+          inspected.headers.get(EXPANDED_INVENTORY_SERVICE_SUPPORT_HEADER) ===
+            EXPANDED_INVENTORY_SERVICE_SUPPORT_VALUE,
+        expandedInventoryRefused: false,
         pause,
         resource,
         resources,
@@ -597,6 +693,19 @@ export class SignallingRuntime {
         native.port.terminate()
         return
       }
+      // An opt-in attempt must be the token the native upgrade actually
+      // selected and echoed. Never accept a GET, a header boolean or another
+      // socket. Legacy attempts keep their unchanged strict boundary behaviour.
+      const selected = selectedSignallingProtocol(peer)
+      if (
+        connection.offeredProtocol === EXPANDED_INVENTORY_SIGNALLING_PROTOCOL &&
+        selected !== EXPANDED_INVENTORY_SIGNALLING_PROTOCOL
+      ) {
+        native.port.terminate()
+        this.#close(connection)
+        return
+      }
+      connection.selectedProtocol = selected
       connection.native = native.port
     } catch {
       if (connection) this.#close(connection)
@@ -765,7 +874,9 @@ export class SignallingRuntime {
         : encodeSignallingServerFrame(SignallingServerFrame.parse(frame)),
     )
   }
-  #endpoint(connection: Connection): SignallingMetadataPort {
+  #endpoint(connection: Connection): SignallingMetadataPort & {
+    readonly expandedInventory?: ExpandedInventoryEndpointSupport
+  } {
     return {
       armDeadline: (remaining, expired) => {
         if (!this.#owned(connection)) throw Error('Closed endpoint')
@@ -776,14 +887,242 @@ export class SignallingRuntime {
       },
       send: (wire) => this.#wire(connection, wire),
       close: () => this.#close(connection),
+      // Read from this socket's own verified selection, never from a request field.
+      ...(connection.mode === 'read-only' && connection.selectedProtocol
+        ? {
+            expandedInventory: Object.freeze({
+              selectedProtocol: connection.selectedProtocol,
+              serviceSupportHeader: connection.serviceSupportHeader,
+            }),
+          }
+        : {}),
     }
+  }
+  /** An opted-in read-only socket may parse the extension; nothing else may. */
+  #negotiated(connection: Connection): boolean {
+    return (
+      connection.mode === 'read-only' &&
+      connection.selectedProtocol === EXPANDED_INVENTORY_SIGNALLING_PROTOCOL
+    )
+  }
+  /**
+   * Expanded carriers are permitted only after this transport's mutual support
+   * control. A recognized carrier either mounts the qualified challenge manager
+   * and issuer for this transport, or is an expected bounded expanded refusal.
+   * Either way it latches expanded state closed and leaves the ordinary session
+   * valid; no refusal discloses a foreign role, service or transport.
+   */
+  #receiveExpandedInventory(
+    connection: Connection,
+    control: ExpandedInventoryClientControl,
+  ): void {
+    const state = connection.state
+    const handle =
+      state.kind === 'browser.active'
+        ? state.link.browserHandle
+        : state.kind === 'connector.active'
+          ? state.handle
+          : null
+    const description = handle?.describe() ?? null
+    const decision = expandedInventoryCarrierDecision({
+      role: state.kind === 'browser.active' ? 'browser' : 'connector',
+      support:
+        description?.mode === 'read-only' &&
+        description.expandedInventorySupport
+          ? 'support-known'
+          : 'unsupported',
+      transportId: description?.transportId ?? null,
+      control,
+      latched: connection.expandedInventoryRefused,
+    })
+    // Out-of-state and duplicate carriers are refused without any new bytes.
+    connection.expandedInventoryRefused = true
+    if (decision !== 'unavailable' || !description) return
+    if (!('link' in state)) return
+    const transportId = description.transportId
+    if (control.t === 'browser.inventory-request')
+      void this.#beginInventoryIssuance(
+        connection,
+        state.link,
+        transportId,
+        control,
+      ).catch(() => {})
+    else
+      void this.#completeInventoryIssuance(
+        connection,
+        transportId,
+        control,
+      ).catch(() => {})
+  }
+  /** Bounded generic refusal. It never names a role, service, row or peer. */
+  #inventoryUnavailable(connection: Connection, transportId: string): void {
+    this.#wire(
+      connection,
+      encodeExpandedInventoryServerFrame({
+        v: 1,
+        t: 'rtc.inventory-unavailable',
+        transport_id: transportId,
+        reason: 'unavailable',
+      }),
+    )
+  }
+  #inventoryRefuseCurrentSides(
+    connection: Connection,
+    transportId: string,
+  ): void {
+    const state = connection.state
+    if (
+      state.kind !== 'connector.active' ||
+      !this.#inventoryTransport(transportId)
+    )
+      return
+    const link = state.link
+    this.#inventoryUnavailable(connection, transportId)
+    if (
+      link.connector === connection &&
+      this.#owned(link.browser) &&
+      link.browser.state.kind === 'browser.active' &&
+      link.browser.state.link === link
+    )
+      this.#inventoryUnavailable(link.browser, transportId)
+  }
+  #inventoryTransport(transportId: string): InventoryIssuerTransport | null {
+    return this.#coordinator.inventoryTransport(transportId)
+  }
+  /**
+   * The browser states an inventory intent: it selects one assignment and printer
+   * and optionally a service identity, never authority. Everything else comes from the retained
+   * binding, the dedicated SQL observation and the Connector's own statement.
+   */
+  async #beginInventoryIssuance(
+    connection: Connection,
+    link: Link,
+    transportId: string,
+    control: Extract<
+      ExpandedInventoryClientControl,
+      { t: 'browser.inventory-request' }
+    >,
+  ): Promise<void> {
+    control = structuredClone(control)
+    const purpose = this.#inventoryPurpose
+    // No purpose configuration: no key I/O, no challenge, no role wire.
+    if (
+      !purpose ||
+      !link.connector.serviceSupportHeader ||
+      this.#inventoryCarriers.has(transportId) ||
+      !this.#owned(connection)
+    )
+      return this.#inventoryUnavailable(connection, transportId)
+    const transport = this.#inventoryTransport(transportId)
+    const selector = transport
+      ? RtcAssignmentRef.safeParse({
+          assignmentId: control.assignment_id,
+          agentId: transport.scope.agentId,
+          printerKey: control.printer_key,
+        })
+      : null
+    if (!selector?.success)
+      return this.#inventoryUnavailable(connection, transportId)
+    const carrier = await createInventoryIssuanceCarrier({
+      purpose: purpose.config,
+      reader: purpose.reader,
+      clock: this.#inventoryClock,
+      supportHint: link.connector.serviceSupportHeader
+        ? INVENTORY_SERVICE_SUPPORT_HINT
+        : null,
+      transport: () => this.#inventoryTransport(transportId),
+      selectedAssignment: selector.data,
+      ...(control.service_id ? { selectedServiceId: control.service_id } : {}),
+    })
+    if (
+      !this.#owned(connection) ||
+      connection.state.kind !== 'browser.active' ||
+      connection.state.link !== link ||
+      !this.#owned(link.connector) ||
+      !this.#inventoryTransport(transportId) ||
+      this.#inventoryCarriers.has(transportId)
+    ) {
+      carrier.close()
+      return this.#inventoryUnavailable(connection, transportId)
+    }
+    this.#inventoryCarriers.set(transportId, carrier)
+    const issued = await carrier.challenge()
+    if (
+      issued.status !== 'challenge' ||
+      !this.#owned(connection) ||
+      connection.state.kind !== 'browser.active' ||
+      connection.state.link !== link ||
+      !this.#inventoryTransport(transportId) ||
+      !this.#owned(link.connector)
+    ) {
+      // No retry and no renewal: this transport's issuance attempt is over.
+      this.#inventoryCarriers.delete(transportId)
+      carrier.close()
+      return this.#inventoryUnavailable(connection, transportId)
+    }
+    // Exactly one bounded current-service challenge, to the bound Connector.
+    this.#wire(
+      link.connector,
+      encodeExpandedInventoryServerFrame({
+        v: 1,
+        t: 'connector.inventory-service-challenge',
+        transport_id: transportId,
+        wire: issued.wire,
+      }),
+    )
+  }
+  /**
+   * The Connector answers the single outstanding challenge. The manager consumes
+   * that challenge before parsing and before every await, and the issuer consumes
+   * the verified token before storage and signing.
+   */
+  async #completeInventoryIssuance(
+    connection: Connection,
+    transportId: string,
+    control: Extract<
+      ExpandedInventoryClientControl,
+      { t: 'connector.inventory-service-proof' }
+    >,
+  ): Promise<void> {
+    const carrier = this.#inventoryCarriers.get(transportId)
+    if (!carrier)
+      return this.#inventoryRefuseCurrentSides(connection, transportId)
+    this.#inventoryCarriers.delete(transportId)
+    const issued = await carrier.proof(control.wire)
+    const state = connection.state
+    const link = state.kind === 'connector.active' ? state.link : null
+    if (
+      issued.status !== 'observation' ||
+      !this.#owned(connection) ||
+      !link ||
+      link.connector !== connection ||
+      !this.#owned(link.browser) ||
+      link.browser.state.kind !== 'browser.active' ||
+      link.browser.state.link !== link ||
+      !this.#inventoryTransport(transportId)
+    )
+      return this.#inventoryRefuseCurrentSides(connection, transportId)
+    // Coordinator owns exact endpoint identity and current admission at delivery.
+    if (
+      !this.#coordinator.deliverInventoryObservation({
+        v: 1,
+        t: 'browser.inventory-role-observation',
+        transport_id: transportId,
+        wire: issued.wire,
+        context: issued.context,
+      })
+    )
+      this.#inventoryRefuseCurrentSides(connection, transportId)
   }
   async #process(connection: Connection, wire: string): Promise<void> {
     if (!this.#owned(connection)) return
+    const negotiated = this.#negotiated(connection)
     const frame =
       connection.mode === 'pause'
         ? decodePauseSignallingClientFrame(wire)
-        : decodeSignallingClientFrame(wire)
+        : negotiated
+          ? decodeNegotiatedSignallingClientFrame(wire)
+          : decodeSignallingClientFrame(wire)
     if (frame.t.startsWith('rtc.')) {
       const state = connection.state
       const handle =
@@ -795,6 +1134,13 @@ export class SignallingRuntime {
       if (!handle || !(await handle.relay(wire)))
         throw new Error('Relay denied')
       return
+    }
+    if (connection.mode === 'read-only') {
+      const expanded = ExpandedInventoryClientControl.safeParse(frame)
+      if (expanded.success) {
+        this.#receiveExpandedInventory(connection, expanded.data)
+        return
+      }
     }
     // The switch is explicit: an authenticated machine cannot act as a browser.
     const control = frame
@@ -1310,6 +1656,13 @@ export class SignallingRuntime {
     connection.closed = true
     connection.abort.abort()
     this.#connections.delete(connection.request)
+    // Drop any carrier whose transport no longer exists with the Coordinator.
+    for (const [transportId, carrier] of this.#inventoryCarriers) {
+      if (!this.#inventoryTransport(transportId)) {
+        this.#inventoryCarriers.delete(transportId)
+        carrier.close()
+      }
+    }
     connection.removeSocketClose()
     connection.authorityCancel?.()
     connection.revalidationCancel?.()

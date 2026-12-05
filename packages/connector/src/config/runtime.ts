@@ -106,6 +106,9 @@ const Runtime = z.strictObject({
   // The pause section is optional and parsed strictly by its own module. An
   // absent section carries no authority and causes no cryptographic work.
   pause: z.unknown().optional(),
+  // Opt-in expanded inventory read purpose. Absent, or parsed invalid by the
+  // runtime, means no purpose pin, no responder context and no read channel.
+  expandedInventory: z.unknown().optional(),
   // Opt-in camera media; absent means no track, channel or ingest helper.
   camera: z.unknown().optional(),
   // Optional ICE bind address; absent keeps loopback (config/rtc.ts).
@@ -540,6 +543,9 @@ export function readAgentRuntimeConfig(
     assignments,
     ...(kobraX.printers.length ? { kobraX: kobraX.printers } : {}),
     signalling: input.signalling,
+    ...(input.expandedInventory === undefined
+      ? {}
+      : { expandedInventory: input.expandedInventory }),
     ...(input.library ? { library: input.library } : {}),
     pause,
     /**

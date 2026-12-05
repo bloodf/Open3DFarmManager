@@ -1,8 +1,8 @@
 # Durable recovery of an uncertain library replay
 
-Status: proposed contract, with authorization decisions below still pending.
+Status: approved exact recovery scope (exact7faf), inactive protocol foundation only.
 Prerequisite: [#1133](https://github.com/bloodf/Open3DFarmManager/issues/1133), verified open on 2026-12-05, and [the current integration gap](command-outcome-integration-gap.md).
-This document changes no product behavior. It designs recovery of one existing attempt after a browser reload. It does not prove that the current `not-sent` retry is safe.
+The strict schemas in `packages/farm-protocol/src/replay-recovery.ts` change no product behavior. No recovery handler, negotiation, active channel frame, issuer permission, storage migration, or hold release is activated. It designs recovery of one existing attempt after a browser reload. It does not prove that the current `not-sent` retry is safe.
 
 ## Source boundary
 
@@ -63,7 +63,7 @@ Storage erasure cannot be distinguished from first use using this local design. 
 
 ## Read one attempt over the authenticated RTC session
 
-No current endpoint is presumed. Add a negotiated, strictly parsed read request and response to the existing authenticated RTC data channel only after the authorization decision below.
+No current endpoint is presumed. Add a negotiated, strictly parsed read request and response to the existing authenticated RTC data channel within the approved scope below, in a later implementation unit.
 Legacy peers receive no new frame. Unsupported negotiation leaves the attempt blocked. A read does not consume or reserve the command slot, claim a journal receipt, refresh a command lifetime, or call a printer driver.
 Use a fresh request ID and current transport sequence. Return the request ID and exact attempt identity, not merely an outcome string.
 
@@ -78,13 +78,13 @@ The proposed internal signatures and file owners are:
 | `pause-command-relay.ts`                                   | `readReplayAttempt(input: { transportId: string; request: ReplayRecoveryRequest }): Promise<ReplayRecoveryReply>`. Resolve authority from the live peer, never from request-supplied claims. Revalidate it at read and response time.                                                                                                                 |
 | `command-journal.ts`                                       | `readReplayEvidence(handle: CommandJournalHandle, query: AuthorizedReplayRead): ReplayEvidenceRead`. Query includes a verified internal authority object. Match origin browser, original account and key, farm, agent, assignment, printer, command ID, action `start_library_print`, and wire digest. Do not expose a journal handle to the browser. |
 
-The read authorization candidate uses the fresh session's existing `start_library_print` capability for the exact binding and the same original browser principal. It requires no new scope.
+The approved exact read mapping uses the fresh session's existing `start_library_print` capability for the exact binding and the same original browser principal. It requires no new scope.
 It is deliberately narrower than farm membership. Possession of a UUID, authentication alone, an old capability, or being another operator on the same farm is insufficient.
-The current code does not define this capability as permission to read historical rows. Therefore this mapping is a proposal requiring an owner decision, not an assertion of existing authority.
+The owner approved this exact historical self-read mapping (exact7faf), for the same original browser profile and origin only. It does not expand issuer policy or grant general history access. Current runtime handlers remain unchanged.
 If the issuer cannot produce a fresh session with that existing authority, recovery remains blocked. Never bypass issuer policy because the printer is busy or the server is unavailable.
 
 The journal adapter must check internal origin and claimant columns before returning evidence. The current `readCommandOutcome` result alone cannot enforce those checks.
-Its normalized outcome can be reused after authorization. Expose only matching IDs, digest, action, outcome, bounded reason, and timestamps. Do not expose another principal's existence, raw SQL, nonce, grant, command wire, credentials, or printer file paths.
+Its normalized outcome can be reused after authorization. Expose only matching IDs, digest, action, normalized outcome, timestamps, and a separately committed inspection receipt when present. This foundation omits free-text reasons. Do not expose another principal's existence, raw SQL, nonce, grant, command wire, credentials, or printer file paths.
 A foreign, missing, expired, malformed, or unreadable row yields a bounded blocked reply. None proves `not-sent`.
 Responses are accepted only for the current request, authenticated transport, and complete stored identity. Duplicate identical replies have no additional effect. Conflicting or delayed replies never release a hold.
 
@@ -96,12 +96,12 @@ An unknown attempt remains blocked until a separately authorized, explicitly con
 
 The proposed `ReplayInspection` contains `inspectionId`, exact attempt identity and digest, current inspector account and role, Connector timestamp, and a fixed printer-checked declaration.
 It records what the operator inspected, not what the original command accomplished.
-Use the existing owner/admin restriction from `controlRoleAllowed(role, 'clear_hold')` as the proposed authorization ceiling. An operator role cannot release this hold.
+The owner approved fresh existing `clear_hold` authority with the owner/admin restriction from `controlRoleAllowed(role, 'clear_hold')` for this exact inspection mapping (exact7faf), in the same original browser and origin. An operator role cannot release this hold.
 Do not reuse today's item-only `confirmPrinterChecked` or printer-wide `clearUncertainHolds` implementation.
 
 A targeted inspection is a separate RTC mutation, never a side effect of `readReplayAttempt`.
 The proposed journal signature is `recordReplayInspection(handle: CommandJournalHandle, input: AuthorizedReplayInspection): ReplayInspectionResult`, owned by `command-journal.ts`.
-The relay must obtain fresh verified existing `clear_hold` authority and bind the inspection to one target attempt. Reusing its role ceiling does not itself authorize this new targeted message; owner approval is required.
+The relay must obtain fresh verified existing `clear_hold` authority and bind the inspection to one target attempt. This approved mapping authorizes only inspection of the exact original attempt and release of its terminal-unknown hold when there is no active writer. It does not authorize the existing printer-wide clearing function or a printer command.
 Persist the inspection and release of that target's replay hold atomically. Leave the original journal outcome and every other attempt's hold unchanged.
 An in-flight claimed or write-started command cannot be released by inspection. Reject until the original command is terminal unknown and no writer can still dispatch it.
 A duplicate inspection ID with identical content returns the existing receipt; different content is refused. If storage or authority fails, no hold changes.
@@ -141,13 +141,17 @@ No case sends commands to hardware.
 8. No inferred success: publish ready telemetry, reconnect, and deliver a transport acknowledgment. None changes unknown evidence or releases the hold. A matching terminal read can update displayed evidence but cannot initiate a new attempt.
 9. Account switch and store loss: a second account cannot load or query the first account's evidence. A detected unreadable or incompatible local store disables replay. Storage erasure and another device remain outside the stated reload guarantee.
 
-## Bounded implementation units and owner decisions
+## Approved scope and remaining implementation units
 
-Implement only after the owner resolves the two authority questions: whether exact historical self-read is permitted by the existing `start_library_print` capability, and whether existing owner/admin `clear_hold` authority may authorize an attempt-specific inspection receipt.
-Until then, both remote read and targeted release remain unavailable. Do not add scopes or assume authentication grants historical access.
-The proposed local-only reload guarantee also needs explicit acceptance if cross-device or erase-resistant holds are a product requirement; that stronger guarantee requires a separate authoritative registry design.
+The owner approved both exact authority mappings (exact7faf): fresh `start_library_print` for reading only the original account/browser command and exact original wire digest in verified farm, agent, assignment and printer context; fresh owner/admin `clear_hold` for exact attempt inspection and release of only its terminal-unknown hold without an active writer. Both require the same original browser and origin. Foreign, missing, legacy, expired and unreadable evidence share `unavailable`, without disclosing foreign existence. Existing rows without explicit verified browser provenance cannot gain it through inferred account, key, UUID or digest matches.
 
-After those decisions, the implementation units have these acceptance boundaries:
+This change implements only strict request/reply schemas, bounded codecs, inspection receipt validation, exact correlation and original-wire hashing. `ReplayAttemptRef` fields assert lookup correlation; they do not prove provenance or permission. No capability, raw stored wire, resend handle, client role, history list or new authority framework is accepted. No result grants send or retry permission, including `not-sent` and a released inspection hold. The original unknown outcome remains unknown.
+
+The inactive request types are `control.recovery-read` and `control.recovery-inspect`; their replies are `control.recovery-result` and `control.recovery-inspection-result`. Each echoes the fresh request ID, current transport ID, request sequence and complete original attempt reference. Inspection replies also echo the inspection ID. A read returns normalized journal outcome evidence with a separate nullable inspection receipt, or the undifferentiated `unavailable` result. A recorded inspection returns only its separate receipt, whose original outcome is literally `outcome-unknown`. A receipt on a read must match the complete attempt and cannot accompany applied or not-sent evidence. An unknown read may have no finish timestamp because the existing journal normalizes claimed/write-started rows to unknown. Such evidence cannot carry an inspection receipt; a normalized unknown outcome alone never proves terminal state or absence of an active writer. All objects are strict and every wire is at most 4096 UTF-8 bytes. The correlation helper checks shape and equality only; future consumers must verify the authenticated peer, session freshness and provenance, seal requests on timeout, and handle duplicate/conflicting replies without releasing unrelated holds.
+
+The same-profile/origin reload boundary is explicit. Cross-device or storage-erasure recovery, an authoritative item registry, API-originated recovery and broader history access remain outside this approval. No additional owner authorization question blocks this exact foundation; broader scope requires a separate decision.
+
+The remaining implementation units have these acceptance boundaries:
 
 1. Browser identity capture and durable preparation: add the attempt store and migrate client, control adapters, replay sender, and dialog to exact attempt references. Prove transaction-before-handoff and reload blocking in exact changed unit files. Do not change retry policy in this unit.
 2. Authorized RTC read: add strict negotiated schemas, relay authorization, and the scoped journal projection. Prove foreign-ID denial, origin isolation, malformed replies, deadlines, capacity, and expired history with exact changed protocol, relay, and journal test files.

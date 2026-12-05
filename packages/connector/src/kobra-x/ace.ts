@@ -1,8 +1,10 @@
 import { record } from './discovery.ts'
 import {
+  prepareGated,
   runGated,
   type KobraXCall,
   type KobraXControlContext,
+  type KobraXPrepared,
 } from './context.ts'
 import {
   refusedLocally,
@@ -46,6 +48,11 @@ export interface KobraXSlotEdit {
 
 const refuse = (reason: string) =>
   Promise.resolve<KobraXOutcome<never>>(refusedLocally(reason))
+/** The same refusal, decided before anything is registered. */
+const refusePrepared = (reason: string): KobraXPrepared<never> => ({
+  kind: 'refused',
+  outcome: refusedLocally(reason),
+})
 const text = (value: unknown): value is string =>
   typeof value === 'string' &&
   value.length > 0 &&
@@ -100,6 +107,52 @@ export function createKobraXAce(context: KobraXControlContext) {
         context,
         { action: 'ace-retract', slot, boxId: id },
         call,
+        {
+          type: 'multiColorBox',
+          action: 'feedFilament',
+          data,
+          // ace.py: a loaded_slot below 0 means nothing is loaded.
+          effect: (report) => {
+            const box = boxReport(report, id)
+            return box !== undefined && aceNumber(box.loaded_slot, 0) < 0
+          },
+        },
+      )
+    },
+
+    prepareFeed(
+      slot: number,
+      signal: AbortSignal | undefined,
+      id = aceId() ?? boxes()[0]?.id ?? 0,
+    ) {
+      const data = feedFilamentPayload(id, slot, 1)
+      if (!data) return refusePrepared('invalid-value')
+      return prepareGated(
+        context,
+        { action: 'ace-feed', slot, boxId: id },
+        signal,
+        {
+          type: 'multiColorBox',
+          action: 'feedFilament',
+          data,
+          effect: (report) =>
+            aceNumber(boxReport(report, id)?.loaded_slot, -1) === slot,
+        },
+      )
+    },
+
+    prepareRetract(
+      signal: AbortSignal | undefined,
+      id = aceId() ?? boxes()[0]?.id ?? 0,
+    ) {
+      const slot = boxes().find((box) => box.id === id)?.loadedSlot
+      const data =
+        slot === undefined ? undefined : feedFilamentPayload(id, slot, 2)
+      if (!data) return refusePrepared('nothing-loaded')
+      return prepareGated(
+        context,
+        { action: 'ace-retract', slot, boxId: id },
+        signal,
         {
           type: 'multiColorBox',
           action: 'feedFilament',

@@ -27,10 +27,20 @@ import {
  * and loses its data descriptor because sizes are written in the header.
  *
  * Output chunks are fresh copies, never views of source or caller buffers.
- * Copied spans are fingerprinted during planning and checked again while
- * streaming; any mismatch, cancellation or read failure throws before the
- * end record is produced, so an incomplete stream never forms a valid ZIP.
- * Callers must only publish after the iterable completes without throwing.
+ * Copied spans are read in fixed 64 KiB chunks during planning and a SHA-256
+ * digest of each chunk is kept (32 bytes per chunk, no archive buffer). While
+ * streaming, every reread chunk must match its planned digest before it is
+ * yielded. This detects source changes with collision-resistant evidence
+ * rather than CRC-32; it is not a mathematical guarantee and does not replace
+ * an immutable, digest-bound source or independent verification of the
+ * result. Without WebCrypto SHA-256 the rewrite is refused. Any mismatch,
+ * cancellation or read failure throws before the end record is produced, so
+ * an incomplete stream never forms a valid ZIP. Callers must only publish
+ * after the iterable completes without throwing.
+ *
+ * Cancellation is checked between source reads and before every emitted
+ * chunk, including the end record. A pending ZipSource.read promise cannot be
+ * interrupted; cancellation takes effect once it settles.
  */
 
 export interface ZipRewriteLimits {
@@ -56,6 +66,7 @@ export type ZipRewriteErrorCode =
   | 'limit-exceeded'
   | 'source-changed'
   | 'cancelled'
+  | 'integrity-unavailable'
 
 /** A refused rewrite. code is stable for callers, message is a pt-BR reason. */
 export class ZipRewriteError extends Error {
@@ -350,15 +361,41 @@ async function* spanChunks(
   }
 }
 
+function requireDigest(): SubtleCrypto {
+  const subtle = globalThis.crypto?.subtle
+  if (typeof subtle?.digest !== 'function')
+    refuse(
+      'integrity-unavailable',
+      'Não foi possível verificar a integridade do arquivo ZIP neste ambiente.',
+    )
+  return subtle!
+}
+
+async function chunkDigest(subtle: SubtleCrypto, chunk: Buffer) {
+  let digest: ArrayBuffer
+  try {
+    digest = await subtle.digest('SHA-256', new Uint8Array(chunk))
+  } catch (error) {
+    throw new ZipRewriteError(
+      'integrity-unavailable',
+      'Não foi possível verificar a integridade do arquivo ZIP neste ambiente.',
+      error,
+    )
+  }
+  return Buffer.from(digest)
+}
+
+/** SHA-256 of each fixed 64 KiB chunk of a copied span, in order. */
 async function fingerprint(
+  subtle: SubtleCrypto,
   source: ZipSource,
   span: Span,
   signal: AbortSignal | undefined,
-): Promise<number> {
-  let crc = 0
+): Promise<readonly Buffer[]> {
+  const digests: Buffer[] = []
   for await (const chunk of spanChunks(source, span, signal))
-    crc = crc32(chunk, crc)
-  return crc
+    digests.push(await chunkDigest(subtle, chunk))
+  return digests
 }
 
 /**
@@ -374,6 +411,7 @@ export async function rewriteZipEntry(
 ): Promise<ZipRewriteResult> {
   const { signal } = options
   checkSignal(signal)
+  const subtle = requireDigest()
   const limits = lowerOnly(DEFAULT_ZIP_REWRITE_LIMITS, options.limits)
   const zipLimits = lowerOnly(DEFAULT_ZIP_LIMITS, options.zipLimits)
   if (replacement.byteLength > limits.maxReplacementBytes)
@@ -455,8 +493,10 @@ export async function rewriteZipEntry(
     checkSignal(signal)
     if (entry.directory) continue
     try {
-      await archive.scan(entry.name, 0, 0)
+      await archive.scan(entry.name, 0, 0, signal ? { signal } : {})
     } catch (error) {
+      if (error instanceof ZipError && error.code === 'cancelled')
+        refuse('cancelled', 'A regravação do arquivo ZIP foi cancelada.')
       throw new ZipRewriteError(
         'unreadable-archive',
         `A entrada "${entry.name.slice(0, 80)}" é inválida.`,
@@ -464,11 +504,11 @@ export async function rewriteZipEntry(
       )
     }
   }
-  // CRC-32 of each copied raw span, checked again while streaming.
-  const fingerprints = new Map<Span, number>()
+  // Per-chunk SHA-256 of each copied raw span, checked again while streaming.
+  const fingerprints = new Map<Span, readonly Buffer[]>()
   for (const span of physical) {
     if (span !== replaced)
-      fingerprints.set(span, await fingerprint(source, span, signal))
+      fingerprints.set(span, await fingerprint(subtle, source, span, signal))
   }
 
   // New replaced local record: original fixed fields with method 0.
@@ -527,18 +567,25 @@ export async function rewriteZipEntry(
         }
         continue
       }
-      let check = 0
+      const expected = fingerprints.get(span)!
+      let index = 0
       for await (const chunk of spanChunks(source, span, signal)) {
-        check = crc32(chunk, check)
+        const digest = await chunkDigest(subtle, chunk)
+        if (index >= expected.length || !digest.equals(expected[index]!))
+          refuse('source-changed', 'O arquivo ZIP mudou durante a regravação.')
+        index++
+        checkSignal(signal)
         yield emit(chunk)
       }
-      if (check !== fingerprints.get(span))
+      if (index !== expected.length)
         refuse('source-changed', 'O arquivo ZIP mudou durante a regravação.')
     }
     checkSignal(signal)
     yield emit(central)
     if (produced + eocd.length !== size)
       refuse('source-changed', 'O arquivo ZIP mudou durante a regravação.')
+    // A consumer may abort while suspended after the central directory.
+    checkSignal(signal)
     yield emit(eocd)
   }
 

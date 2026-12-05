@@ -498,6 +498,8 @@ const schema = [
 ]
 const v21Schema = schema.filter((sql) => sql !== inspectionSchema)
 const v20Schema = v21Schema.filter((sql) => sql !== provenanceSchema)
+// One outcome projection for reads, inspection and advertised recovery controls.
+const NORMALIZED_OUTCOME = `CASE WHEN status IN ('claimed','write-started') OR (status='applied' AND reason='state-unconfirmed') THEN 'outcome-unknown' ELSE status END`
 // The receipt releases this row's exclusion only; the original result stays unknown.
 const NOT_INSPECTED =
   'NOT EXISTS (SELECT 1 FROM replay_inspections i WHERE i.cmd_id=pause_commands.cmd_id)'
@@ -1491,7 +1493,7 @@ export function releaseHoldsOnReady(
     /* The hold stays: the timed release still bounds it. */
   }
 }
-/** True while an unconfirmed command holds this printer: offer `clear_hold`. */
+/** Offer `clear_hold` for legacy holds and exact original-browser unknowns. */
 export function hasUncertainHold(
   handle: CommandJournalHandle,
   scope: HoldScope,
@@ -1502,7 +1504,7 @@ export function hasUncertainHold(
     const held = () =>
       !!state.database
         .prepare(
-          `SELECT 1 FROM pause_commands WHERE status='outcome-unknown' AND ${NOT_INSPECTED} AND ${SAME_PRINTER} LIMIT 1`,
+          `SELECT 1 FROM pause_commands WHERE (${NORMALIZED_OUTCOME})='outcome-unknown' AND finished_at IS NOT NULL AND (status='outcome-unknown' OR EXISTS (SELECT 1 FROM original_browser_provenance b WHERE b.cmd_id=pause_commands.cmd_id)) AND ${NOT_INSPECTED} AND ${SAME_PRINTER} LIMIT 1`,
         )
         .get(...scopeParams(scope))
     if (!held()) return false
@@ -1583,19 +1585,16 @@ export function readCommandOutcome(
       if (clockStep(state) === null) return null
       const row = state.database
         .prepare(
-          'SELECT cmd_id AS cmdId,assignment_id AS assignmentId,farm_id AS farmId,printer_key AS printerKey,status,reason,claimed_at AS claimedAt,write_started_at AS writeStartedAt,finished_at AS finishedAt FROM pause_commands WHERE cmd_id=?',
+          `SELECT cmd_id AS cmdId,assignment_id AS assignmentId,farm_id AS farmId,printer_key AS printerKey,(${NORMALIZED_OUTCOME}) AS status,reason,claimed_at AS claimedAt,write_started_at AS writeStartedAt,finished_at AS finishedAt FROM pause_commands WHERE cmd_id=?`,
         )
         .get(cmdId)
       if (!row) return null
       const parsed = OutcomeRow.parse(row)
       return Object.freeze({
         ...parsed,
-        status:
-          parsed.status === 'claimed' ||
-          parsed.status === 'write-started' ||
-          (parsed.status === 'applied' && parsed.reason === 'state-unconfirmed')
-            ? 'outcome-unknown'
-            : parsed.status,
+        status: z
+          .enum(['not-sent', 'applied', 'outcome-unknown'])
+          .parse(parsed.status),
       })
     })
   } catch {
@@ -1624,6 +1623,9 @@ export function openCommandJournal(input: {
 }): CommandJournalHandle {
   return openJournal(input, false)
 }
+// Only a real completed attempt can supply current-epoch restart proof.
+const completedProofEpochs = new WeakMap<QuiescentWriter, string>()
+
 /**
  * Node 24.22.2 / SQLite 3.53.4 / Linux x64 default VFS,
  * local ext/XFS/Btrfs only, per sqlite-exclusive-lifetime-contract.md.
@@ -1658,6 +1660,13 @@ export function openGuardedJournal(
   }
   return Object.freeze({
     ...lifetime,
+    async completeAttempt(
+      handle: Parameters<typeof lifetime.completeAttempt>[0],
+    ) {
+      const proof = await lifetime.completeAttempt(handle)
+      completedProofEpochs.set(proof, state.writerId)
+      return proof
+    },
     /** Register before claim/preparation; retain all descendants on this handle. */
     registerCommandAttempt(
       cmdId: string,
@@ -1840,18 +1849,24 @@ export function recordReplayInspection(input: {
       )
         return null
       const row = state.database
-        .prepare('SELECT * FROM pause_commands WHERE cmd_id=?')
+        .prepare(
+          `SELECT *,(${NORMALIZED_OUTCOME}) AS normalized_status FROM pause_commands WHERE cmd_id=?`,
+        )
         .get(request.attempt.cmd_id)
-      // Startup's synthetic unknown rows cannot qualify: the exact current
-      // writer epoch must own a real finished row and its drained handle.
+      // Startup alone cannot establish a completed original outcome. Current
+      // drained proof remains mandatory even for a genuine prior-epoch row.
       if (
         !row ||
-        row.status !== 'outcome-unknown' ||
+        typeof row.writer_id !== 'string' ||
+        row.normalized_status !== 'outcome-unknown' ||
+        row.reason === 'outcome-unknown' ||
         typeof row.finished_at !== 'number' ||
         typeof row.write_started_at !== 'number' ||
         row.finished_at < Number(row.claimed_at) ||
         row.finished_at > now ||
-        row.retain_until !== null ||
+        (row.status === 'outcome-unknown'
+          ? row.retain_until !== null
+          : row.retain_until !== row.finished_at + RETENTION_MS) ||
         row.wire_sha256 !== request.attempt.command_wire_sha256
       )
         return null
@@ -1887,8 +1902,14 @@ export function recordReplayInspection(input: {
           ? receipt
           : null
       }
-      if (row.writer_id !== state.writerId || !input.proof) return null
+      if (
+        !input.proof ||
+        (row.writer_id !== state.writerId &&
+          completedProofEpochs.get(input.proof) !== state.writerId)
+      )
+        return null
       const finishedAt = row.finished_at
+      const originalWriterId = row.writer_id
       const consume = state.consumeProof
       if (!consume) return null
       return consume(
@@ -1926,7 +1947,7 @@ export function recordReplayInspection(input: {
             .run(
               request.attempt.cmd_id,
               request.inspection_id,
-              state.writerId,
+              originalWriterId,
               finishedAt,
               canonicalize(receipt),
             )

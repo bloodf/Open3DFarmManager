@@ -332,7 +332,9 @@ test('job filename-only deltas publish changes and removal without republishing 
     })
     await subscription.done
     const snapshots = events.filter((event) => event.kind === 'snapshot')
-    expect(snapshots.map((event) => event.sourceEventtime)).toEqual([10, 11, 13])
+    expect(snapshots.map((event) => event.sourceEventtime)).toEqual([
+      10, 11, 13,
+    ])
     expect(snapshots[0]?.printer.filename).toBe('a.gcode')
     expect(snapshots[1]?.printer.filename).toBe('b.gcode')
     expect(snapshots[2]?.printer).not.toHaveProperty('filename')

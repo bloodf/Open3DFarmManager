@@ -30,12 +30,12 @@ ineligible in production. Three more defects (F2 to F4) are latent behind F1 and
 would surface once it is fixed. The commit message's claim that the picker is
 "mounted on the real authenticated carrier" is not met by the concrete callers.
 
-| ID | Severity | State | Summary |
-| --- | --- | --- | --- |
-| F1 | Medium (functional, fails closed) | Enabled defect | Inventory channel is attached synchronously before the signalling client exists, so it is always `null`. |
-| F2 | Low (functional) | Latent (behind F1) | Every parent re-render hands the picker a new `page` object, which clears the selected row and search draft. Current-row review cannot be reached after a selection. |
-| F3 | Low (functional, fails closed) | Latent (behind F1) | Transport rotation (at most 30 s) re-attaches without re-sending the selected intent, so an open picker silently becomes ineligible. |
-| F4 | Low (local draft only) | Latent (behind F1) | The manual field pre-fill ignores the result of `select()`. |
+| ID  | Severity                          | State              | Summary                                                                                                                                                              |
+| --- | --------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1  | Medium (functional, fails closed) | Enabled defect     | Inventory channel is attached synchronously before the signalling client exists, so it is always `null`.                                                             |
+| F2  | Low (functional)                  | Latent (behind F1) | Every parent re-render hands the picker a new `page` object, which clears the selected row and search draft. Current-row review cannot be reached after a selection. |
+| F3  | Low (functional, fails closed)    | Latent (behind F1) | Transport rotation (at most 30 s) re-attaches without re-sending the selected intent, so an open picker silently becomes ineligible.                                 |
+| F4  | Low (local draft only)            | Latent (behind F1) | The manual field pre-fill ignores the result of `select()`.                                                                                                          |
 
 ## Composition traced
 

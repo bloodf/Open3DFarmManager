@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { crc32, deflateRawSync } from 'node:zlib'
 import {
   bufferSource,
   ZipArchive,
+  ZipError,
   type ZipSource,
 } from '../../packages/shared/src/print-file/zip.ts'
 import {
@@ -350,6 +351,48 @@ describe('ZIP32 single-entry rewrite', () => {
     expect(await refusal(collect(result.archive))).toBe('source-changed')
   })
 
+  it('refuses a copied payload changed to bytes with the same CRC-32', async () => {
+    const original = Buffer.from('6f726967696e616c30303030', 'hex')
+    const changed = Buffer.from('6d6f646966696564192c2940', 'hex')
+    expect(crc32(changed)).toBe(crc32(original))
+    expect(crc32(original)).toBe(0x3435cc06)
+    const built = build([
+      { name: 'copied.bin', data: original, method: 0 },
+      { name: 'replaced.txt', data: Buffer.from('old'), method: 0 },
+    ])
+    const result = await rewriteZipEntry(
+      bufferSource(built.zip),
+      'replaced.txt',
+      Buffer.from('new'),
+    )
+    const at = built.locals[0]!.length - original.length
+    expect(built.zip.subarray(at, at + 12).equals(original)).toBe(true)
+    changed.copy(built.zip, at)
+    const chunks: Uint8Array[] = []
+    const consume = (async () => {
+      for await (const chunk of result.archive) chunks.push(chunk)
+    })()
+    expect(await refusal(consume)).toBe('source-changed')
+    const eocd = Buffer.from([0x50, 0x4b, 0x05, 0x06])
+    expect(Buffer.concat(chunks).includes(eocd)).toBe(false)
+    expect(Buffer.concat(chunks).includes(changed)).toBe(false)
+  })
+
+  it('refuses to plan when SHA-256 source evidence is unavailable', async () => {
+    const { zip } = build(ENTRIES)
+    vi.stubGlobal('crypto', undefined)
+    try {
+      expect(
+        await refusal(rewrite(zip, '3D/3dmodel.model', Buffer.from('x'))),
+      ).toBe('integrity-unavailable')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(
+      (await rewrite(zip, '3D/3dmodel.model', Buffer.from('x'))).result.size,
+    ).toBeGreaterThan(0)
+  })
+
   it('refuses names that are missing, directories or differ in case', async () => {
     const { zip } = build(ENTRIES)
     const replacement = Buffer.from('x')
@@ -544,5 +587,88 @@ describe('ZIP32 single-entry rewrite', () => {
     })()
     expect(await refusal(consume)).toBe('cancelled')
     expect(chunks.length).toBe(1)
+  })
+
+  it('refuses to emit the end record when cancelled after the central directory', async () => {
+    const { zip } = build(ENTRIES)
+    const controller = new AbortController()
+    const result = await rewriteZipEntry(
+      bufferSource(zip),
+      '3D/3dmodel.model',
+      Buffer.from('x'),
+      { signal: controller.signal },
+    )
+    const iterator = result.archive[Symbol.asyncIterator]()
+    const central = Buffer.from([0x50, 0x4b, 0x01, 0x02])
+    const seen: Buffer[] = []
+    for (;;) {
+      const step = await iterator.next()
+      expect(step.done).toBe(false)
+      const chunk = Buffer.from(step.value as Uint8Array)
+      seen.push(chunk)
+      if (chunk.subarray(0, 4).equals(central)) break
+    }
+    controller.abort()
+    expect(await refusal(iterator.next())).toBe('cancelled')
+    const eocd = Buffer.from([0x50, 0x4b, 0x05, 0x06])
+    expect(seen.some((chunk) => chunk.includes(eocd))).toBe(false)
+    expect((await iterator.next()).done).toBe(true)
+  })
+
+  it('stops a validation scan after the first payload chunk when cancelled', async () => {
+    const big = payload('scan', 200_000)
+    const built = build([
+      { name: 'big.bin', data: big, method: 0 },
+      { name: 'replaced.txt', data: Buffer.from('old'), method: 0 },
+    ])
+    const dataStart = built.locals[0]!.length - big.length
+    const dataEnd = dataStart + big.length
+    const inner = bufferSource(built.zip)
+    const controller = new AbortController()
+    const payloadReads: number[] = []
+    const source: ZipSource = {
+      size: inner.size,
+      read: async (offset, length) => {
+        if (offset >= dataStart && offset + length <= dataEnd) {
+          payloadReads.push(offset)
+          controller.abort()
+        }
+        return inner.read(offset, length)
+      },
+    }
+    expect(
+      await refusal(
+        rewriteZipEntry(source, 'replaced.txt', Buffer.from('new'), {
+          signal: controller.signal,
+        }),
+      ),
+    ).toBe('cancelled')
+    expect(payloadReads).toEqual([dataStart])
+
+    // The reader honours the same signal directly, without changing callers
+    // that pass none.
+    const archive = await ZipArchive.open(bufferSource(built.zip))
+    expect((await archive.scan('big.bin', 4, 4)).size).toBe(big.length)
+    const direct = new AbortController()
+    payloadReads.length = 0
+    const watched = await ZipArchive.open({
+      size: inner.size,
+      read: async (offset, length) => {
+        if (offset >= dataStart && offset + length <= dataEnd) {
+          payloadReads.push(offset)
+          direct.abort()
+        }
+        return inner.read(offset, length)
+      },
+    })
+    const error = await watched
+      .scan('big.bin', 0, 0, { signal: direct.signal })
+      .then(
+        () => undefined,
+        (caught: unknown) => caught,
+      )
+    expect(error).toBeInstanceOf(ZipError)
+    expect((error as ZipError).code).toBe('cancelled')
+    expect(payloadReads).toEqual([dataStart])
   })
 })

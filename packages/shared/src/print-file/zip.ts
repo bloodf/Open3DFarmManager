@@ -54,6 +54,7 @@ export type ZipErrorCode =
   | 'size-mismatch'
   | 'crc-mismatch'
   | 'entry-not-found'
+  | 'cancelled'
 
 /** A refused archive. code is stable for callers, message is a pt-BR reason. */
 export class ZipError extends Error {
@@ -73,6 +74,11 @@ export interface ZipEntryInfo {
   readonly crc32: number
   readonly directory: boolean
   readonly localOffset: number
+}
+
+export interface ZipScanOptions {
+  /** Checked before each source chunk; also stops the active pipeline. */
+  signal?: AbortSignal
 }
 
 export interface ZipScan {
@@ -100,6 +106,11 @@ const LOCAL_HEADER = 30
 const MAX_CENTRAL_DIRECTORY = 4 * 1024 * 1024
 const RATIO_FLOOR = 1024 * 1024
 const CHUNK = 64 * 1024
+
+function checkCancelled(signal: AbortSignal | undefined): void {
+  if (signal?.aborted)
+    throw new ZipError('cancelled', 'A leitura do arquivo ZIP foi cancelada.')
+}
 
 async function readExact(
   source: ZipSource,
@@ -281,12 +292,18 @@ export class ZipArchive {
   /**
    * Streams an entry through the inflater keeping only its first headBytes and
    * last tailBytes. Memory stays bounded however large the entry is.
+   * An aborted signal stops the scan before the next source read and tears
+   * down the active pipeline with code cancelled. A source read that is
+   * already pending cannot be interrupted; the scan stops once it settles.
    */
   async scan(
     name: string,
     headBytes: number,
     tailBytes: number,
+    options: ZipScanOptions = {},
   ): Promise<ZipScan> {
+    const { signal } = options
+    checkCancelled(signal)
     const entry = this.require(name)
     if (entry.uncompressedSize > this.limits.maxScanEntryBytes) {
       throw new ZipError(
@@ -296,6 +313,7 @@ export class ZipArchive {
     }
     this.charge(entry)
     const start = await this.dataOffset(entry)
+    checkCancelled(signal)
     const head: Buffer[] = []
     let headLength = 0
     const tail: Buffer[] = []
@@ -328,6 +346,7 @@ export class ZipArchive {
     const source = this.source
     const compressed = (async function* () {
       for (let offset = 0; offset < entry.compressedSize; offset += CHUNK) {
+        checkCancelled(signal)
         yield await readExact(
           source,
           start + offset,
@@ -340,14 +359,19 @@ export class ZipArchive {
         entry.method === 0
           ? [Readable.from(compressed), sink]
           : [Readable.from(compressed), createInflateRaw(), sink]
-      await pipeline(stages as [Readable, ...Writable[]])
+      await pipeline(
+        stages as [Readable, ...Writable[]],
+        signal ? { signal } : {},
+      )
     } catch (error) {
+      checkCancelled(signal)
       if (error instanceof ZipError) throw error
       throw new ZipError(
         'corrupt-entry',
         `A entrada "${entry.name}" está corrompida.`,
       )
     }
+    checkCancelled(signal)
     if (produced !== entry.uncompressedSize)
       throw new ZipError(
         'size-mismatch',

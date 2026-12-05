@@ -4,7 +4,7 @@ Read-only review of the integrated Bambu guarded control implementation against 
 `PauseDriver` contract and against its own qualification report.
 
 - **Checkout:** `orq/tpjl65/review-bambu-guarded-lifecycle-a1`, head `44ad558b`
-- **Implementation under review:** `b9cdf21c` — *fix(bambu): enclose guarded sends and drain attempt close*
+- **Implementation under review:** `b9cdf21c` — _fix(bambu): enclose guarded sends and drain attempt close_
   (confirmed ancestor of head)
 - **Qualification report reviewed against:** `docs/architecture/bambu-guarded-send-close.md`
 - **Contract:** `PreparedPauseDriver` / `GuardedSend` in `packages/connector/src/control/pause-dispatcher.ts`,
@@ -18,11 +18,11 @@ Read-only review of the integrated Bambu guarded control implementation against 
 Navigation was bounded to exact file paths and exact line ranges. Three navigation aids were checked and two
 were unusable; this is recorded rather than papered over.
 
-| Aid | Result |
-| --- | --- |
-| Gortex | **Unavailable for this checkout.** `gortex status` returned `daemon unresponsive: "status" got no response within 30s`. `gortex repos` shows only the base checkout `Open3DFarmManager`, indexed at `53397c9a40bb`, last indexed `2026-12-01`, freshness `stale`. `gortex repos explain-view <worktree>` reported `the checkout has no route, so the base corpus answers`, i.e. a different, stale head would answer. `gortex query symbol openFixedBambuControl --index <worktree>` returned `Error: search_symbols: context deadline exceeded`. The worktree was deliberately **not** added with `gortex track`: that mutates the shared daemon's tracked set and starts an index writer, which is out of scope for a read-only review. |
-| CodeGraph 1.6.2 | **Present but not initialised.** `codegraph status --json` returned `{"initialized":false}`. `.codegraph` is not covered by an ignore rule (`git check-ignore .codegraph` matched nothing), so building an index would add untracked files to this worktree. Bounded exact-file reads were sufficient, so no index was built. |
-| Bounded source search | **Used.** `grep` for the contract symbols plus exact-range reads of the eight in-scope source files, the two contract files, the qualification report and the bounded test file. |
+| Aid                   | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Gortex                | **Unavailable for this checkout.** `gortex status` returned `daemon unresponsive: "status" got no response within 30s`. `gortex repos` shows only the base checkout `Open3DFarmManager`, indexed at `53397c9a40bb`, last indexed `2026-12-01`, freshness `stale`. `gortex repos explain-view <worktree>` reported `the checkout has no route, so the base corpus answers`, i.e. a different, stale head would answer. `gortex query symbol openFixedBambuControl --index <worktree>` returned `Error: search_symbols: context deadline exceeded`. The worktree was deliberately **not** added with `gortex track`: that mutates the shared daemon's tracked set and starts an index writer, which is out of scope for a read-only review. |
+| CodeGraph 1.6.2       | **Present but not initialised.** `codegraph status --json` returned `{"initialized":false}`. `.codegraph` is not covered by an ignore rule (`git check-ignore .codegraph` matched nothing), so building an index would add untracked files to this worktree. Bounded exact-file reads were sufficient, so no index was built.                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Bounded source search | **Used.** `grep` for the contract symbols plus exact-range reads of the eight in-scope source files, the two contract files, the qualification report and the bounded test file.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 **Tests were inspected, not executed.** This worktree has no installed dependencies
 (`node_modules` absent at the root and at `packages/connector`). Running
@@ -59,18 +59,18 @@ therefore runs the legacy `execute` path (`pause-dispatcher.ts:1300-1319`).
 `openFixedBambuControl(...).driver.guardedExecute` directly, which is what
 `tests/node/bambu-guarded-send.test.ts` does. This matches the qualification report's own scope note
 (`bambu-guarded-send-close.md` §7): every action is unavailable for real because the capability stays
-unselectable in production. Finding **F5** below is latent *because of* A1 and A2, but it is a defect in
+unselectable in production. Finding **F5** below is latent _because of_ A1 and A2, but it is a defect in
 the driver contract, not part of the activation.
 
 ## 3. Requirement-by-requirement verdict
 
-| # | Requirement | Verdict |
-| --- | --- | --- |
-| 1 | Real final send occurs only inside the guarded synchronous handoff | **Holds** (§4, V1–V3) |
-| 2 | All asynchronous writers and callbacks are registered and drained on revocation and close | **Holds with gaps** — F1, F2, F3, F4, F10, F11 |
-| 3 | Late acknowledgements cannot certify quiescence | **Holds** (V5, V6) |
-| 4 | Unsupported and reference-unqualified operations refuse before writing | **Holds at the dispatcher and router; the driver itself is wider** — F5 |
-| 5 | Legacy behaviour preserved | **Preserved except the intentional close changes and two error/strictness differences** — §5, F6, F7, F8, F9 |
+| #   | Requirement                                                                               | Verdict                                                                                                      |
+| --- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| 1   | Real final send occurs only inside the guarded synchronous handoff                        | **Holds** (§4, V1–V3)                                                                                        |
+| 2   | All asynchronous writers and callbacks are registered and drained on revocation and close | **Holds with gaps** — F1, F2, F3, F4, F10, F11                                                               |
+| 3   | Late acknowledgements cannot certify quiescence                                           | **Holds** (V5, V6)                                                                                           |
+| 4   | Unsupported and reference-unqualified operations refuse before writing                    | **Holds at the dispatcher and router; the driver itself is wider** — F5                                      |
+| 5   | Legacy behaviour preserved                                                                | **Preserved except the intentional close changes and two error/strictness differences** — §5, F6, F7, F8, F9 |
 
 ## 4. What was verified as correct
 
@@ -83,7 +83,7 @@ registers without writing (`control-transport.ts:309-337`). The legacy `publish(
 **V2 — The production write happens inside the guarded synchronous interval.**
 The dispatcher's only use of the prepared `send` is `guard.handoff(writer, permit, send)`
 (`pause-dispatcher.ts:1282-1297`). `handoff` requires an active writer and a matching permit, sets
-`outcome = 'unknown'` *before* invoking the send, and holds `sending = true` across it
+`outcome = 'unknown'` _before_ invoking the send, and holds `sending = true` across it
 (`attempt-writer-registry.ts:163-179`), which makes `writerOf` throw so no register, retain,
 `issuePermit`, inspect or revoke can interleave. `lifetime.handoff` additionally refuses a non-active
 writer (`journal-lifetime.ts:126-140`).
@@ -124,7 +124,7 @@ transport's `pending`.
 so `pending` cannot be observed at zero while an acknowledgement is outstanding.
 
 **V7 — Unsupported and reference-unqualified operations refuse before any write, at the boundaries.**
-The dispatcher refuses unadvertised actions *before the claim* using `driver.controls`
+The dispatcher refuses unadvertised actions _before the claim_ using `driver.controls`
 (`pause-dispatcher.ts:1109-1128`); the router re-checks in `execute`
 (`pause-driver-router.ts:595-619`). `buildBambuCommand` throws for an unknown action
 (`bambu/commands.ts:262`) and `preflight` converts that into a refusal before
@@ -188,7 +188,7 @@ changed.
   poisoned. This is fail-closed in the narrow sense that quiescence is never certified, but it is an
   unbounded hang rather than a refusal. Every other wait in this path is bounded — `timeoutMs` is at most
   5000 ms for this driver and the attempt lifetime is 30 s (`control-driver.ts:111`). The acknowledgement
-  timer does not bound it either: `wait()` is only created *after* `await preparedSend.completion`
+  timer does not bound it either: `wait()` is only created _after_ `await preparedSend.completion`
   (`control-driver.ts:309-310`), so nothing is armed while the publish callback is outstanding.
 - **Wedge, not just a slow close.** The dispatch coroutine stays at `await retain(waitForAcknowledgement)`
   (guarded) or `await driver.execute` (legacy), so its `finally` never runs: no `releaseSlot`, no
@@ -200,7 +200,7 @@ changed.
   delayed write callback after a forced end. The pinned source answers it: it does not. `_flush` only
   flushes `this.outgoing`, which holds QoS 1 and QoS 2 messages, so it never calls this callback either.
 - **Also contradicts the report's own acceptance criterion.** Report §5 asked to "settle them on close so
-  no send outlives its attempt". The implementation tracks in-flight publishes but *waits* for them
+  no send outlives its attempt". The implementation tracks in-flight publishes but _waits_ for them
   instead of settling them, so §7's acceptance item "no send outlives its attempt" is not met in the
   backpressure case. `tests/node/bambu-guarded-send.test.ts:145-153` asserts the wait, not a bound.
 - **Reproduction.** A prepared and sent publish on a stream whose `write` returns false — the printer
@@ -338,7 +338,7 @@ changed.
 ### F7 — Low — New `pending.size >= limits.maxInflight` refusal on the legacy path
 
 - **Location:** `bambu/control-transport.ts:320`.
-- The legacy `publish` had no such check. `pending` also counts *unsent* prepared publishes, so an
+- The legacy `publish` had no such check. `pending` also counts _unsent_ prepared publishes, so an
   abandoned prepared publish holds a slot until close. With one publish per attempt transport — the
   `attempted` guard at `control-driver.ts:274-281` — the set holds at most one entry, so
   `maxInflight: 16` (`control-driver.ts:124`) is unreachable in practice. No fix needed; note that
@@ -393,11 +393,11 @@ changed.
 ### F11 — Medium — An injected external callback runs inside the guard's handoff interval, which the registry forbids
 
 - **Locations:** `bambu/control-driver.ts:341`; `control/attempt-writer-registry.ts:158-162`.
-- **The registry's own contract** reads: *"finalSend must be the actual synchronous send, with bytes
+- **The registry's own contract** reads: _"finalSend must be the actual synchronous send, with bytes
   prepared already. No authorization, logging hooks, external callbacks or await belong inside this
-  interval. Unknown is retained even when finalSend throws."* (`attempt-writer-registry.ts:158-162`).
+  interval. Unknown is retained even when finalSend throws."_ (`attempt-writer-registry.ts:158-162`).
 - **Mechanism.** The driver's `send()` closure assigns `sentMono = input.clock.monotonicNow()`
-  (`control-driver.ts:341`) *before* calling `preparedSend.send()`, so a caller-supplied external callback
+  (`control-driver.ts:341`) _before_ calling `preparedSend.send()`, so a caller-supplied external callback
   runs inside that interval. `input.clock` is injected by the caller.
 - **Consequence.** If the clock throws, no bytes are written, but `outcome` is already `'unknown'` and the
   throw propagates through `lifetime.handoff`, which poisons the entire guarded journal lifetime
@@ -418,26 +418,26 @@ changed.
 - The report was written against the pre-`b9cdf21c` code and was not refreshed when the implementation
   landed. Verified stale references:
 
-  | Report says | Actual |
-  | --- | --- |
-  | `client.publish` at `control-transport.ts:307` | `:345` |
-  | subscribe at `control-transport.ts:235` | `:253` |
-  | `reconnectPeriod` / `queueQoSZero` at `:212`, `:215` | `:217`, `:220` |
-  | reconnect timer at `control-transport.ts:282` | `:299` |
-  | `stopped` / `connected` checks at `control-transport.ts:289` | `:316-322` |
+  | Report says                                                   | Actual                         |
+  | ------------------------------------------------------------- | ------------------------------ |
+  | `client.publish` at `control-transport.ts:307`                | `:345`                         |
+  | subscribe at `control-transport.ts:235`                       | `:253`                         |
+  | `reconnectPeriod` / `queueQoSZero` at `:212`, `:215`          | `:217`, `:220`                 |
+  | reconnect timer at `control-transport.ts:282`                 | `:299`                         |
+  | `stopped` / `connected` checks at `control-transport.ts:289`  | `:316-322`                     |
   | `client.end` discards its error at `control-transport.ts:223` | `:231-235`, no longer discards |
-  | `maxReconnects: 0` at `control-driver.ts:124` | `:126` |
-  | payload build at `control-driver.ts:274` | `:284` |
-  | bookkeeping at `control-driver.ts:298` | `:337-341` |
-  | acknowledgement wait at `control-driver.ts:307` | `:310` |
-  | `driver.prepare` at `control-driver.ts:341` | `:390` |
+  | `maxReconnects: 0` at `control-driver.ts:124`                 | `:126`                         |
+  | payload build at `control-driver.ts:274`                      | `:284`                         |
+  | bookkeeping at `control-driver.ts:298`                        | `:337-341`                     |
+  | acknowledgement wait at `control-driver.ts:307`               | `:310`                         |
+  | `driver.prepare` at `control-driver.ts:341`                   | `:390`                         |
 
-- **Two statements are now false.** §5's *"Close failure is invisible too: `client.end` reports through its
+- **Two statements are now false.** §5's _"Close failure is invisible too: `client.end` reports through its
   callback argument, which control-transport.ts:223 discards, so `done` always resolves and a failed close
-  is marked closed"* is no longer true — `failClose` now rejects `done` (`control-transport.ts:232-235`).
-  §5's *"Whether MQTT.js delivers that callback after a forced end … stays unknown"* is answered by the
+  is marked closed"_ is no longer true — `failClose` now rejects `done` (`control-transport.ts:232-235`).
+  §5's _"Whether MQTT.js delivers that callback after a forced end … stays unknown"_ is answered by the
   pinned source: it does not (**F1**).
-- **One acceptance item is unmet.** §5 asked to *"settle them on close so no send outlives its attempt"*;
+- **One acceptance item is unmet.** §5 asked to _"settle them on close so no send outlives its attempt"_;
   the implementation waits instead of settling, so §7's item is not met in the backpressure case (**F1**).
 - **Smallest bounded fix.** Refresh the references and the two false statements, and record **F6**'s
   deviation. Documentation only; no code change.
@@ -482,17 +482,17 @@ before adoption; nothing was adopted on trust.
 
 **Adopted — the reviewer found two defects this review had missed.**
 
-| Reviewer finding | Disposition |
-| --- | --- |
-| 1. Close and acknowledgement can wait forever on a QoS 0 publish deferred to `drain` | **Adopted as F1.** Independently confirmed. The reviewer added three details now folded into F1: `_flush` only flushes `this.outgoing` (QoS 1/2), so it never calls this callback either; the acknowledgement timer only starts after `preparedSend.completion`, so nothing bounds the acknowledgement; and the consequence is a wedge, because the dispatcher `finally` never runs and the router keeps the binding. |
-| 4. Cancelling an unsent publish reports success | **Adopted as F10 — new.** Confirmed: `sentSequence` is assigned only in `send()`, so the non-lifecycle predicate is already true, and `completion` resolves `{ acknowledged: true }` for a never-sent request. The reviewer also established *why* it is latent — a handoff after cancellation throws and poisons the whole journal lifetime — and that the preflight-to-handoff window contains only microtasks. |
-| 6. Bookkeeping in the handoff violates the registry contract | **Adopted as F11 — new, and corrected.** The reviewer's claim that `input.clock.monotonicNow()` runs inside the interval is confirmed, and the registry comment at `attempt-writer-registry.ts:158-162` does forbid external callbacks there. The reviewer's framing — "against the report and the registry contract" — is split here: the *placement* of the bookkeeping block is correct and beneficial (**F6**); only the *clock call* violates the registry. The fix samples the clock in preflight and keeps the block in `send()`. |
-| 2. `driver.close()` hides a transport close failure behind retained children | **Adopted as F2**, with the reviewer's simpler `Promise.all` fix preferred over this review's original `Promise.race` form. Both are behaviourally equivalent; the reviewer's is shorter. |
-| 3. Legacy production path: a close rejection now hangs the dispatcher | **Adopted as F3.** Independently confirmed. The reviewer additionally identified a second trigger — a self-initiated transport close (packet flood at `control-transport.ts:271-277`, report-handler throw at `:284`) followed by `onConnection('closed')` → `stop()` → `input.publish(null)` — and correctly marked it unverified whether `config.observe` can throw. This review verified it: `dispatcher.observe` handles `null` by calling `invalidate()` and returning `false` (`pause-dispatcher.ts:525`), so that trigger does not fire today. |
-| 5. Driver preflight accepts actions `bambuControls` never advertises | **Adopted as F5.** Independently confirmed, including that the existing "unsupported" test only covers `config_write`. The reviewer named two further gates this review had not listed: `controlWithinLimits` at `pause-dispatcher.ts:593` and the router `execute` gate at `pause-driver-router.ts:595-601`. |
-| 7. Guarded and legacy pause handle lifecycle args differently | **Adopted as F9.** The reviewer marked it unverified; this review verified it — the protocol fixes `args: z.strictObject({})` for lifecycle actions. |
-| 8. Report line references are stale | **Adopted as F12 — new.** Independently spot-checked and confirmed; the table in F12 was built by this review. |
-| Q5 legacy differences | **Adopted into §5** as items 5 and 6: the denial error changed from `'Bambu request denied'` to `'Bambu control unavailable'`, and the `beforeSend` check relaxed from `=== true` to truthy. |
+| Reviewer finding                                                                     | Disposition                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Close and acknowledgement can wait forever on a QoS 0 publish deferred to `drain` | **Adopted as F1.** Independently confirmed. The reviewer added three details now folded into F1: `_flush` only flushes `this.outgoing` (QoS 1/2), so it never calls this callback either; the acknowledgement timer only starts after `preparedSend.completion`, so nothing bounds the acknowledgement; and the consequence is a wedge, because the dispatcher `finally` never runs and the router keeps the binding.                                                                                                                                 |
+| 4. Cancelling an unsent publish reports success                                      | **Adopted as F10 — new.** Confirmed: `sentSequence` is assigned only in `send()`, so the non-lifecycle predicate is already true, and `completion` resolves `{ acknowledged: true }` for a never-sent request. The reviewer also established _why_ it is latent — a handoff after cancellation throws and poisons the whole journal lifetime — and that the preflight-to-handoff window contains only microtasks.                                                                                                                                     |
+| 6. Bookkeeping in the handoff violates the registry contract                         | **Adopted as F11 — new, and corrected.** The reviewer's claim that `input.clock.monotonicNow()` runs inside the interval is confirmed, and the registry comment at `attempt-writer-registry.ts:158-162` does forbid external callbacks there. The reviewer's framing — "against the report and the registry contract" — is split here: the _placement_ of the bookkeeping block is correct and beneficial (**F6**); only the _clock call_ violates the registry. The fix samples the clock in preflight and keeps the block in `send()`.              |
+| 2. `driver.close()` hides a transport close failure behind retained children         | **Adopted as F2**, with the reviewer's simpler `Promise.all` fix preferred over this review's original `Promise.race` form. Both are behaviourally equivalent; the reviewer's is shorter.                                                                                                                                                                                                                                                                                                                                                             |
+| 3. Legacy production path: a close rejection now hangs the dispatcher                | **Adopted as F3.** Independently confirmed. The reviewer additionally identified a second trigger — a self-initiated transport close (packet flood at `control-transport.ts:271-277`, report-handler throw at `:284`) followed by `onConnection('closed')` → `stop()` → `input.publish(null)` — and correctly marked it unverified whether `config.observe` can throw. This review verified it: `dispatcher.observe` handles `null` by calling `invalidate()` and returning `false` (`pause-dispatcher.ts:525`), so that trigger does not fire today. |
+| 5. Driver preflight accepts actions `bambuControls` never advertises                 | **Adopted as F5.** Independently confirmed, including that the existing "unsupported" test only covers `config_write`. The reviewer named two further gates this review had not listed: `controlWithinLimits` at `pause-dispatcher.ts:593` and the router `execute` gate at `pause-driver-router.ts:595-601`.                                                                                                                                                                                                                                         |
+| 7. Guarded and legacy pause handle lifecycle args differently                        | **Adopted as F9.** The reviewer marked it unverified; this review verified it — the protocol fixes `args: z.strictObject({})` for lifecycle actions.                                                                                                                                                                                                                                                                                                                                                                                                  |
+| 8. Report line references are stale                                                  | **Adopted as F12 — new.** Independently spot-checked and confirmed; the table in F12 was built by this review.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Q5 legacy differences                                                                | **Adopted into §5** as items 5 and 6: the denial error changed from `'Bambu request denied'` to `'Bambu control unavailable'`, and the `beforeSend` check relaxed from `=== true` to truthy.                                                                                                                                                                                                                                                                                                                                                          |
 
 **Agreed without change.** The reviewer independently reached the same verdicts on the load-bearing
 questions: exactly one `client.publish` call site at `control-transport.ts:345`, with no timer,

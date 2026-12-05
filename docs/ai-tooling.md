@@ -1,57 +1,34 @@
 # AI tooling
 
-Product development was resumed by the owner on 2026-11-11. Deployment, publication of the separate local payload, DNS or credential changes, production services and hardware tests still need separate authorization. Follow the existing security, review and resource ownership rules in `AGENTS.md`.
+The repository uses npm workspaces with `package-lock.json`, Nuxt 4 and TypeScript. This document records navigation and validation policy; it does not authorize installs, indexing, services or checks outside the rules below. Follow [`AGENTS.md`](../AGENTS.md) for the complete development, resource and safety policy.
 
-## Repository checks
+## Source navigation
 
-Until the owner declares the project 100% complete, run only `npm run lint`, `npm run typecheck`, `npm run build`, and tests scoped to changed files: `npx vitest related --run <changed files>` plus any `node --test` files the change touches. Follow the execution policy in the repository's [AGENTS.md](../AGENTS.md).
-
-The command descriptions below document what the scripts do. They do not grant permission to run them. The `unit` mode is unsuitable under the current policy when it invokes prohibited suites, including Go tests. Do not run it to bypass the changed-file test scope.
-
-Whole-unit runs, `npm run check:all`, browser, Playwright, journey, and e2e suites, Postgres, Go, RTSP, and final acceptance remain deferred until the owner declares the project 100% complete. They are deferred, not waived. The existing command descriptions remain available for reference; they do not expand the current execution policy.
-
-Both modes run every step even after a failure, list the failed steps last and exit 1. Each run uses its own `TMPDIR` under `${XDG_CACHE_HOME:-$HOME/.cache}/openfarm-checks/`, removed on exit, and Vitest is capped with `--maxWorkers=50%`.
-
-- `sh scripts/checks.sh unit [base]` checks only the committed changes in `base..HEAD` (`base` defaults to `$ORQ_BASE_SHA`, then `origin/main`): Prettier, the hex colour lint, typecheck, related Vitest tests, matching `tests/node` files and the Go tests, each only when relevant. Node tests are matched by direct imports, so commit first and do not treat this mode as the final gate.
-- `sh scripts/checks.sh final` runs lint, typecheck, the full Vitest and Node suites, the Go and RTSP tests, the build and the default Playwright suite with two workers (also the local default in `playwright.config.ts`). It does not include `test:postgres:security` or `scripts/test-local-ci-regression.mjs`; `npm run check:all` does.
-
-`sh scripts/checks.sh plan unit [base]` or `plan final` prints the commands without running them.
-
-## Docker test runs
-
-`node scripts/docker-base-image.mjs [--node-image <ref>]` builds `openfarm-test-base:<hash12>` (hash of `package-lock.json`, the Node image reference, `infra/test-base/Dockerfile` and `.npmrc`) only when it is missing, and prints the tag. `npm ci` runs only in that build (`infra/test-base/Dockerfile`), which needs the npm registry; runners call it themselves, copy its `node_modules` into their workspace and install nothing per run. `--prune` removes `openfarm-test-base:*` images older than seven days whose tag is not current, and touches no other repository. A change to any of those four inputs changes the tag, so the next run builds a new image.
-
-Runners keep writable paths under `${XDG_CACHE_HOME:-$HOME/.cache}/openfarm-docker/<run-id>` or tmpfs, use `--rm`, and remove the run directory afterwards, also on SIGINT/SIGTERM once any in-flight `docker create` has returned (`scripts/docker-run-lib.mjs`). Evidence is copied to the existing evidence directory first. `scripts/test-docker-check-*.mjs` still build `infra/check/Dockerfile`, because that image is what they test.
-
-## CodeGraph
-
-The standalone CLI is pinned by `.codegraph-version`; it is not an application dependency. The reviewed 1.6.2 bundle can be installed on macOS or Linux by downloading and inspecting the installer at `https://raw.githubusercontent.com/colbymchenry/codegraph/f72c9d2efb14454ff4f9fd7b8460abd82f19a287/install.sh`, then running `CODEGRAPH_VERSION=v1.6.2 sh <downloaded-file>`. It requires `curl` and `tar`. Do not upgrade during feature work.
-
-From the repository root:
+Use Gortex for bounded symbol navigation when the current repository view is available. The verified CLI is `~/.local/bin/gortex`; for example:
 
 ```sh
-sh scripts/codegraph.sh init --yes
-sh scripts/codegraph.sh sync
-sh scripts/codegraph.sh status --json
-sh scripts/codegraph.sh query '<known symbol>' --limit 5 --json
-sh scripts/codegraph.sh explore --max-files 3 '<narrow question or symbol names>'
+gortex query symbol <known-symbol> --index <primary> --limit 5 --format json
+gortex call read_file --json <bounded-args>
 ```
 
-Use the graph before broad source reads. Start with one to three files; use bounded text search for exact text, unsupported syntax or missing results. Verify relevant source and behavior independently. The graph does not prove runtime behavior or complete dynamic calls.
+Use the native MCP equivalent when exposed. Do not index, install embeddings, enable inference, LSP or hooks, or start a service for documentation work. A linked worktree may need an existing view; do not reconcile or create an index without the project's resource checks and serial admission. If Gortex is unavailable or incomplete, use the existing index or bounded `rg` searches and state the gap. Do not claim token savings without measurement.
 
-Each worktree needs its own index. The tracked `.codegraph/.gitignore` excludes local databases, logs, sockets and daemon state. Never copy indexes between worktrees or commit generated data. The MCP service watches changes only while active; the CLI route requires `sync` after checkout or edits. Re-run `index` after changing CodeGraph include, exclude or extension rules. Check `status --json` for completion and pending changes. Release 1.6.2 does not support `--strict`.
+Preserve existing RTK hooks and security/review gates. With native hooks, run commands normally; without them, use supported `rtk` commands. Use `rtk bypass` only when condensed output is unusable, and do not compress twice. Do not install repository tools or alter workstation configuration as part of a feature task.
 
-CodeGraph can install MCP configuration for Codex, Cursor and Antigravity through its CLI, but that changes user configuration and belongs to workstation setup, not this repository. Keep its default single `codegraph_explore` tool. Use the bounded CLI commands when MCP is unavailable, including for Grok or MiniMax.
+## Checks and publication
 
-## Other tools and routing
+Until the owner declares the project 100% complete, publish only after these separate gates pass on the exact candidate:
 
-- RTK: follow `~/.codex/RTK.md`. With native hooks, run commands normally; without hooks, use supported `rtk` commands. Use `rtk bypass` only for unusable condensed output. Do not compress twice.
-- Caveman and Ponytail: use native skills when available. Otherwise apply their principles manually: concise complete sentences, inspect callers, reuse existing code, and make the smallest complete verified change. Do not weaken safety, accessibility or tests.
-- TokenEconomizer: use its repository learning, tool pruning and loop guidance only in supported harnesses. It is not a generic output compressor. Its suggestions never override user policy or required tools. Where unavailable, follow the same policy manually.
-- Antigravity routes use Google models only. Argon remains parked while quota-exhausted. The central coordinator owns routing and capacity reservations; use only actual exposed authorized provider/model IDs, skip unavailable or exhausted routes, and do not invent quota or retry blindly. MiniMax M3.1 Flash requires the exact runtime-validated ID `m:minimax:MiniMax-M3.1-Flash:v:thinking`. The empty variant advertised by T3 fails with `Invalid model reasoning` because the runtime requires `FORCED_ON`; do not select a nonthinking variant. Keep mechanical tasks bounded and reserve frontier models for judgment and independent risky review. Unknown quota remains unknown.
+- `npm run lint`
+- `npm run typecheck`
+- `npm run build`
 
-No local token or cost savings have been measured. Limit graph output rather than assuming it reduces context.
+They are separate checks, not unit tests. Unit tests are selected per changed file and run only by explicit path, for example `npx vitest run tests/unit/example.test.ts` or `node --test tests/node/example.test.mjs`. Confirm the runner reports only those files. Never use `npx vitest related`, whole directories, broad name filters, `npm run test`, `npm run test:node` or `npm run check:all`.
 
-## TypeScript compatibility
+Playwright, journey and e2e suites, Postgres, Go, RTSP, security integration and final acceptance remain deferred until the owner declares completion. Final acceptance is deferred, not waived; its gates remain separate and must be reported. Automated tests use simulators only and never command physical printers.
 
-The root typecheck uses the TypeScript 7 native compiler through `typescript7`. The root and farm workspace pin TypeScript 6.0.3 for `vue-tsc`, which requires the JavaScript compiler API. Both use the same `vue-tsc` version so npm hoists the checker alongside its compatible TypeScript until it supports TypeScript 7. The route authorization test uses the `typescript-ast` alias for the TypeScript 7 snapshot and AST APIs.
+Scripts may describe broader commands, but descriptions are not permission to run them. Builds, container checks and simulator runs require the disk, worktree and resource ownership checks in `AGENTS.md` first. Remove only verified task-owned outputs at task completion.
+
+## Licensing and publication
+
+The project is AGPL-3.0-or-later. Retain the previous MIT notice and all required third-party notices. Review the immutable publication diff for private material, secrets and license obligations. The existing local payload still requires its separate publication authorization. Do not deploy, change DNS or credentials, start production services or test hardware without separate authorization.

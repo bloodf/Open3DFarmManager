@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Ported from bloodf/u1control@9a3e3e0f612c34488e9dee7792e705d7a7335bee
 
+import { splitU1GcodeList } from './u1-gcode-summary-settings'
+
 /** Read-only U1 slicer metadata. This module does not authorize or execute G-code. */
 export type U1SlicerConfig = Readonly<Record<string, string | undefined>>
 export type U1Filament = Readonly<{
@@ -120,13 +122,7 @@ export function readU1SlicerTools(
 }
 
 function splitList(value: string | undefined, numeric = false): string[] {
-  const stripped = (value ?? '').trim().replace(/^"+|"+$/g, '')
-  if (!stripped) return []
-  const separator = numeric && !stripped.includes(';') ? ',' : ';'
-  return stripped
-    .split(separator)
-    .slice(0, MAX_FILAMENTS)
-    .map((v) => v.trim().replace(/^"+|"+$/g, ''))
+  return splitU1GcodeList(value, numeric).slice(0, MAX_FILAMENTS)
 }
 
 function findUsedTools(lines: readonly string[]): number[] {

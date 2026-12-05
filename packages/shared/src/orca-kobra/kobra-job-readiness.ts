@@ -147,6 +147,38 @@ function parseWeights(
   xml: string,
   plate: number,
 ): ReadonlyArray<readonly [number, number]> | undefined {
+  const parsed = parseSliceInfoRecords(xml, plate, true)
+  if (parsed === undefined) return undefined
+  if (parsed === null) return []
+  const weights = new Map<number, number>()
+  for (const attrs of parsed.filaments) {
+    const id = attrs.get('id')
+    const used = attrs.get('used_g') || '0'
+    if (
+      id &&
+      /^\s*[+-]?\d+\s*$/.test(id) &&
+      /^\s*[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|inf(?:inity)?|nan)\s*$/i.test(
+        used,
+      )
+    ) {
+      const index = Number(id) - 1
+      if (Number.isSafeInteger(index)) weights.set(index, Number(used))
+    }
+  }
+  return [...weights]
+}
+
+export function parseSliceInfoRecords(
+  xml: string,
+  plate: number,
+  firstIndex = false,
+):
+  | {
+      metadata: ReadonlyMap<string, string>
+      filaments: ReadonlyArray<ReadonlyMap<string, string>>
+    }
+  | null
+  | undefined {
   // Resolve simple internal entities within the metadata limit; external entities are refused.
   const entities = new Map<string, string>()
   const doctype = /<!DOCTYPE\s+[\w:.-]+\s*\[([\s\S]*?)\]\s*>/.exec(xml)
@@ -175,14 +207,19 @@ function parseWeights(
   if (/<!DOCTYPE/i.test(xml)) return undefined
   // XML tokens are processed in one bounded pass; malformed input yields no weights.
   const stack: string[] = []
-  const plates: { index?: string; weights: Map<number, number> }[] = []
-  let active: { index?: string; weights: Map<number, number> } | undefined
+  const plates: {
+    metadata: Map<string, string>
+    filaments: Map<string, string>[]
+  }[] = []
+  let active:
+    | { metadata: Map<string, string>; filaments: Map<string, string>[] }
+    | undefined
   let pos = 0
   let roots = 0
   const token =
     /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<[^>]*>|[^<]+/g
   for (const match of xml.matchAll(token)) {
-    if (match.index !== pos) return []
+    if (match.index !== pos) return null
     const text = match[0]
     pos += text.length
     if (text.startsWith('<!--') || text.startsWith('<?')) continue
@@ -191,14 +228,14 @@ function parseWeights(
         (!stack.length && text.trim()) ||
         decodeXml(text, entities) === undefined
       )
-        return []
+        return null
       continue
     }
     if (text.startsWith('<![CDATA[')) continue
-    if (text.startsWith('<!')) return []
+    if (text.startsWith('<!')) return null
     const close = /^<\/([\w:.-]+)\s*>$/.exec(text)
     if (close) {
-      if (stack.pop() !== close[1]) return []
+      if (stack.pop() !== close[1]) return null
       if (close[1] === 'plate' && active) {
         plates.push(active)
         active = undefined
@@ -209,52 +246,39 @@ function parseWeights(
       /^<([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*\s*)(\/?)>$/.exec(
         text,
       )
-    if (!open) return []
+    if (!open) return null
     const tag = open[1]!
-    if (!stack.length && ++roots > 1) return []
+    if (!stack.length && ++roots > 1) return null
     const attrs = new Map<string, string>()
     for (const attr of open[2]!.matchAll(
       /([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g,
     )) {
-      if (attrs.has(attr[1]!)) return []
+      if (attrs.has(attr[1]!)) return null
       const value = decodeXml(attr[2] ?? attr[3] ?? '', entities)
-      if (value === undefined) return []
+      if (value === undefined) return null
       attrs.set(attr[1]!, value)
     }
-    if (tag === 'plate' && !active) active = { weights: new Map() }
-    if (
-      active &&
-      tag === 'metadata' &&
-      attrs.get('key') === 'index' &&
-      active.index === undefined
-    )
-      active.index = attrs.get('value') ?? ''
-    if (active && tag === 'filament') {
-      const id = attrs.get('id')
-      const used = attrs.get('used_g') || '0'
+    if (tag === 'plate' && !active)
+      active = { metadata: new Map(), filaments: [] }
+    if (active && tag === 'metadata') {
+      const key = attrs.get('key')
       if (
-        id &&
-        /^\s*[+-]?\d+\s*$/.test(id) &&
-        /^\s*[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|inf(?:inity)?|nan)\s*$/i.test(
-          used,
-        )
-      ) {
-        const index = Number(id) - 1
-        const grams = Number(used)
-        if (Number.isSafeInteger(index)) active.weights.set(index, grams)
-      }
+        key !== undefined &&
+        !(firstIndex && key === 'index' && active.metadata.has(key))
+      )
+        active.metadata.set(key, attrs.get('value') ?? '')
     }
+    if (active && tag === 'filament') active.filaments.push(attrs)
     if (!open[3]) stack.push(tag)
     else if (tag === 'plate' && active) {
       plates.push(active)
       active = undefined
     }
   }
-  if (pos !== xml.length || stack.length || roots !== 1) return []
-  return [
-    ...(plates.find((item) => item.index === String(plate))?.weights ??
-      new Map()),
-  ]
+  if (pos !== xml.length || stack.length || roots !== 1) return null
+  return (
+    plates.find((item) => item.metadata.get('index') === String(plate)) ?? null
+  )
 }
 
 function decodeXml(

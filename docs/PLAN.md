@@ -9,7 +9,7 @@ Last reconciled on 2026-12-04 against the GitHub tracker and the main-branch evi
 - **Open tracking issues:** [#668](https://github.com/bloodf/Open3DFarmManager/issues/668) (FullFarmManager printer side merge), [#663](https://github.com/bloodf/Open3DFarmManager/issues/663) (printer catalog and drivers), [#576](https://github.com/bloodf/Open3DFarmManager/issues/576) (full code review), [#992](https://github.com/bloodf/Open3DFarmManager/issues/992) (printer management gap audit and acceptance gate) and [#996](https://github.com/bloodf/Open3DFarmManager/issues/996) (printer management gate, library organisation and Integration API file workflows). These are open scope. Their presence does not mark any delivery as complete.
 - **Main-branch evidence:** the migration catalog in `infra/db/migrations` is contiguous through `0136`. The Integration API v1 is documented in [INTEGRATION-API.md](INTEGRATION-API.md) and specified in [api/openapi-v1.yaml](api/openapi-v1.yaml). The print library rules are in [PRINT-LIBRARY.md](PRINT-LIBRARY.md), and their status line marks the farm manager decisions and session API sections as implemented.
 
-The [Phase 0 ledger](PHASE-0.md) records what each checkpoint proves and which gates remain open. The [farm view checkpoint](FARM-VIEW-CHECKPOINT.md) records the last combined run and its failing rows.
+The [source-port evidence inventory](roadmap/source-port-evidence.md) distinguishes implementation ports, reference-only material, literal parity evidence and unqualified hardware behaviour. It is pinned to the immutable source snapshot recorded in that document. The [Phase 0 ledger](PHASE-0.md) records what each checkpoint proves and which gates remain open. The [farm view checkpoint](FARM-VIEW-CHECKPOINT.md) records the last combined run and its failing rows.
 
 ### Historical epic mapping
 
@@ -49,4 +49,4 @@ Follow [AGENTS.md](../AGENTS.md) for the project's binding rules. The following 
 
 ## Tooling preparation
 
-Follow [AI tooling](ai-tooling.md) for CodeGraph, RTK, skills and model routing, subject to the test rules above. Review the exact tooling candidate and pass required checks before merging a tooling PR. The central coordinator owns propagation and records its coverage and blockers. Product work follows the epics and open scopes above and the existing project safety and validation rules.
+Follow [AI tooling](ai-tooling.md) for Gortex navigation and RTK policy, subject to the test rules above. Review the exact tooling candidate and pass required checks before merging a tooling PR. The central coordinator owns propagation and records its coverage and blockers. Product work follows the epics and open scopes above and the existing project safety and validation rules.

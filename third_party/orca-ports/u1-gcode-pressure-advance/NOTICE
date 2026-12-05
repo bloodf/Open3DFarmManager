@@ -1,0 +1,3 @@
+Ported from bloodf/u1control@9a3e3e0f612c34488e9dee7792e705d7a7335bee
+Sources: src/u1control/gcode.py, stored_pressure_advance and _start_index; src/u1control/u1.py, pa_command and EXTRUDERS.
+License: GNU General Public License version 3 (GPL-3.0); see LICENSE.

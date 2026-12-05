@@ -11,37 +11,46 @@ test('usage page requests and exports the selected period and clears stale rows'
       resolveDir: process.cwd(),
       loader: 'ts',
       contents: `
-import { createRenderer, ref, nextTick, h, watch } from 'vue'
+import { createRenderer, ref, nextTick, h, computed } from 'vue'
 import Page from ${JSON.stringify(page)}
-export const farmId = ref('farm-a')
+import { useSpoolFeaturePage as realUseSpoolFeaturePage } from './apps/farm/app/composables/useSpoolFeaturePage.ts?real'
+export const loads = []
+export function useSpoolFeaturePage(load) {
+  return realUseSpoolFeaturePage((...args) => { const pending = load(...args); loads.push(pending); return pending })
+}
+export const farmId = ref('')
 export const calls = []
+let heldReport
+export function holdReport() {
+  let release
+  heldReport = new Promise(resolve => { release = resolve })
+  return () => { heldReport = undefined; release() }
+}
 export let fail = false
 export function setFail(value) { fail = value }
 export const featureFetch = async (farm, path, options) => {
   calls.push({ farm, path, options })
   if (path === 'usage') return { currency: 'BRL', records: [] }
+  if (heldReport) await heldReport
   if (fail) throw new Error('failure')
   return { currency: 'BRL', groupBy: options.query.groupBy, rows: [{ period: farm === 'farm-a' ? '2026-11-30' : '2026-12-01', records: 2, grams: 12.5, cost: 1.23, unpricedRecords: 0 }] }
 }
 export const fetchPrinters = async () => []
 export const fetchSpools = async () => ({ items: [], canWrite: false })
-export function useSpoolFeaturePage(load) {
-  const actionError = ref('')
-  const reload = () => load(farmId.value)
-  watch(farmId, () => { void reload() }, { flush: 'sync' })
-  return { farmId, farms: ref([]), loadingFarm: ref(false), farmLoadError: ref(''), signInRequired: ref(false), noFarm: ref(false), loading: ref(false), error: ref(''), statusMessage: ref(''), actionError, selectFarm: async id => { farmId.value = id; await reload() }, reload, retry: reload, act: async (fn, success, failure) => { actionError.value = ''; try { await fn(); return true } catch { actionError.value = failure; return false } } }
+export function useSpoolLibraryFarm() {
+  return { farmId, farms: ref([{ farmId: 'farm-a' }, { farmId: 'farm-b' }]), loadingFarm: ref(false), farmLoadError: ref(''), signInRequired: ref(false), noFarm: computed(() => !farmId.value), loadFarms: async () => { farmId.value ||= 'farm-a' }, selectFarm: id => { farmId.value = id } }
 }
 const renderer = createRenderer({
   createElement: type => ({ type, children: [], props: {}, addEventListener() {}, get options() { return this.children }, get value() { return this.props.value }, set value(value) { this.props.value = value } }),
   createText: text => ({ type: '#text', text }), createComment: text => ({ type: '#comment', text }),
   setText: (node, text) => { node.text = text }, setElementText: (node, text) => { node.children = [{ type: '#text', text }] },
-  parentNode: node => node.parent, nextSibling: () => null,
+  parentNode: node => node.parent, nextSibling: node => { const siblings = node.parent?.children ?? []; return siblings[siblings.indexOf(node) + 1] ?? null },
   insert: (node, parent, anchor) => { node.parent = parent; const i = parent.children.indexOf(anchor); if (i < 0) parent.children.push(node); else parent.children.splice(i, 0, node) },
   remove: node => { const i = node.parent?.children.indexOf(node); if (i >= 0) node.parent.children.splice(i, 1) },
   patchProp: (node, key, old, value) => { node.props[key] = value },
 })
 export const root = { children: [] }
-globalThis.__usagePageMock = { featureFetch, fetchPrinters, fetchSpools, useSpoolFeaturePage }
+globalThis.__usagePageMock = { featureFetch, fetchPrinters, fetchSpools, useSpoolLibraryFarm, useSpoolFeaturePage }
 const app = renderer.createApp(Page)
 app.mount(root)
 export const tick = nextTick
@@ -57,11 +66,27 @@ export const render = () => h('div')
       {
         name: 'page-test',
         setup(builder) {
+          builder.onResolve(
+            { filter: /useSpoolFeaturePage\.ts\?real$/ },
+            () => ({
+              path: resolve('apps/farm/app/composables/useSpoolFeaturePage.ts'),
+            }),
+          )
+          builder.onResolve({ filter: /useSpoolLibraryFarm\.ts$/ }, () => ({
+            path: 'farm-mock',
+            namespace: 'farm-mock',
+          }))
+          builder.onLoad({ filter: /.*/, namespace: 'farm-mock' }, () => ({
+            contents:
+              'export const useSpoolLibraryFarm = () => globalThis.__usagePageMock.useSpoolLibraryFarm()',
+            loader: 'ts',
+          }))
           builder.onResolve({ filter: /useSpoolFeaturePage\.ts$/ }, () => ({
             path: 'mock',
             namespace: 'mock',
           }))
           builder.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({
+            resolveDir: resolve('apps/farm/app/composables'),
             contents: `export const featureFetch = (...args) => globalThis.__usagePageMock.featureFetch(...args); export const fetchPrinters = (...args) => globalThis.__usagePageMock.fetchPrinters(...args); export const fetchSpools = (...args) => globalThis.__usagePageMock.fetchSpools(...args); export const useSpoolFeaturePage = (...args) => globalThis.__usagePageMock.useSpoolFeaturePage(...args)`,
           }))
           builder.onResolve({ filter: /components\/.*\.vue$/ }, () => ({
@@ -111,7 +136,7 @@ export const render = () => h('div')
     element.props['onUpdate:modelValue'](value)
   }
   const apply = async () => {
-    nodes(pageApi.root)
+    await nodes(pageApi.root)
       .find((node) => node.type === 'form')
       .props.onSubmit({ preventDefault() {} })
     await pageApi.tick()
@@ -121,6 +146,8 @@ export const render = () => h('div')
   const reportCalls = () =>
     pageApi.calls.filter((call: any) => call.path === 'reports/usage')
   try {
+    await pageApi.tick()
+    await pageApi.loads.at(-1)
     await pageApi.tick()
     select(2, 'period')
     await pageApi.tick()
@@ -160,14 +187,35 @@ export const render = () => h('div')
       '/api/farms/farm-a/spool-library/reports/usage?groupBy=period&format=csv&period=month',
     )
     pageApi.setFail(true)
-    await apply()
+    const releaseReport = pageApi.holdReport()
+    const failedApply = apply()
+    try {
+      await pageApi.tick()
+      expect(text(pageApi.root)).toContain('Carregando uso…')
+      expect(text(pageApi.root)).not.toContain('2026-11-30')
+      expect(
+        nodes(pageApi.root).filter((node) => node.type === 'a'),
+      ).toHaveLength(0)
+      expect(reportCalls().at(-1).options.query).toEqual({
+        groupBy: 'period',
+        period: 'month',
+      })
+    } finally {
+      releaseReport()
+      await failedApply
+    }
     expect(text(pageApi.root)).toContain('Não foi possível filtrar o uso.')
+    expect(text(pageApi.root)).toContain('Não foi possível carregar o resumo.')
+    expect(
+      nodes(pageApi.root).filter((node) => node.type === 'a'),
+    ).toHaveLength(0)
     expect(text(pageApi.root)).not.toContain('2026-11-30')
     pageApi.setFail(false)
     await apply()
     pageApi.farmId.value = 'farm-b'
     await pageApi.tick()
     expect(text(pageApi.root)).not.toContain('2026-11-30')
+    await pageApi.loads.at(-1)
     await pageApi.tick()
     await pageApi.tick()
     await pageApi.tick()

@@ -1,4 +1,4 @@
-# Guarded journal and writer registry cross-family review
+# Original journal and writer registry cross-family review
 
 Verdict: **bounded PASS for the original guarded journal and writer-registry source diffs only, with five non-blocking findings.** No reviewed path physically closes the SQLite handle before retained work and every writer close settle, and every revoke, close or transaction error fails closed while retaining ownership and the EXCLUSIVE lock. This is a source-only review. It does **not** certify mounts, the SQLite platform build, filesystem locking or hardware, does **not** replace the pending failed broad periodic review, and does **not** change author-family evidence. No source, test or assertion was modified and no test was run.
 

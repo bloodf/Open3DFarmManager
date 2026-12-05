@@ -3,15 +3,15 @@
 Read-only review of the integrated Moonraker guarded send/close implementation against the
 actual `PauseDriver` contract and its qualification report.
 
-| Field | Value |
-| --- | --- |
-| Reviewed HEAD | `44ad558bfefafa1673c5db787709ac8b2cc34bdf` |
-| Implementation commit | `cc5a9bb985f44c8d082b980581ac05605401f068` (`feat(connector): enclose Moonraker guarded sends and drain close`) |
-| Qualification report | `docs/architecture/moonraker-guarded-send-close.md` |
-| Guard seam | `packages/connector/src/control/journal-lifetime.ts`, `packages/connector/src/control/attempt-writer-registry.ts` |
-| Consumer contract | `packages/connector/src/control/pause-dispatcher.ts` |
-| Reviewed source | `packages/connector/src/moonraker/pause-driver.ts` |
-| Method | Read-only source inspection, bounded existing-test inspection, one bounded loopback transport probe |
+| Field                 | Value                                                                                                                                 |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Reviewed HEAD         | `44ad558bfefafa1673c5db787709ac8b2cc34bdf`                                                                                            |
+| Implementation commit | `cc5a9bb985f44c8d082b980581ac05605401f068` (`feat(connector): enclose Moonraker guarded sends and drain close`)                       |
+| Qualification report  | `docs/architecture/moonraker-guarded-send-close.md`                                                                                   |
+| Guard seam            | `packages/connector/src/control/journal-lifetime.ts`, `packages/connector/src/control/attempt-writer-registry.ts`                     |
+| Consumer contract     | `packages/connector/src/control/pause-dispatcher.ts`                                                                                  |
+| Reviewed source       | `packages/connector/src/moonraker/pause-driver.ts`                                                                                    |
+| Method                | Read-only source inspection, bounded existing-test inspection, one bounded loopback transport probe                                   |
 | Reviewer independence | Reviewed by an AI family independent from the implementation family; a second independent family was sought and not available. See §6 |
 
 No product or test file was edited. No hardware, no printer, no production service, no browser,
@@ -23,13 +23,13 @@ The four required properties hold in the integrated implementation. The single r
 false acceptance criterion in the qualification report, not in the code. The guarded path is not
 reachable in production, which is the documented staging state rather than a regression.
 
-| # | Property | Result |
-| --- | --- | --- |
-| P1 | Real final send occurs only inside the guarded synchronous handoff | Holds |
-| P2 | Asynchronous writers and callbacks are registered and drained on revocation/close | Holds |
-| P3 | Late acknowledgements cannot certify quiescence | Holds |
-| P4 | Unsupported operations refuse before writing | Holds for the refused set; see G1 for reference-unqualified operations |
-| P5 | Legacy behavior preserved | Holds, with two intentional tightenings |
+| #   | Property                                                                          | Result                                                                 |
+| --- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| P1  | Real final send occurs only inside the guarded synchronous handoff                | Holds                                                                  |
+| P2  | Asynchronous writers and callbacks are registered and drained on revocation/close | Holds                                                                  |
+| P3  | Late acknowledgements cannot certify quiescence                                   | Holds                                                                  |
+| P4  | Unsupported operations refuse before writing                                      | Holds for the refused set; see G1 for reference-unqualified operations |
+| P5  | Legacy behavior preserved                                                         | Holds, with two intentional tightenings                                |
 
 Findings: F1 (Medium, documentation/contract), F2 (Low, latent coupling), F3 (Low, documentation).
 Gaps: G1 (reference pins, pre-activation), G2 (activation, by design).
@@ -90,10 +90,10 @@ Drain cannot hang on an undelivered transport callback. This was checked with a 
 probe against the already-installed `ws` 8.23.1 from the base checkout — no printer, no product
 service, no repository edit:
 
-| Variant | Observation |
-| --- | --- |
-| One frame, `terminate()` immediately after `send()` | callback delivered, argument `undefined` |
-| 8 MiB frame left buffered, then `terminate()` | callback delivered, argument `error:ECANCELED` |
+| Variant                                             | Observation                                    |
+| --------------------------------------------------- | ---------------------------------------------- |
+| One frame, `terminate()` immediately after `send()` | callback delivered, argument `undefined`       |
+| 8 MiB frame left buffered, then `terminate()`       | callback delivered, argument `error:ECANCELED` |
 
 In both variants the driver's `if (error) stop()` path is reached through a delivered callback, so
 `Promise.all([...callbacks])` always settles. The in-repo test
@@ -134,13 +134,13 @@ stays unusable (`:158`) and the remote saw no command frame (`:161`).
 
 ### P4 — Unsupported operations refuse before writing
 
-| Operation | Refusal point | Evidence |
-| --- | --- | --- |
-| `config_write` | `pause-driver.ts:1462` inside `guardedExecute`, before `dispatch`; defensive duplicate at `:1297` | `moonraker-guarded-send-close.test.ts:220`, `:240` |
-| `guardedPauseOnce` | `pause-driver.ts:1470` rejects with `DriverRefusalError('unsupported-action')` | `moonraker-guarded-send-close.test.ts:220` |
-| Preflight read failure | handlers call `stop(); await closed; throw dispatchError(error)`; `dispatchError` yields `DriverRefusalError('state', …)` while `!attempted` | dispatcher finalizes `not-sent` |
-| Objects unknown | `pause-driver.ts:721` `DriverRefusalError('unsupported-action', 'Printer objects unknown')` | — |
-| Re-entry / second attempt | `pause-driver.ts:1447` and `:1348` | — |
+| Operation                 | Refusal point                                                                                                                                | Evidence                                           |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `config_write`            | `pause-driver.ts:1462` inside `guardedExecute`, before `dispatch`; defensive duplicate at `:1297`                                            | `moonraker-guarded-send-close.test.ts:220`, `:240` |
+| `guardedPauseOnce`        | `pause-driver.ts:1470` rejects with `DriverRefusalError('unsupported-action')`                                                               | `moonraker-guarded-send-close.test.ts:220`         |
+| Preflight read failure    | handlers call `stop(); await closed; throw dispatchError(error)`; `dispatchError` yields `DriverRefusalError('state', …)` while `!attempted` | dispatcher finalizes `not-sent`                    |
+| Objects unknown           | `pause-driver.ts:721` `DriverRefusalError('unsupported-action', 'Printer objects unknown')`                                                  | —                                                  |
+| Re-entry / second attempt | `pause-driver.ts:1447` and `:1348`                                                                                                           | —                                                  |
 
 `guardedPauseOnce` is unreachable from the dispatcher anyway, because `driver.guardedExecute`
 exists and `pause-dispatcher.ts:1266` prefers it; the refusal is defence in depth.

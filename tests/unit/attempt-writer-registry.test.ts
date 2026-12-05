@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import { createAttemptWriterRegistry } from '../../packages/connector/src/control/attempt-writer-registry.ts'
 
 const identity = {

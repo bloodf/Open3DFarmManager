@@ -324,6 +324,8 @@ async function startPeers(
     eligible?: () => boolean
     supported?: () => boolean
     dispatcher?: boolean
+    browserEligible?: () => boolean
+    waitForGrant?: () => Promise<boolean>
   } = {},
 ): Promise<Peers> {
   const browserKey = await crypto.subtle.generateKey(
@@ -543,7 +545,8 @@ async function startPeers(
     authDeadline: performance.now() + 20_000,
     lifetimeDeadline: performance.now() + 30_000,
     inventory: {
-      eligible: options.eligible ?? (() => true),
+      eligible: options.browserEligible ?? options.eligible ?? (() => true),
+      ...(options.waitForGrant ? { waitForGrant: options.waitForGrant } : {}),
       attestation: () => attestation,
       onReply: (reply) => replies.push(reply),
       onClose: (reason) => inventoryClosed.push(reason),
@@ -883,6 +886,64 @@ test('the expected protocol is checked against the reported DCEP protocol', asyn
     assert.ok(channel)
     assert.equal(channel.getProtocol(), EXPANDED_INVENTORY_CHANNEL_PROTOCOL)
   } finally {
+    await peers.closeAll()
+  }
+})
+
+test('an early DCEP channel waits for the actual browser grant before accepting', async () => {
+  let eligible = false,
+    release: (ready: boolean) => void = () => {}
+  const grant = new Promise<boolean>((resolve) => {
+    release = resolve
+  })
+  const peers = await startPeers({
+    browserEligible: () => eligible,
+    waitForGrant: () => grant,
+  })
+  try {
+    await handshake(peers)
+    peers.connector.mountInventory()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(peers.browser.diagnostics().inventoryReady, false)
+    assert.equal(peers.connector.diagnostics().inventoryAccepted, false)
+    eligible = true
+    release(true)
+    const deadline = Date.now() + 5000
+    while (
+      !peers.connector.diagnostics().inventoryAccepted &&
+      Date.now() < deadline
+    )
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.equal(peers.browser.diagnostics().inventoryReady, true)
+    assert.equal(peers.connector.diagnostics().inventoryAccepted, true)
+  } finally {
+    release(false)
+    await peers.closeAll()
+  }
+})
+
+test('closing an early channel while grant is pending cannot revive acceptance', async () => {
+  let release: (ready: boolean) => void = () => {}
+  const grant = new Promise<boolean>((resolve) => {
+    release = resolve
+  })
+  const peers = await startPeers({
+    browserEligible: () => false,
+    waitForGrant: () => grant,
+  })
+  try {
+    await handshake(peers)
+    peers.connector.mountInventory()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    peers.browser.closeInventory('inventory-unavailable')
+    release(true)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(peers.browser.diagnostics().inventoryReady, false)
+    assert.equal(peers.connector.diagnostics().inventoryAccepted, false)
+    assert.equal(peers.browser.snapshot().state, 'verified')
+  } finally {
+    release(false)
     await peers.closeAll()
   }
 })

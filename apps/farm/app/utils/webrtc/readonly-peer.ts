@@ -95,6 +95,8 @@ type Options = {
 export type BrowserInventoryMount = Readonly<{
   /** Current authenticated observation for this exact transport. */
   eligible: () => boolean
+  /** Optional bounded wait for the current authenticated carrier, never support/ACK. */
+  waitForGrant?: () => Promise<boolean>
   /** The opaque authenticated observation wire, sent once after acceptance. */
   attestation: () => unknown
   onReply: (reply: SpoolInventoryReadReply) => void
@@ -417,7 +419,7 @@ export class ReadonlyBrowserPeer {
       channel.protocol !== EXPANDED_INVENTORY_CHANNEL_PROTOCOL ||
       this.#session?.snapshot().state !== 'verified' ||
       !this.current() ||
-      !mount.eligible()
+      (!mount.eligible() && !mount.waitForGrant)
     ) {
       this.refuseInventory(channel, 'inventory-refused')
       return
@@ -426,7 +428,22 @@ export class ReadonlyBrowserPeer {
     channel.onmessage = (event) => this.receiveInventoryReply(mount, event.data)
     channel.onclose = () => this.closeInventory('inventory-closed')
     channel.onerror = () => this.closeInventory('inventory-error')
-    const start = () => this.openInventory(mount, channel)
+    const start = () => {
+      if (mount.eligible() || !mount.waitForGrant)
+        this.openInventory(mount, channel)
+      else
+        void mount
+          .waitForGrant()
+          .then((ready) => {
+            if (this.#inventory !== channel || this.#terminal) return
+            if (ready) this.openInventory(mount, channel)
+            else this.closeInventory('inventory-unavailable')
+          })
+          .catch(() => {
+            if (this.#inventory === channel && !this.#terminal)
+              this.closeInventory('inventory-unavailable')
+          })
+    }
     if (channel.readyState === 'open') start()
     else channel.onopen = start
   }

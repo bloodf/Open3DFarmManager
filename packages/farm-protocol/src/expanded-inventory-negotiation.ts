@@ -2,7 +2,10 @@
 import { z } from 'zod'
 import { BrowserDeviceUuid } from './browser-device-proof.ts'
 import { MAX_EXPANDED_INVENTORY_ATTESTATION_BYTES } from './expanded-inventory-attestation.ts'
-import { MAX_EXPANDED_INVENTORY_SERVICE_BYTES } from './expanded-inventory-service.ts'
+import {
+  MAX_EXPANDED_INVENTORY_SERVICE_BYTES,
+  ExpandedInventoryServiceStatement,
+} from './expanded-inventory-service.ts'
 import { RtcAssignmentRef } from './rtc-assignment-set.ts'
 import {
   MAX_SIGNALLING_SOCKET_BYTES,
@@ -103,6 +106,16 @@ export const ExpandedInventoryServerControl = z.discriminatedUnion('t', [
   }),
   z.strictObject({
     ...base,
+    t: z.literal('browser.inventory-role-observation'),
+    transport_id: BrowserDeviceUuid,
+    wire: attestationWire,
+    context: z.strictObject({
+      provenance: z.literal('connector-assertion'),
+      statement: ExpandedInventoryServiceStatement,
+    }),
+  }),
+  z.strictObject({
+    ...base,
     t: z.literal('rtc.inventory-unavailable'),
     transport_id: BrowserDeviceUuid,
     reason: z.enum(EXPANDED_INVENTORY_UNAVAILABLE_REASONS),
@@ -127,6 +140,7 @@ export const ExpandedInventoryClientControl = z.discriminatedUnion('t', [
     transport_id: BrowserDeviceUuid,
     assignment_id: BrowserDeviceUuid,
     printer_key: RtcAssignmentRef.shape.printerKey,
+    service_id: BrowserDeviceUuid.optional(),
   }),
 ])
 export type ExpandedInventoryClientControl = z.infer<

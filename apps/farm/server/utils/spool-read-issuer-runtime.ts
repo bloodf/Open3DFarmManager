@@ -4,6 +4,7 @@ import type { ExpandedInventoryClock } from '../../../../packages/farm-protocol/
 import {
   ExpandedInventoryServiceSupportHint,
   encodeExpandedInventoryServiceChallenge,
+  type ExpandedInventoryServiceStatement,
 } from '../../../../packages/farm-protocol/src/expanded-inventory-service.ts'
 import type { RtcAssignmentRef } from '../../../../packages/farm-protocol/src/rtc-assignment-set.ts'
 import type {
@@ -44,7 +45,14 @@ export interface InventoryIssuerTransport {
 export type InventoryIssuanceOutcome =
   | Readonly<{ status: 'unavailable' }>
   | Readonly<{ status: 'challenge'; wire: string }>
-  | Readonly<{ status: 'observation'; wire: string }>
+  | Readonly<{
+      status: 'observation'
+      wire: string
+      context: Readonly<{
+        provenance: 'connector-assertion'
+        statement: Readonly<ExpandedInventoryServiceStatement>
+      }>
+    }>
 
 const unavailable: InventoryIssuanceOutcome = Object.freeze({
   status: 'unavailable' as const,
@@ -83,6 +91,7 @@ export async function createInventoryIssuanceCarrier(input: {
   readonly transport: () => InventoryIssuerTransport | null
   /** A selector only. The admission uses the assignment the SQL read returns. */
   readonly selectedAssignment: RtcAssignmentRef
+  readonly selectedServiceId?: string
   readonly roleObservationMs?: number
   readonly loadKey?: typeof loadSpoolReadPurposeKey
 }): Promise<
@@ -97,6 +106,16 @@ export async function createInventoryIssuanceCarrier(input: {
     proof: async () => unavailable,
     close: () => {},
   } as const
+  try {
+    input = {
+      ...input,
+      purpose: structuredClone(input.purpose),
+      selectedAssignment: structuredClone(input.selectedAssignment),
+      supportHint: structuredClone(input.supportHint),
+    }
+  } catch {
+    return Object.freeze(closed)
+  }
   // The bound Connector must have opted in on its own socket. Checked before any
   // key I/O, so a legacy Connector never causes a purpose-key read.
   if (!ExpandedInventoryServiceSupportHint.safeParse(input.supportHint).success)
@@ -106,6 +125,8 @@ export async function createInventoryIssuanceCarrier(input: {
   if (!purpose.success) return Object.freeze(closed)
   // Enrolled metadata currentness uses this transport's own clock, never a
   // second wall clock: a null sample yields NaN and fails closed.
+  const selectedAssignment = structuredClone(input.selectedAssignment)
+  const selectedServiceId = input.selectedServiceId
   const pin = await readSpoolReadKeyMetadata(purpose.data, {
     ...(input.loadKey ? { loadKey: input.loadKey } : {}),
     now: () => input.clock.sample()?.wall ?? Number.NaN,
@@ -121,7 +142,7 @@ export async function createInventoryIssuanceCarrier(input: {
   const observation = await input.reader.observeInventoryIssuance({
     scope,
     expectedBoundBinding: authority,
-    selectedAssignment: input.selectedAssignment,
+    selectedAssignment,
   })
   if (!observation.ok) return Object.freeze(closed)
 
@@ -200,12 +221,21 @@ export async function createInventoryIssuanceCarrier(input: {
       let verified: VerifiedInventoryServiceProof | null = null
       try {
         verified = await manager.verify(wire)
-        if (!verified) return unavailable
+        if (
+          !verified ||
+          (selectedServiceId !== undefined &&
+            verified.statement.current_service_id !== selectedServiceId)
+        )
+          return unavailable
         const issued = await issuer.issue(verified)
         if (issued.status !== 'available' || !current()) return unavailable
         return Object.freeze({
           status: 'observation' as const,
           wire: issued.wire,
+          context: Object.freeze({
+            provenance: 'connector-assertion' as const,
+            statement: Object.freeze(structuredClone(verified.statement)),
+          }),
         })
       } catch {
         return unavailable

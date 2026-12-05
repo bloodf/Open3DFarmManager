@@ -1,10 +1,19 @@
 import test from 'node:test'
 import { AuthenticatedBrowserSignallingClient } from '../../apps/farm/app/utils/webrtc/authenticated-signalling-client.ts'
 import { SpoolInventoryReadRequest } from '../../packages/farm-protocol/src/spool-inventory-read.ts'
+import { AuthenticatedConnectorSignallingClient } from '../../packages/connector/src/cloud/authenticated-signalling-client.ts'
+import { ConnectorIdentity } from '../../packages/connector/src/identity/store.ts'
+import { createConnectorInventoryMount } from '../../packages/connector/src/webrtc/inventory-mount.ts'
+import { createInventoryServiceResponder } from '../../packages/connector/src/webrtc/inventory-service-responder.ts'
+import { createInventoryPurposeKeySource } from '../../packages/connector/src/webrtc/inventory-purpose-key-source.ts'
+import { createInventoryServiceObservationSource } from '../../packages/connector/src/runtime/inventory-service-observation.ts'
+import { createSpoolmanProvider } from '../../packages/connector/src/runtime/spoolman-provider.ts'
+import type { ConnectorInventoryMount } from '../../packages/connector/src/webrtc/readonly-peer.ts'
 import { immutableAdmission } from '../../packages/connector/src/webrtc/readonly-session.ts'
 import type { SocketPort } from '../../packages/connector/src/webrtc/signalling-client-channel.ts'
 import assert from 'node:assert/strict'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -30,6 +39,7 @@ import {
 import { canonicalize } from '../../packages/farm-protocol/src/canonical.ts'
 import {
   EXPANDED_INVENTORY_SIGNALLING_PROTOCOL,
+  encodeExpandedInventoryServerFrame,
   type ExpandedInventoryEndpointSupport,
 } from '../../packages/farm-protocol/src/expanded-inventory-negotiation.ts'
 import {
@@ -98,6 +108,14 @@ async function transport(options: {
   connector: ExpandedInventoryEndpointSupport
   clock?: { wall: number; mono: number }
   actualBrowser?: boolean
+  actualConnector?: {
+    identity: ConnectorIdentity
+    mount(binding: {
+      farmId: string
+      agentId: string
+      refs: { assignmentId: string; agentId: string; printerKey: string }[]
+    }): ReturnType<typeof createConnectorInventoryMount>
+  }
 }) {
   const wall = options.clock?.wall ?? 1_000_000,
     mono = options.clock?.mono ?? 5_000
@@ -117,11 +135,13 @@ async function transport(options: {
     x: publicJwk.x,
     y: publicJwk.y,
   })
-  const spki = base64url(
-    new Uint8Array(
-      await crypto.subtle.exportKey('spki', connectorKey.publicKey),
-    ),
-  )
+  const spki =
+    options.actualConnector?.identity.publicKeySpki ??
+    base64url(
+      new Uint8Array(
+        await crypto.subtle.exportKey('spki', connectorKey.publicKey),
+      ),
+    )
   const connector = await connectorKeyBinding(spki)
   const agent = randomUUID(),
     farm = randomUUID(),
@@ -129,6 +149,12 @@ async function transport(options: {
     jti = randomUUID(),
     assignmentId = randomUUID()
   const refs = [{ assignmentId, agentId: agent, printerKey: 'fixture-printer' }]
+  if (options.actualConnector)
+    refs.push({
+      assignmentId: randomUUID(),
+      agentId: agent,
+      printerKey: 'second-printer',
+    })
   const assignments = await assignmentSetDigest(
     { farmId: farm, agentId: agent },
     refs,
@@ -200,7 +226,15 @@ async function transport(options: {
         return { ok: false, reason: 'denied' }
       const valid = await crypto.subtle.verify(
         'Ed25519',
-        connectorKey.publicKey,
+        options.actualConnector
+          ? await crypto.subtle.importKey(
+              'spki',
+              new Uint8Array(decodeBase64url(spki, 44)),
+              'Ed25519',
+              false,
+              ['verify'],
+            )
+          : connectorKey.publicKey,
         new Uint8Array(decodeBase64url(request.signature, 64)),
         new Uint8Array(credentialProofPayload(challenge)),
       )
@@ -343,6 +377,240 @@ async function transport(options: {
     ),
     true,
   )
+  if (options.actualConnector) {
+    const socket = options.actualConnector
+    const mount = socket.mount({ farmId: farm, agentId: agent, refs })
+    const transportId = coordinator.describe(opened.handle)!.transportId
+    let connectorHandlers: Parameters<SocketPort['bind']>[0] | undefined
+    let admittedSocket: Awaited<ReturnType<typeof coordinator.attachConnector>>
+    let inventoryChannel: ConnectorInventoryMount | undefined
+    let proofWire: string | undefined
+    let closedInventory = 0
+    const receive = (control: object) =>
+      connectorHandlers?.message(JSON.stringify(control))
+    const send = connectorEndpoint.send.bind(connectorEndpoint)
+    connectorEndpoint.send = (wire) => {
+      send(wire)
+      connectorHandlers?.message(wire)
+    }
+    const bind = connectorEndpoint.bindReadOnly.bind(connectorEndpoint)
+    connectorEndpoint.bindReadOnly = (binding) => {
+      bind(binding)
+      receive({ v: 1, t: 'rtc.binding', binding })
+    }
+    const token = 'fixture-token'
+    const lease = {
+      issued_at: wall,
+      expires_at: wall + 30_000,
+      commands_enabled: false,
+    }
+    const inboxId = randomUUID()
+    const next = async (wire: string) => {
+      const frame = JSON.parse(wire)
+      switch (frame.t) {
+        case 'connector.begin': {
+          const issued = await credentials.issue({
+            agentId: agent,
+            farmId: farm,
+            connectionId: inboxId,
+            token,
+          })
+          assert.ok(issued.ok && issued.kind === 'challenge')
+          receive({
+            v: 1,
+            t: 'connector.inbox-challenge',
+            challenge: issued.challenge,
+          })
+          return
+        }
+        case 'connector.inbox-proof': {
+          const accepted = await credentials.accept({
+            connectionId: inboxId,
+            agentId: agent,
+            farmId: farm,
+            token,
+            challenge: challenges.get(inboxId),
+            signature: frame.signature,
+          })
+          assert.ok(accepted.ok && accepted.kind === 'accepted')
+          receive({
+            v: 1,
+            t: 'connector.inbox-ready',
+            inbox_id: inboxId,
+            ...lease,
+          })
+          receive({
+            v: 1,
+            t: 'connector.context-request',
+            transport_id: transportId,
+            ...lease,
+          })
+          return
+        }
+        case 'connector.attach': {
+          admittedSocket = await coordinator.attachConnector(
+            opened.handle,
+            connectorEndpoint,
+            frame.token,
+            {
+              expiresAt: wall + 50_000,
+              monotonicDeadline: mono + 50_000,
+            },
+          )
+          assert.ok(admittedSocket?.kind === 'challenge')
+          receive({
+            v: 1,
+            t: 'connector.context-challenge',
+            challenge: admittedSocket.challenge,
+          })
+          return
+        }
+        case 'connector.context-proof':
+          assert.ok(admittedSocket?.kind === 'challenge')
+          assert.equal(
+            await coordinator.prove(admittedSocket.handle, frame.signature),
+            true,
+          )
+          socketHandlers!.message(
+            JSON.stringify({
+              v: 1,
+              t: 'rtc.ready',
+              transport_id: transportId,
+              ...lease,
+            }),
+          )
+          receive({ v: 1, t: 'rtc.ready', transport_id: transportId, ...lease })
+          return
+        case 'rtc.offer':
+          assert.ok(admittedSocket?.kind === 'challenge')
+          assert.equal(
+            await coordinator.receiveAndWait(admittedSocket.handle, wire),
+            true,
+          )
+          return
+        case 'connector.inventory-service-proof':
+          assert.equal(frame.transport_id, transportId)
+          assert.equal(proofWire, undefined)
+          proofWire = frame.wire
+          return
+        default:
+          assert.fail(`Unexpected connector frame ${frame.t}`)
+      }
+    }
+    const client = new AuthenticatedConnectorSignallingClient(
+      {
+        url: 'wss://farm.example/api/signalling/connector',
+        origin,
+        audience: authority.audience,
+        farmId: farm,
+        agentId: agent,
+        jti,
+        identity: socket.identity,
+        token,
+      },
+      {
+        genuineStatus: {
+          assignmentRefs: refs,
+          detailSourceFor: () => undefined,
+        },
+        inventory: mount.adapter,
+        inventoryMount: mount.mount,
+        onApiCommand() {},
+        onApiQuery() {},
+        onVerifiedAdmission(admission) {
+          assert.ok(admission.binding.v === 2)
+          mount.admit({
+            binding: admission.binding,
+            assignments: refs,
+            enrollment: {
+              farmId: farm,
+              agentId: agent,
+              credentialJti: jti,
+              fingerprint: socket.identity.fingerprint,
+              publicKeySpki: socket.identity.publicKeySpki,
+              expiresAt: wall + 50_000,
+            },
+            deadline: {
+              wall: wall + 18_000,
+              monotonic: admission.deadlineMonoMs,
+            },
+            signServiceStatement: (statement) =>
+              socket.identity.signExpandedInventoryServiceProof({
+                statement,
+                expectedAgentId: agent,
+              }),
+          })
+        },
+        onTerminal() {
+          mount.close()
+        },
+        peerFactory(options) {
+          void options.admittedBinding.then((binding) => {
+            options.onVerifiedAdmission?.(
+              immutableAdmission(binding, performance.now() + 18_000),
+            )
+            options.onVerified?.()
+          })
+          return {
+            offer: async () => sdp('AB'),
+            answer() {},
+            candidate() {},
+            close() {},
+            async dispose() {},
+            mountInventory() {
+              const candidate = options.inventory
+              if (candidate?.supported() && candidate.eligible())
+                inventoryChannel = candidate
+            },
+            closeInventory() {
+              closedInventory++
+            },
+          }
+        },
+        socketFactory({ protocol }) {
+          assert.equal(protocol, EXPANDED_INVENTORY_SIGNALLING_PROTOCOL)
+          return {
+            selectedProtocol: () => protocol,
+            isOpen: () => true,
+            bufferedBytes: () => 0,
+            bind(handlers) {
+              connectorHandlers = handlers
+              queueMicrotask(() => handlers.open())
+              return () => {}
+            },
+            send(wire, done) {
+              void next(wire).then(() => done(), done)
+            },
+            close() {},
+            waitClosed: async () => {},
+          }
+        },
+      },
+    )
+    await Promise.all([client.start(), browserStart])
+    return {
+      coordinator,
+      browserClient,
+      readQueries,
+      inventoryRequest: () => requestedInventory,
+      browserEndpoint,
+      connectorEndpoint,
+      opened,
+      transportId,
+      authority,
+      budget,
+      refs,
+      connectorKey,
+      wall,
+      mono,
+      actual: {
+        client,
+        proof: () => proofWire,
+        channel: () => inventoryChannel,
+        closedInventory: () => closedInventory,
+      },
+    }
+  }
   const attached = await coordinator.attachConnector(
     opened.handle,
     connectorEndpoint,
@@ -1032,6 +1300,256 @@ test('real coordinator and browser carrier deliver one final operator observatio
     assert.equal(client.requestInventoryRead(query), false)
   } finally {
     t.browserClient?.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('authenticated Connector mounts only its signed observation and reads the exact second assignment', async () => {
+  const clock = {
+    sample: () => ({ wall: Date.now(), monotonic: performance.now() }),
+  }
+  const now = clock.sample()
+  const directory = mkdtempSync(
+    join(process.env.ORQ_TMP ?? '.', 'connector-purpose-'),
+  )
+  let t: Awaited<ReturnType<typeof transport>> | undefined
+  let provider: ReturnType<typeof createSpoolmanProvider> | undefined
+  let keys: ReturnType<typeof createInventoryPurposeKeySource> | undefined
+  let dispatcher: Awaited<ReturnType<ConnectorInventoryMount['open']>> = null
+  const serviceId = randomUUID()
+  const matching = async <T>(read: () => T | undefined | false): Promise<T> => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const value = read()
+      if (value) return value
+      await new Promise<void>((resolve) => setTimeout(resolve, 5))
+    }
+    throw Error('Expected inventory state was never reached')
+  }
+  try {
+    const { purpose } = await purposeKey(directory, now.wall, true)
+    let metadataReads = 0
+    const identity = new ConnectorIdentity(
+      generateKeyPairSync('ed25519').privateKey,
+    )
+    t = await transport({
+      browser: optIn(false),
+      connector: optIn(true),
+      actualBrowser: true,
+      clock: { wall: now.wall, mono: now.monotonic },
+      actualConnector: {
+        identity,
+        mount({ farmId, agentId, refs }) {
+          const spoolman = {
+            farmId,
+            serviceId,
+            origin: 'http://spoolman.local:8000',
+            limit: 200,
+          }
+          class SpoolmanSocket extends EventEmitter {
+            constructor() {
+              super()
+              queueMicrotask(() => this.emit('open'))
+            }
+            ping() {}
+            terminate() {
+              this.emit('close')
+            }
+          }
+          provider = createSpoolmanProvider({
+            config: spoolman,
+            signal: new AbortController().signal,
+            transport: {
+              fetch: async () =>
+                new Response(
+                  JSON.stringify(
+                    [1, 2, 3].map((id) => ({
+                      id,
+                      filament: { id: 1 },
+                      archived: false,
+                    })),
+                  ),
+                  { headers: { 'content-type': 'application/json' } },
+                ),
+              socket: () => new SpoolmanSocket() as never,
+              now: Date.now,
+            },
+          })
+          const runtime = {
+            farmId,
+            agentId,
+            configurationRevision: 1,
+            collection: { spoolman },
+            assignments: refs.map(({ assignmentId, printerKey }) => ({
+              farm_id: farmId,
+              agent_id: agentId,
+              assignment_id: assignmentId,
+              printer_key: printerKey,
+            })),
+            provider,
+          }
+          const source = createInventoryServiceObservationSource({
+            scope: { farmId, agentId },
+            currentRuntime: () => runtime,
+            readDurableRevision: () => 1,
+          })
+          keys = createInventoryPurposeKeySource({
+            metadataPath: '/inventory-purpose-key',
+            fetch: async (url) => {
+              assert.equal(url, origin + '/inventory-purpose-key')
+              metadataReads++
+              const response = new Response(
+                encodeExpandedInventoryKeyMetadata(purpose.metadata),
+                {
+                  headers: { 'content-type': 'application/json' },
+                },
+              )
+              Object.defineProperty(response, 'url', { value: url })
+              return response
+            },
+            clock,
+          })
+          assert.equal(
+            keys.update({
+              enrollment: {
+                authenticated: true,
+                enabled: true,
+                origin,
+                issuer: purpose.metadata.issuer,
+                revision: 1,
+                expiresAt: now.wall + 30_000,
+              },
+              configuration: {
+                enabled: true,
+                purpose: EXPANDED_INVENTORY_PURPOSE,
+                issuer: purpose.metadata.issuer,
+                key_id: purpose.metadata.key_id,
+                revision: 1,
+                expiresAt: now.wall + 30_000,
+                ttlMs: 30_000,
+              },
+              bindingExpiresAt: now.wall + 30_000,
+            }),
+            true,
+          )
+          return createConnectorInventoryMount({
+            responder: createInventoryServiceResponder({ source, clock }),
+            keys,
+            source,
+            provider: () => provider ?? null,
+            clock,
+          })
+        },
+      },
+    })
+    const { actual, coordinator, transportId, connectorEndpoint } = t
+    assert.ok(actual)
+    await matching(
+      () => provider?.snapshot().qualification.kind === 'observed-exhaustive',
+    )
+    const selected = t.refs[1]!
+    const browser = t.browserClient!
+    assert.equal(browser.requestInventory({ ...selected, serviceId }), true)
+    const carrier = await createInventoryIssuanceCarrier({
+      purpose,
+      reader: reader(() => ({
+        ...observation(t!),
+        selectedAssignment: selected,
+      })) as never,
+      clock: { sample: () => ({ wall: t!.wall, monotonic: t!.mono }) },
+      supportHint: SUPPORT_HINT,
+      transport: () => coordinator.inventoryTransport(transportId),
+      selectedAssignment: selected,
+      selectedServiceId: serviceId,
+    })
+    const challenge = await carrier.challenge()
+    assert.ok(challenge.status === 'challenge')
+    assert.equal(actual.channel(), undefined)
+    connectorEndpoint.send(
+      encodeExpandedInventoryServerFrame({
+        v: 1,
+        t: 'connector.inventory-service-challenge',
+        transport_id: transportId,
+        wire: challenge.wire,
+      }),
+    )
+    const proof = await matching(actual.proof)
+    assert.equal(actual.channel(), undefined)
+    assert.equal(actual.closedInventory(), 0)
+    assert.equal(metadataReads, 1)
+    const grant = await carrier.proof(proof)
+    assert.ok(grant.status === 'observation')
+    assert.equal(grant.context.statement.assignment_id, selected.assignmentId)
+    assert.equal(
+      coordinator.deliverInventoryObservation({
+        v: 1,
+        t: 'browser.inventory-role-observation',
+        transport_id: transportId,
+        wire: grant.wire,
+        context: grant.context,
+      }),
+      true,
+    )
+    const channel = await matching(actual.channel)
+    assert.equal(channel.supported(), true)
+    const replies: string[] = []
+    const peer = {}
+    const port = { emit: (wire: string) => replies.push(wire), close() {} }
+    const currentPeer = () => peer
+    assert.equal(
+      await channel.open({ attestation: challenge.wire, port, currentPeer }),
+      null,
+    )
+    dispatcher = await channel.open({
+      attestation: grant.wire,
+      port,
+      currentPeer,
+    })
+    assert.ok(dispatcher)
+    assert.equal(
+      await channel.open({ attestation: grant.wire, port, currentPeer }),
+      null,
+    )
+    await dispatcher.dispatch(
+      JSON.stringify({
+        v: 1,
+        t: 'spool.read',
+        requestId: randomUUID(),
+        farmId: t.authority.farm_id,
+        agentId: selected.agentId,
+        assignmentId: selected.assignmentId,
+        printerKey: selected.printerKey,
+        serviceId,
+        kind: 'page',
+        search: '',
+        cursor: null,
+        limit: 2,
+      }),
+    )
+    assert.equal(replies.length, 1)
+    assert.deepEqual(
+      JSON.parse(replies[0]!).result.rows.map(
+        (row: { spoolId: number }) => row.spoolId,
+      ),
+      [1, 2],
+    )
+    assert.ok(browser.inventoryGrant())
+    connectorEndpoint.send(
+      encodeExpandedInventoryServerFrame({
+        v: 1,
+        t: 'rtc.inventory-unavailable',
+        transport_id: transportId,
+        reason: 'expired',
+      }),
+    )
+    await matching(() => actual.closedInventory() === 1)
+    assert.equal(channel.eligible(), false)
+  } finally {
+    dispatcher?.close()
+    t?.browserClient?.close()
+    await t?.actual?.client.dispose(1000)
+    keys?.close()
+    provider?.close()
+    await provider?.done
     rmSync(directory, { recursive: true, force: true })
   }
 })

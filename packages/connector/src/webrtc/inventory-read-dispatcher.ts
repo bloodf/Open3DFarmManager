@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { authenticateExpandedInventoryObservation } from '../../../farm-protocol/src/expanded-inventory-attestation.ts'
+import {
+  authenticateExpandedInventoryObservation,
+  type AuthenticatedExpandedInventoryObservation,
+  type ExpandedInventoryClock,
+  type ExpandedInventoryObservationLocalState,
+} from '../../../farm-protocol/src/expanded-inventory-attestation.ts'
 import {
   parseSpoolInventoryReadRequest,
   SpoolInventoryReadReply,
@@ -9,38 +14,58 @@ import { projectSpoolSummary } from '../runtime/spool-inventory.ts'
 import type { createSpoolmanProvider } from '../runtime/spoolman-provider.ts'
 import type { InventoryServiceObservation } from '../runtime/inventory-service-observation.ts'
 
-type Authentication = Parameters<
-  typeof authenticateExpandedInventoryObservation
->
 type Provider = ReturnType<typeof createSpoolmanProvider>
 type Consumption = Parameters<Parameters<Provider['consumeCurrent']>[1]>[0]
 
-/** Inactive adapter. The future carrier owns this exact ordered peer port and
- * must clear browser rows when close is called. No carrier or role grant is installed.
- * Trusted dependencies come from the Connector owner, never from request frames.
- */
-export async function createInventoryReadDispatcher(input: {
-  attestation: unknown
-  localCurrent: Authentication[1]
-  clock: Authentication[2]
+type ObservationContext = ExpandedInventoryObservationLocalState['context']
+type DispatcherOptions = {
+  clock: ExpandedInventoryClock
   provider: Provider
-  service: InventoryServiceObservation
-  currentService: () => Promise<InventoryServiceObservation | null>
+  currentService: (
+    scope: ObservationContext['scope'],
+  ) => Promise<InventoryServiceObservation | null>
   port: { emit: (wire: string) => void; close: () => void }
   currentPeer: () => object | null
-}) {
-  const observation = await authenticateExpandedInventoryObservation(
-    input.attestation,
-    input.localCurrent,
-    input.clock,
-  )
-  if (!observation) return null
-  const local = input.localCurrent()
+}
+
+/** Dispatch only within the authenticated scope and current peer. */
+export async function createInventoryReadDispatcher(
+  input: DispatcherOptions &
+    (
+      | {
+          attestation: unknown
+          localCurrent: () => ExpandedInventoryObservationLocalState | null
+          service: InventoryServiceObservation
+        }
+      | {
+          observation: AuthenticatedExpandedInventoryObservation
+          context: ObservationContext
+        }
+    ),
+) {
+  const observation =
+    'observation' in input
+      ? input.observation
+      : await authenticateExpandedInventoryObservation(
+          input.attestation,
+          input.localCurrent,
+          input.clock,
+        )
+  const localContext =
+    'context' in input ? input.context : input.localCurrent()?.context
   const peer = input.currentPeer()
   const identity = input.provider.currentService()
-  if (!local || !peer || !identity) return null
-  const { scope } = local.context
-  const service = input.service
+  if (!observation?.isCurrent() || !localContext || !peer || !identity)
+    return null
+  const { claims } = observation
+  const scope = {
+    farmId: claims.farm_id,
+    agentId: claims.agent_id,
+    assignmentId: claims.assignment_id,
+    printerKey: claims.printer_key,
+    serviceId: claims.service_id,
+  }
+  let service = 'service' in input ? input.service : null
   const matchesService = (value: InventoryServiceObservation | null) =>
     !!value &&
     value.farmId === scope.farmId &&
@@ -49,7 +74,7 @@ export async function createInventoryReadDispatcher(input: {
     value.printerKey === scope.printerKey &&
     value.serviceId === scope.serviceId &&
     value.epoch === identity.epoch &&
-    value.configurationRevision === local.context.configuration_revision
+    value.configurationRevision === localContext.configuration_revision
   let closed = false
   let pending = false
   let generation: number | undefined
@@ -100,14 +125,16 @@ export async function createInventoryReadDispatcher(input: {
   }
   async function current() {
     try {
+      if (!live()) return false
+      service ??= await bounded(input.currentService(scope))
       if (
-        !live() ||
+        !service ||
         !matchesService(service) ||
         !(await bounded(service.isCurrent())) ||
         !live()
       )
         return false
-      const value = await bounded(input.currentService())
+      const value = await bounded(input.currentService(scope))
       return (
         live() &&
         matchesService(value) &&
@@ -130,7 +157,7 @@ export async function createInventoryReadDispatcher(input: {
       0,
       Math.min(
         observation.claims.expires_at - sample.wall,
-        local.context.monotonic_deadline - sample.monotonic,
+        localContext.monotonic_deadline - sample.monotonic,
       ),
     ),
   )

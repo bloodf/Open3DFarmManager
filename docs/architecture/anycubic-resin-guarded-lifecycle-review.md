@@ -23,7 +23,7 @@ Independent review: an independent cross-family reviewer was sought through the 
 The four contract properties hold on the integrated code. Eight findings follow: one high, two medium, three low and two informational.
 
 - The real final send happens only inside the guarded synchronous handoff. **Holds.**
-- Asynchronous writers and callbacks are registered and drained on revocation and close. **Holds, except** one callback class that can never settle (F2) and one unregistered write (F6).
+- Asynchronous writers and callbacks are registered and drained on revocation and close. **Holds, except** one unregistered write (F6); F2 is closed below.
 - A late acknowledgement cannot certify quiescence. **Holds.**
 - Unsupported and reference-unqualified operations refuse before any control write. **Holds**; the refusal loses its typed reason on guarded pre-send failures (F7).
 
@@ -57,7 +57,11 @@ if (sent || closed || !connected) throw new Error('Photon stop unavailable')
 
 Fully synchronous, so the enclosed interval keeps its no-await property, and it makes the closure single-use and self-invalidating. The independent reviewer proposed the softer `if (sent) return undefined` plus not arming the timer when `closed`; that also closes the gap, but a silent success is harder to diagnose than a refusal, so the throwing form is preferred here.
 
-### F2 — high — the close barrier can never settle when a publish callback was deferred to `drain`
+### F2 — high — closed: publish callbacks deferred to `drain` retain ownership until actual close
+
+Resolution (2026-12-05): the session now owns each actual publish callback and its stream `drain` listener, following the integrated Bambu transport pattern. Close detaches those capabilities and settles their tracked finishers only after the real transport close; MQTT end errors still reject close and cannot certify quiescence. No timeout, missing callback or forced process exit supplies proof. Unsent prepared STOP resolves refused, sent STOP without a matching report stays uncertain, and a prior printer acknowledgement remains confirmed. Neither cancellation nor a late callback acknowledges a command or retries it.
+
+The changed `tests/node/anycubic-resin-prepared-send.test.ts` exercises the real session and MQTT 5.17.0 over a controlled Duplex: real QoS0 callbacks deferred to drain, dropped drain, actual delayed stream close, late callback/report and outgoing-store close error. Existing guarded STOP payload, unsupported-action, unknown-no-retry and registry poison assertions remain. The historical diagnosis and alternatives below describe the reviewed pre-fix head; the owner authorized the callback ownership fix and corresponding assertion update in the F2 implementation task. Other findings and activation gaps remain outside this fix.
 
 Locations: `session.ts:104-116` (a tracked promise resolved only by mqtt's callback), `session.ts:206-216` (`close()` resolves only when `pending === 0` after `transportClosed`), `control-driver.ts:269-272` (`close()` awaits `session.close()`), `pause-dispatcher.ts:963-969` and `:1476` and `:1517` (the registered close hook is `closeBarrier`, resolved only after `await closeDriverAttempt()`), `attempt-writer-registry.ts:62-86` (`settle` requires `closeSettled`).
 

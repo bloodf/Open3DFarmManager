@@ -58,8 +58,47 @@ export const DEFAULT_PLATE_MODEL_LIMITS: Readonly<PlateModelLimits> =
     maxAttributeValueBytes: 64 * 1024,
   })
 
+/**
+ * Opt-in mesh budgets for readPlateMeshModel. They add to, and never replace,
+ * the PlateModelLimits above. A caller may only lower them.
+ */
+export interface PlateMeshBudgets {
+  /** Cumulative inflated XML and settings bytes, charged before each read. */
+  readonly maxXmlBytes: number
+  /** Parsed vertices across all model parts, used or not. */
+  readonly maxParsedVertices: number
+  /** Parsed triangles across all model parts, charged before storing indices. */
+  readonly maxTriangles: number
+  /** Vertices of every mesh occurrence across all root build items. */
+  readonly maxExpandedVertices: number
+  /** Triangles of every mesh occurrence across all root build items. */
+  readonly maxExpandedTriangles: number
+  /** Parsed component references across all resources. */
+  readonly maxComponents: number
+  /** Expanded mesh occurrences across all build items. */
+  readonly maxOccurrences: number
+  /** Logical result payload, charged before allocation by the mesh read model. */
+  readonly maxOutputBytes: number
+}
+
+export const DEFAULT_PLATE_MESH_BUDGETS: Readonly<PlateMeshBudgets> =
+  Object.freeze({
+    maxXmlBytes: 128 * 1024 * 1024,
+    maxParsedVertices: 100_000,
+    maxTriangles: 100_000,
+    maxExpandedVertices: 100_000,
+    maxExpandedTriangles: 100_000,
+    maxComponents: 4_096,
+    maxOccurrences: 4_096,
+    maxOutputBytes: 16 * 1024 * 1024,
+  })
+
+export type PlateMeshLimits = PlateModelLimits & PlateMeshBudgets
+
 /** Tokens or vertices processed between cancellation checks. */
 const CHECK_INTERVAL = 65_536
+/** Tighter checkpoint interval of the mesh read mode. */
+const MESH_CHECK_INTERVAL = 4_096
 const MAX_PLATES = 256
 
 export type PlateModelRefusalCode =
@@ -89,7 +128,10 @@ export type PlateModelRefusalCode =
   | 'limit-exceeded'
   | 'cancelled'
 
-const REASONS: Readonly<Record<PlateModelRefusalCode, string>> = {
+/** Mesh mode adds one code; every plate-model-v1 refusal is preserved. */
+export type PlateMeshRefusalCode = PlateModelRefusalCode | 'degenerate-geometry'
+
+const REASONS: Readonly<Record<PlateMeshRefusalCode, string>> = {
   'invalid-request': 'O pedido de leitura da placa é inválido.',
   'unreadable-archive': 'Não foi possível ler o arquivo 3MF.',
   'unsupported-relationship':
@@ -118,6 +160,7 @@ const REASONS: Readonly<Record<PlateModelRefusalCode, string>> = {
   'empty-plate': 'A placa escolhida não tem objetos imprimíveis.',
   'limit-exceeded': 'O projeto excede um limite de leitura.',
   cancelled: 'A leitura foi cancelada.',
+  'degenerate-geometry': 'A geometria contém um triângulo sem área válida.',
 }
 
 /** Row-major 4×4 affine matrix, column vectors: p' = M·p. */
@@ -222,15 +265,15 @@ const transformSpans = new WeakMap<
 >()
 
 class Stop extends Error {
-  readonly code: PlateModelRefusalCode
-  constructor(code: PlateModelRefusalCode, detail: string) {
+  readonly code: PlateMeshRefusalCode
+  constructor(code: PlateMeshRefusalCode, detail: string) {
     super(detail)
     this.name = 'PlateModelStop'
     this.code = code
   }
 }
 
-function stop(code: PlateModelRefusalCode, detail: string): never {
+function stop(code: PlateMeshRefusalCode, detail: string): never {
   throw new Stop(code, detail)
 }
 
@@ -253,37 +296,28 @@ const RESOURCE_ID = /^[1-9]\d{0,9}$/
 const UUID =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
 
-const LIMIT_KEYS: readonly (keyof PlateModelLimits)[] = [
-  'maxPartBytes',
-  'maxModelParts',
-  'maxObjects',
-  'maxBuildItems',
-  'maxPlateItems',
-  'maxVertices',
-  'maxXmlDepth',
-  'maxAttributes',
-  'maxAttributeValueBytes',
-]
-
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function resolveLimits(overrides: unknown): PlateModelLimits {
-  if (overrides === undefined) return DEFAULT_PLATE_MODEL_LIMITS
+/** Applies lower-only positive safe-integer overrides to known defaults. */
+function lowered<K extends string>(
+  overrides: unknown,
+  defaults: Readonly<Record<K, number>>,
+): Readonly<Record<K, number>> {
+  if (overrides === undefined) return defaults
   if (!isRecord(overrides)) stop('invalid-request', 'limits must be an object')
-  const out: Record<keyof PlateModelLimits, number> = {
-    ...DEFAULT_PLATE_MODEL_LIMITS,
-  }
+  const keys = Object.keys(defaults) as K[]
+  const out: Record<K, number> = { ...defaults }
   for (const [key, value] of Object.entries(overrides)) {
-    const known = LIMIT_KEYS.find((candidate) => candidate === key)
+    const known = keys.find((candidate) => candidate === key)
     if (known === undefined) stop('invalid-request', `unknown limit ${key}`)
     if (value === undefined) continue
     if (
       typeof value !== 'number' ||
       !Number.isSafeInteger(value) ||
       value < 1 ||
-      value > DEFAULT_PLATE_MODEL_LIMITS[known]
+      value > defaults[known]
     )
       stop('invalid-request', `limit ${key} can only be lowered`)
     out[known] = value
@@ -291,16 +325,63 @@ function resolveLimits(overrides: unknown): PlateModelLimits {
   return out
 }
 
+function resolveLimits(overrides: unknown): PlateModelLimits {
+  return lowered(overrides, DEFAULT_PLATE_MODEL_LIMITS)
+}
+
+const DEFAULT_PLATE_MESH_LIMITS: Readonly<PlateMeshLimits> = Object.freeze({
+  ...DEFAULT_PLATE_MODEL_LIMITS,
+  ...DEFAULT_PLATE_MESH_BUDGETS,
+})
+
+/** Mesh accounting of one read; absent in the ordinary plate-model mode. */
+class MeshBudget {
+  readonly limits: PlateMeshBudgets
+  xmlBytes = 0
+  parsedVertices = 0
+  triangles = 0
+  components = 0
+  expandedVertices = 0
+  expandedTriangles = 0
+  occurrences = 0
+  constructor(limits: PlateMeshBudgets) {
+    this.limits = limits
+  }
+
+  /** Adds amount to a counter and refuses when it passes its ceiling. */
+  charge(
+    counter: Exclude<keyof MeshBudget, 'limits' | 'charge'>,
+    amount: number,
+    limit: number,
+    what: string,
+  ): void {
+    const next = this[counter] + amount
+    if (!Number.isSafeInteger(next) || next > limit)
+      stop('limit-exceeded', `too many ${what}`)
+    this[counter] = next
+  }
+}
+
 /** Cancellation and work accounting shared by one read. */
 class Run {
   readonly limits: PlateModelLimits
   private readonly signal: AbortSignal | undefined
+  /** Mesh budgets, or null for the ordinary bounds-only read. */
+  readonly mesh: MeshBudget | null
+  /** Work items between cancellation checkpoints. */
+  readonly interval: number
   objects = 0
   buildItems = 0
   vertices = 0
-  constructor(limits: PlateModelLimits, signal: AbortSignal | undefined) {
+  constructor(
+    limits: PlateModelLimits,
+    signal: AbortSignal | undefined,
+    mesh: MeshBudget | null = null,
+  ) {
     this.limits = limits
     this.signal = signal
+    this.mesh = mesh
+    this.interval = mesh === null ? CHECK_INTERVAL : MESH_CHECK_INTERVAL
   }
 
   check(): void {
@@ -340,6 +421,13 @@ async function readPart(
   run: Run,
 ): Promise<Uint8Array> {
   run.check()
+  // Mesh mode charges declared inflated bytes before any read or inflation.
+  run.mesh?.charge(
+    'xmlBytes',
+    archive.get(name)?.uncompressedSize ?? 0,
+    run.mesh.limits.maxXmlBytes,
+    'XML and settings bytes',
+  )
   try {
     return await archive.read(name, run.limits.maxPartBytes)
   } catch (error) {
@@ -368,7 +456,7 @@ async function walkXml(
   let tokens = 0
   for (let event = reader.next(); event !== null; event = reader.next()) {
     visit(event, reader)
-    if (++tokens % CHECK_INTERVAL === 0) await run.checkpoint()
+    if (++tokens % run.interval === 0) await run.checkpoint()
   }
 }
 
@@ -577,6 +665,12 @@ interface MeshObject {
   readonly name: string | null
   /** x, y, z triples. */
   readonly vertices: readonly number[]
+  readonly triangleCount: number
+  /**
+   * Validated v1, v2, v3 triples in XML triangle order. Retained only in mesh
+   * mode; empty in the ordinary bounds-only read.
+   */
+  readonly indices: readonly number[]
 }
 
 interface ComponentRef {
@@ -697,6 +791,7 @@ interface ObjectBuilder {
   vertices: number[]
   vertexCount: number
   triangles: number
+  indices: number[]
   meshStage: 0 | 1 | 2
   components: ComponentRef[]
 }
@@ -770,6 +865,7 @@ async function parseModelPart(
           vertices: [],
           vertexCount: 0,
           triangles: 0,
+          indices: [],
           meshStage: 0,
           components: [],
         }
@@ -797,6 +893,12 @@ async function parseModelPart(
         if (current === null) stop('unsupported-object', 'vertex')
         if (++run.vertices > run.limits.maxVertices)
           stop('limit-exceeded', 'too many vertices')
+        run.mesh?.charge(
+          'parsedVertices',
+          1,
+          run.mesh.limits.maxParsedVertices,
+          'parsed vertices',
+        )
         current.vertices.push(
           finite(required(attributes, 'x'), 'vertex'),
           finite(required(attributes, 'y'), 'vertex'),
@@ -813,6 +915,15 @@ async function parseModelPart(
         const v3 = index(required(attributes, 'v3'), count)
         if (v1 === v2 || v2 === v3 || v1 === v3)
           stop('unsupported-object', 'degenerate triangle indices')
+        if (run.mesh !== null) {
+          run.mesh.charge(
+            'triangles',
+            1,
+            run.mesh.limits.maxTriangles,
+            'triangles',
+          )
+          current.indices.push(v1, v2, v3)
+        }
         current.triangles++
         break
       }
@@ -829,6 +940,12 @@ async function parseModelPart(
             stop('missing-reference', 'component path is not a model part')
         }
         const text = attribute(attributes, 'transform')?.value
+        run.mesh?.charge(
+          'components',
+          1,
+          run.mesh.limits.maxComponents,
+          'component references',
+        )
         current.components.push({
           objectId,
           part: target,
@@ -891,7 +1008,13 @@ function finishObject(builder: ObjectBuilder, isRoot: boolean): ObjectDef {
       builder.triangles < 1
     )
       stop('unsupported-object', 'mesh without geometry')
-    return { kind: 'mesh', name: builder.name, vertices: builder.vertices }
+    return {
+      kind: 'mesh',
+      name: builder.name,
+      vertices: builder.vertices,
+      triangleCount: builder.triangles,
+      indices: builder.indices,
+    }
   }
   if (builder.kind === 'components' && isRoot) {
     if (builder.components.length === 0)
@@ -1098,7 +1221,7 @@ async function readProject(archive: ZipArchive, run: Run): Promise<Project> {
       minY = Math.min(minY, y)
       maxX = Math.max(maxX, x)
       maxY = Math.max(maxY, y)
-      if ((i + 1) % CHECK_INTERVAL === 0) await run.checkpoint()
+      if ((i + 1) % run.interval === 0) await run.checkpoint()
     }
     run.check()
     // Orca's default ["0x0"] and other lists under three points exclude nothing.
@@ -1204,11 +1327,26 @@ function primeTowerFact(
 
 // ---------------------------------------------------------------- geometry
 
+/** One mesh reached from one build item, with its source identity. */
+interface MeshOccurrence {
+  /** Lower-case model part key of the mesh object. */
+  readonly partKey: string
+  readonly objectId: string
+  /** 0-based position in the root object's component list; null if direct. */
+  readonly componentIndex: number | null
+  readonly mesh: MeshObject
+  /** Identity for a direct mesh. */
+  readonly componentTransform: Matrix4
+  /** buildTransform · componentTransform. */
+  readonly worldTransform: Matrix4
+}
+
 interface Placed {
   readonly def: BuildItemDef
   readonly key: PlateItemKey
   readonly bounds: RectMm
   readonly vertexCount: number
+  readonly occurrences: readonly MeshOccurrence[]
 }
 
 function meshOf(
@@ -1221,14 +1359,14 @@ function meshOf(
   return found
 }
 
-/** Mesh instances of one build item: [vertices, composed transform]. */
+/** Mesh occurrences of one build item, in component order. */
 async function expand(
   parts: ReadonlyMap<string, PartData>,
   rootKey: string,
   item: BuildItemDef,
   subtypes: Settings['subtypes'],
   run: Run,
-): Promise<{ name: string | null; meshes: [readonly number[], Matrix4][] }> {
+): Promise<{ name: string | null; meshes: MeshOccurrence[] }> {
   const object = meshOf(parts, rootKey, item.objectId)
   const partSubtypes = subtypes.get(item.objectId)
   const checkSubtype = (id: string): void => {
@@ -1241,19 +1379,31 @@ async function expand(
   }
   if (object.kind === 'mesh') {
     checkSubtype(item.objectId)
-    return { name: object.name, meshes: [[object.vertices, item.transform]] }
+    const direct: MeshOccurrence = {
+      partKey: rootKey,
+      objectId: item.objectId,
+      componentIndex: null,
+      mesh: object,
+      componentTransform: IDENTITY,
+      worldTransform: item.transform,
+    }
+    return { name: object.name, meshes: [direct] }
   }
-  const meshes: [readonly number[], Matrix4][] = []
-  for (const component of object.components) {
+  const meshes: MeshOccurrence[] = []
+  for (const [componentIndex, component] of object.components.entries()) {
     checkSubtype(component.objectId)
     const target = meshOf(parts, component.part, component.objectId)
     if (target.kind !== 'mesh')
       stop('unsupported-component', 'component must reference a mesh')
-    meshes.push([
-      target.vertices,
-      multiply(item.transform, component.transform),
-    ])
-    if (meshes.length % CHECK_INTERVAL === 0) await run.checkpoint()
+    meshes.push({
+      partKey: component.part,
+      objectId: component.objectId,
+      componentIndex,
+      mesh: target,
+      componentTransform: component.transform,
+      worldTransform: multiply(item.transform, component.transform),
+    })
+    if (meshes.length % run.interval === 0) await run.checkpoint()
   }
   return { name: object.name, meshes }
 }
@@ -1274,31 +1424,52 @@ async function placeItems(
         for (const component of object.components) {
           if (meshOf(parts, component.part, component.objectId).kind !== 'mesh')
             stop('unsupported-component', 'component must reference a mesh')
-          if (++work % CHECK_INTERVAL === 0) await run.checkpoint()
+          if (++work % run.interval === 0) await run.checkpoint()
         }
       }
-      if (++work % CHECK_INTERVAL === 0) await run.checkpoint()
+      if (++work % run.interval === 0) await run.checkpoint()
     }
   }
   // Count each referenced mesh before allocating any instance/matrix pairs.
+  const mesh = run.mesh
+  const chargeOccurrence = (target: MeshObject): void => {
+    if (mesh === null) return
+    const { limits } = mesh
+    mesh.charge('occurrences', 1, limits.maxOccurrences, 'mesh occurrences')
+    mesh.charge(
+      'expandedVertices',
+      target.vertices.length / 3,
+      limits.maxExpandedVertices,
+      'expanded vertices',
+    )
+    mesh.charge(
+      'expandedTriangles',
+      target.triangleCount,
+      limits.maxExpandedTriangles,
+      'expanded triangles',
+    )
+  }
   let total = 0
   for (const item of items) {
     const object = meshOf(parts, rootKey, item.objectId)
-    if (object.kind === 'mesh') total += object.vertices.length / 3
-    else {
+    if (object.kind === 'mesh') {
+      chargeOccurrence(object)
+      total += object.vertices.length / 3
+    } else {
       for (const component of object.components) {
         const target = meshOf(parts, component.part, component.objectId)
         if (target.kind !== 'mesh')
           stop('unsupported-component', 'component must reference a mesh')
+        chargeOccurrence(target)
         total += target.vertices.length / 3
         if (total > run.limits.maxVertices)
           stop('limit-exceeded', 'too many transformed vertices')
-        if (++work % CHECK_INTERVAL === 0) await run.checkpoint()
+        if (++work % run.interval === 0) await run.checkpoint()
       }
     }
     if (total > run.limits.maxVertices)
       stop('limit-exceeded', 'too many transformed vertices')
-    if (++work % CHECK_INTERVAL === 0) await run.checkpoint()
+    if (++work % run.interval === 0) await run.checkpoint()
   }
   await run.checkpoint()
   const occurrences = new Map<string, number>()
@@ -1310,7 +1481,10 @@ async function placeItems(
     let maxX = -Infinity
     let maxY = -Infinity
     let count = 0
-    for (const [v, m] of entry.meshes) {
+    for (const {
+      mesh: { vertices: v },
+      worldTransform: m,
+    } of entry.meshes) {
       for (let i = 0; i < v.length; i += 3) {
         const x = v[i] ?? NaN
         const y = v[i + 1] ?? NaN
@@ -1329,7 +1503,7 @@ async function placeItems(
         if (wy < minY) minY = wy
         if (wy > maxY) maxY = wy
         count++
-        if (++work % CHECK_INTERVAL === 0) await run.checkpoint()
+        if (++work % run.interval === 0) await run.checkpoint()
       }
     }
     const occurrence = occurrences.get(item.objectId) ?? 0
@@ -1344,6 +1518,7 @@ async function placeItems(
       },
       bounds: { minX, minY, maxX, maxY },
       vertexCount: count,
+      occurrences: entry.meshes,
     })
   }
   return out
@@ -1384,11 +1559,19 @@ function plateOf(bounds: RectMm, bed: RectMm, plateCount: number): number {
 
 // ---------------------------------------------------------------- entry point
 
-async function read(
+interface CoreRead {
+  readonly model: PlateModel
+  readonly spans: ReadonlyMap<number, TransformSpan>
+  readonly rootKey: string
+  readonly selected: readonly Placed[]
+}
+
+/** The one strict pass shared by the bounds-only and mesh read modes. */
+async function readCore(
   source: ZipSource,
   plate: number,
   run: Run,
-): Promise<PlateModel> {
+): Promise<CoreRead> {
   run.check()
   const archive = await ZipArchive.open(guardedSource(source, run), {
     maxEntryBytes: run.limits.maxPartBytes,
@@ -1468,15 +1651,62 @@ async function read(
       entryNames: Object.freeze(archive.entries.map((entry) => entry.name)),
     }),
   })
-  transformSpans.set(
+  return {
     model,
-    new Map(selected.map((item) => [item.key.buildIndex, item.def.span])),
-  )
-  return model
+    spans: new Map(
+      selected.map((item) => [item.key.buildIndex, item.def.span]),
+    ),
+    rootKey: root.toLowerCase(),
+    selected,
+  }
 }
 
-function refusal(code: PlateModelRefusalCode): PlateModelResult {
+function refusal<C extends PlateMeshRefusalCode>(
+  code: C,
+): { readonly ok: false; readonly code: C; readonly reason: string } {
   return { ok: false, code, reason: REASONS[code] }
+}
+
+/** Validates the caller request shared by both read modes. */
+function admit(
+  source: ZipSource,
+  request: { readonly plate: number },
+  options: unknown,
+  mesh: boolean,
+): { readonly run: Run; readonly plate: number } {
+  if (!isRecord(options)) stop('invalid-request', 'options')
+  const signal = options['signal']
+  if (signal !== undefined && !(signal instanceof AbortSignal))
+    stop('invalid-request', 'signal')
+  let run: Run
+  if (mesh) {
+    const all = lowered(options['limits'], DEFAULT_PLATE_MESH_LIMITS)
+    const base = {} as Record<keyof PlateModelLimits, number>
+    for (const key of Object.keys(
+      DEFAULT_PLATE_MODEL_LIMITS,
+    ) as (keyof PlateModelLimits)[])
+      base[key] = all[key]
+    const budgets = {} as Record<keyof PlateMeshBudgets, number>
+    for (const key of Object.keys(
+      DEFAULT_PLATE_MESH_BUDGETS,
+    ) as (keyof PlateMeshBudgets)[])
+      budgets[key] = all[key]
+    run = new Run(base, signal, new MeshBudget(budgets))
+  } else run = new Run(resolveLimits(options['limits']), signal)
+  if (
+    !isRecord(request) ||
+    typeof request.plate !== 'number' ||
+    !Number.isSafeInteger(request.plate) ||
+    request.plate < 1
+  )
+    stop('invalid-request', 'plate must be a positive integer')
+  if (
+    !isRecord(source) ||
+    typeof source.read !== 'function' ||
+    typeof source.size !== 'number'
+  )
+    stop('invalid-request', 'source')
+  return { run, plate: request.plate }
 }
 
 /**
@@ -1489,25 +1719,131 @@ export async function readPlateModel(
   options: PlateModelOptions = {},
 ): Promise<PlateModelResult> {
   try {
-    if (!isRecord(options)) stop('invalid-request', 'options')
-    const signal = options.signal
-    if (signal !== undefined && !(signal instanceof AbortSignal))
-      stop('invalid-request', 'signal')
-    const run = new Run(resolveLimits(options.limits), signal)
-    if (
-      !isRecord(request) ||
-      typeof request.plate !== 'number' ||
-      !Number.isSafeInteger(request.plate) ||
-      request.plate < 1
-    )
-      stop('invalid-request', 'plate must be a positive integer')
-    if (
-      !isRecord(source) ||
-      typeof source.read !== 'function' ||
-      typeof source.size !== 'number'
-    )
-      stop('invalid-request', 'source')
-    return { ok: true, model: await read(source, request.plate, run) }
+    const { run, plate } = admit(source, request, options, false)
+    const { model, spans } = await readCore(source, plate, run)
+    transformSpans.set(model, spans)
+    return { ok: true, model }
+  } catch (error) {
+    // The ordinary mode never raises the mesh-only code.
+    if (error instanceof Stop && error.code !== 'degenerate-geometry')
+      return refusal(error.code)
+    if (error instanceof XmlStrictError) return refusal(error.code)
+    if (error instanceof ZipError) return refusal('unreadable-archive')
+    throw error
+  }
+}
+
+// ---------------------------------------------------------------- mesh mode
+
+export interface PlateMeshOptions {
+  readonly limits?: Partial<PlateMeshLimits>
+  readonly signal?: AbortSignal
+}
+
+/**
+ * One mesh reached by a selected build item. Internal view of parser-owned
+ * storage: a consumer must copy what it publishes and never hand these arrays
+ * out or write to them.
+ */
+export interface PlateMeshOccurrence {
+  readonly partKey: string
+  readonly objectId: string
+  /** 0-based position in the root object's component list; null if direct. */
+  readonly componentIndex: number | null
+  /** Local millimetre x, y, z triples. */
+  readonly positions: readonly number[]
+  /** Validated triangle index triples in XML order. */
+  readonly indices: readonly number[]
+  readonly componentTransform: Matrix4
+  readonly worldTransform: Matrix4
+}
+
+export interface PlateMeshItem {
+  readonly key: PlateItemKey
+  readonly printable: boolean
+  readonly buildTransform: Matrix4
+  readonly occurrences: readonly PlateMeshOccurrence[]
+}
+
+/** Validated plate facts plus the selected items' mesh occurrences. */
+export interface PlateMeshSnapshot {
+  readonly model: PlateModel
+  /** Canonical lower-case key of the root model part. */
+  readonly rootPartKey: string
+  /** Items on the selected plate, in build order. */
+  readonly items: readonly PlateMeshItem[]
+}
+
+/** Cancellation, work accounting and refusal for a mesh consumer. */
+export interface PlateMeshContext {
+  readonly budgets: Readonly<PlateMeshBudgets>
+  /** Counts one work item and yields at most every 4,096 items. */
+  step(): Promise<void>
+  /** Refuses with cancelled when the signal is aborted. */
+  check(): void
+  refuse(code: PlateMeshRefusalCode, detail: string): never
+}
+
+export type PlateMeshResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | {
+      readonly ok: false
+      readonly code: PlateMeshRefusalCode
+      readonly reason: string
+    }
+
+/**
+ * Reads one plate under plate-model-v1 with the same strict pass as
+ * readPlateModel, additionally retaining triangle indices and occurrence
+ * identity under lower-only mesh budgets. finish runs inside the same
+ * refusal boundary; no partial value survives a refusal or cancellation.
+ * Never writes to the source.
+ */
+export async function readPlateMeshModel<T>(
+  source: ZipSource,
+  request: { readonly plate: number },
+  options: PlateMeshOptions,
+  finish: (
+    snapshot: PlateMeshSnapshot,
+    context: PlateMeshContext,
+  ) => Promise<T>,
+): Promise<PlateMeshResult<T>> {
+  try {
+    const { run, plate } = admit(source, request, options, true)
+    const budget = run.mesh
+    if (budget === null) return stop('invalid-request', 'mesh mode')
+    const core = await readCore(source, plate, run)
+    const snapshot: PlateMeshSnapshot = {
+      model: core.model,
+      rootPartKey: core.rootKey,
+      items: core.selected.map((item) => ({
+        key: item.key,
+        printable: item.def.printable,
+        buildTransform: item.def.transform,
+        occurrences: item.occurrences.map((occurrence) => ({
+          partKey: occurrence.partKey,
+          objectId: occurrence.objectId,
+          componentIndex: occurrence.componentIndex,
+          positions: occurrence.mesh.vertices,
+          indices: occurrence.mesh.indices,
+          componentTransform: occurrence.componentTransform,
+          worldTransform: occurrence.worldTransform,
+        })),
+      })),
+    }
+    let work = 0
+    const context: PlateMeshContext = {
+      budgets: budget.limits,
+      step: async () => {
+        if (++work % run.interval === 0) await run.checkpoint()
+      },
+      check: () => run.check(),
+      refuse: stop,
+    }
+    await run.checkpoint()
+    const value = await finish(snapshot, context)
+    run.check()
+    return { ok: true, value }
   } catch (error) {
     if (error instanceof Stop) return refusal(error.code)
     if (error instanceof XmlStrictError) return refusal(error.code)

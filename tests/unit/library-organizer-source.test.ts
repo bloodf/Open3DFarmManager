@@ -304,7 +304,12 @@ describe('openVerifiedLibrarySource', () => {
       [version(ABC_SHA, 3, { storageLocation: 'connector' }), undefined],
     ]
     for (const [v, maxBytes] of cases) {
-      const result = await open(blobs, v, v.sha256, { maxBytes })
+      const result = await open(
+        blobs,
+        v,
+        v.sha256,
+        maxBytes === undefined ? {} : { maxBytes },
+      )
       expect(result).toMatchObject({
         ok: false,
         code: 'unsupported-for-apply',
@@ -355,7 +360,7 @@ describe('snapshot ownership', () => {
     const library = join(root, 'library')
     const store = await createBlobStore(library)
     const bytes = patterned(2 * ORGANIZER_SOURCE_CHUNK_BYTES + 9, 11)
-    const put = await store.put([Buffer.from(bytes)])
+    const put = await store.put(Readable.from([Buffer.from(bytes)]))
     const source = await mustOpen(store, version(put.sha256, put.size))
 
     const path = join(library, put.sha256)
@@ -414,7 +419,7 @@ describe('snapshot ownership', () => {
       streamStore([Buffer.from('abc')]),
       version(ABC_SHA, 3),
     )
-    for (const [offset, length] of [
+    for (const [offset, length] of <[number, number][]>[
       [2, 2],
       [-1, 1],
       [0, 1.5],

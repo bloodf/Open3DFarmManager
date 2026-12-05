@@ -1,3 +1,5 @@
+import { IntegrationAuth } from '../../apps/farm/server/utils/integration-auth.ts'
+import { hashClientSecret } from '../../apps/farm/server/services/integration-apps.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readIntegrationApiQuery } from '../../apps/farm/server/utils/integration-api-query.ts'
@@ -38,43 +40,76 @@ function fixture(kind: ApiQueryKind = 'files') {
   const scope = apiQueryScopes[kind]
   const reads: string[] = []
   const queries: { farm: string; agent: string; input: ApiQueryInput }[] = []
-  const state = {
+  const state: {
+    printerId: string
+    kind: ApiQueryKind
+    nextOffset: number | null
+    principal: IntegrationPrincipal
+  } = {
     printerId,
     kind,
-    nextOffset: null as number | null,
+    nextOffset: null,
     principal: {
       appId: 'app',
       scopes: [scope],
       grants: [grant(scope)],
-    } as IntegrationPrincipal,
+    },
   }
+  const store = {
+    async readPrinter(id: string) {
+      reads.push(id)
+      return {
+        id,
+        farmId,
+        agentId,
+        printerKey: 'printer',
+        sandbox: true,
+        state: null,
+        observedAt: null,
+      }
+    },
+  }
+  const authorityGrants = state.principal.grants.slice()
+  const auth = new IntegrationAuth(
+    {
+      ...store,
+      async findActiveCredential() {
+        return {
+          id: 'credential',
+          appId: 'app',
+          clientId: 'client',
+          secretHash: hashClientSecret('secret'),
+          createdAt: 0,
+          revokedAt: null,
+        }
+      },
+      async effectiveGrants() {
+        return authorityGrants
+      },
+      async activePrinterFarm() {
+        return farmId
+      },
+    },
+    { key: Buffer.alloc(32, 1), ttl: 60 },
+  )
   const request = async (query = '') => {
+    const issued = await auth.issue('client', 'secret', undefined)
+    assert.ok(typeof issued !== 'string')
     const response = await readIntegrationApiQuery({
       request: new Request(
         `https://example.test/printers/${state.printerId}/${state.kind}${query}`,
+        { headers: { authorization: `Bearer ${issued.access_token}` } },
       ),
       principal: state.principal,
       printerId: state.printerId,
       kind: state.kind,
-      store: {
-        async readPrinter(id) {
-          reads.push(id)
-          return {
-            id,
-            farmId,
-            agentId,
-            printerKey: 'printer',
-            sandbox: true,
-            state: null,
-            observedAt: null,
-          }
-        },
-      },
+      store,
+      auth,
       inbox: {
         async queryAgentInbox(farm, agent, input) {
           queries.push({ farm, agent, input })
           return {
-            kind: state.kind as 'files',
+            kind: state.kind === 'macros' ? 'macros' : 'files',
             nextOffset: state.nextOffset,
             data: [],
           }
@@ -250,7 +285,7 @@ test('an emitted cursor stays bound to its printer and kind', async () => {
   const { body } = await f.request()
   assert.equal(body.nextCursor, cursorFor(7))
   assert.equal((await f.request('?cursor=' + body.nextCursor)).status, 200)
-  assert.deepEqual(f.reads, [printerId, printerId])
+  assert.deepEqual(f.reads, [printerId, printerId, printerId, printerId])
   assert.deepEqual(f.queries[1]!.input, {
     assignment_id: printerId,
     kind: 'files',
@@ -280,7 +315,7 @@ test('extra query parameters cannot redirect the farm, printer or page', async (
     '&Limit=100&limit%5B%5D=100&cursor%5B%5D=' +
     cursorFor(9)
   assert.equal((await f.request(query)).status, 200)
-  assert.deepEqual(f.reads, [printerId])
+  assert.deepEqual(f.reads, [printerId, printerId])
   assert.deepEqual(f.queries, [
     {
       farm: farmId,

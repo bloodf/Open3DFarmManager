@@ -6,11 +6,13 @@ import {
 } from '../../../../packages/farm-protocol/src/api-query.ts'
 import type { SignallingRuntime } from '../services/signalling-runtime.ts'
 import {
+  integrationBearerToken,
   integrationGrantFor,
   integrationProblem,
 } from './integration-auth-http.ts'
 import {
   uuidPattern,
+  type IntegrationAuth,
   type IntegrationAuthStore,
   type IntegrationPrincipal,
 } from './integration-auth.ts'
@@ -18,13 +20,16 @@ import {
 export async function readIntegrationApiQuery(input: {
   request: Request
   headers?: HeadersInit
+  auth: IntegrationAuth
   principal: IntegrationPrincipal
   printerId: string
   kind: ApiQueryKind
   store: Pick<IntegrationAuthStore, 'readPrinter'>
   inbox?: Pick<SignallingRuntime, 'queryAgentInbox'> | undefined
 }): Promise<Response> {
-  const { request, headers, principal, kind, store, inbox } = input
+  const { request, headers, principal, kind, store, inbox, auth } = input
+  const token = integrationBearerToken(request)
+  const appId = principal.appId
   const printerId = input.printerId.toLowerCase()
   const scope = apiQueryScopes[kind]
   if (!principal.scopes.includes(scope))
@@ -69,6 +74,15 @@ export async function readIntegrationApiQuery(input: {
     return integrationProblem('not-found', headers)
   if (!inbox || !row.agentId)
     return integrationProblem('connector-unavailable', headers)
+  if (!auth || !token) return integrationProblem('invalid-token', headers)
+  const target = {
+    id: row.id,
+    farmId: row.farmId,
+    agentId: row.agentId,
+    printerKey: row.printerKey,
+    assignedAt: row.assignedAt,
+    sandbox: row.sandbox,
+  }
   const result = await inbox.queryAgentInbox(
     row.farmId,
     row.agentId,
@@ -80,6 +94,31 @@ export async function readIntegrationApiQuery(input: {
     },
     request.signal,
   )
+  try {
+    if (request.signal.aborted)
+      return integrationProblem('service-unavailable', headers)
+    const current = await auth.store.readPrinter?.(printerId)
+    const fresh = await auth.verify(token)
+    if (!fresh || fresh.appId !== appId)
+      return integrationProblem('invalid-token', headers)
+    if (!fresh.scopes.includes(scope))
+      return integrationProblem('insufficient-scope', headers)
+    if (
+      !current ||
+      current.id !== target.id ||
+      current.farmId !== target.farmId ||
+      current.agentId !== target.agentId ||
+      current.printerKey !== target.printerKey ||
+      current.assignedAt !== target.assignedAt ||
+      current.sandbox !== target.sandbox ||
+      !integrationGrantFor(fresh, scope, target.farmId, target.id)
+    )
+      return integrationProblem('not-found', headers)
+    if (request.signal.aborted)
+      return integrationProblem('service-unavailable', headers)
+  } catch {
+    return integrationProblem('service-unavailable', headers)
+  }
   if (result.kind === 'error') return integrationProblem(result.error, headers)
   if (result.kind !== kind)
     return integrationProblem('connector-unavailable', headers)

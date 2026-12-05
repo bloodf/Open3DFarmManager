@@ -499,6 +499,12 @@ export function integrationGrantFor(
   return covering.find((grant) => !grant.requiresApproval) ?? covering[0]
 }
 
+export function integrationBearerToken(request: Request) {
+  return /^Bearer ([A-Za-z0-9_.-]{1,4096})$/i.exec(
+    request.headers.get('authorization') ?? '',
+  )?.[1]
+}
+
 export async function authorizeIntegrationRequest(
   request: Request,
   path: string,
@@ -510,9 +516,7 @@ export async function authorizeIntegrationRequest(
   | { principal: IntegrationPrincipal; headers: Record<string, string> }
 > {
   const authorization = request.headers.get('authorization')
-  const token = /^Bearer ([A-Za-z0-9_.-]{1,4096})$/i.exec(
-    authorization ?? '',
-  )?.[1]
+  const token = integrationBearerToken(request)
   const invalid = () =>
     integrationProblem('invalid-token', {
       'www-authenticate':

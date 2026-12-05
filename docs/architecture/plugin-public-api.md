@@ -13,3 +13,16 @@ The shared package root exposes the following existing ports. Consumer cases are
 The shared `kobra-ace-drying.ts` handles drying state and presets; it does not implement `setDryPayload`. Exposing the Connector function through the shared root would cross the package boundary and is outside this change.
 
 The usage evidence port imports `spooler-waste.ts`. Its `parseSlice` parser port uses structural XML result types for the methods and properties it reads, so callers can supply browser DOM results or Node-compatible parser results without a global DOM type.
+
+The root also exposes the Kobra discovery helpers `kobraDiscoverySearchPacket`,
+`kobraDiscoveryLanAddress`, `kobraDiscoveryHeaders` and
+`isKobraDiscoveryPrinterReply`. MQTT framing exports are
+`KOBRA_MQTT_MAX_LENGTH`, `KOBRA_MQTT_MAX_PACKET`, `MqttError`, `MqttPacket`,
+`encodeKobraMqttLength`, `decodeKobraMqttLength`, `splitKobraMqttPackets` and
+`parseKobraMqttPublish`. Packet splitting mutates its input and retains an
+incomplete packet.
+
+These passive codecs and search packet generation do not send traffic,
+authorize endpoints, or grant command or retry authority. The source-matched
+`lanAddress` classification is not a security admission allow-list. Raw
+runtime writes remain private and browser commands remain WebRTC-only.

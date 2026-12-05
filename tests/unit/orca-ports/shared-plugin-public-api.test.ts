@@ -11,6 +11,18 @@ import {
   history_export_period_start,
   history_period_start,
   kobraCameraArgv,
+  kobraDiscoverySearchPacket,
+  kobraDiscoveryLanAddress,
+  kobraDiscoveryHeaders,
+  isKobraDiscoveryPrinterReply,
+  KOBRA_MQTT_MAX_LENGTH,
+  KOBRA_MQTT_MAX_PACKET,
+  MqttError,
+  encodeKobraMqttLength,
+  decodeKobraMqttLength,
+  splitKobraMqttPackets,
+  parseKobraMqttPublish,
+  type MqttPacket,
   kobraUsageAckPrinterIdent,
   kobraUsageIdentityJobKey,
   kobraUsageIdentityPrinterIdent,
@@ -52,6 +64,45 @@ describe('shared package entrypoint', () => {
     expect(kobraUsageIdentityJobKey(' /Gcodes/Dir\\Part.GCode/ ')).toBe(
       'dir/part.gcode',
     )
+  })
+
+  it('serves passive Kobra discovery helpers', () => {
+    const reply = new TextEncoder().encode(
+      'HTTP/1.1 200 OK\r\nST: ac:3dprinter\r\nLocation: http://192.168.1.8:18910/\r\nST: ignored\r\n\r\n',
+    )
+    expect(
+      new TextDecoder().decode(kobraDiscoverySearchPacket('ac:3dprinter')),
+    ).toBe(
+      'M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: 2\r\nST: ac:3dprinter\r\n\r\n',
+    )
+    expect(kobraDiscoveryLanAddress('192.168.1.8')).toBe(true)
+    expect(kobraDiscoveryLanAddress('8.8.8.8')).toBe(false)
+    expect({ ...kobraDiscoveryHeaders(reply) }).toEqual({
+      ST: 'ac:3dprinter',
+      LOCATION: 'http://192.168.1.8:18910/',
+    })
+    expect(isKobraDiscoveryPrinterReply(reply)).toBe(true)
+    expect(
+      isKobraDiscoveryPrinterReply(new TextEncoder().encode('unrelated')),
+    ).toBe(false)
+  })
+
+  it('serves Kobra MQTT framing helpers', () => {
+    expect(KOBRA_MQTT_MAX_LENGTH).toBe(268435455)
+    expect(KOBRA_MQTT_MAX_PACKET).toBe(4194304)
+    expect(Array.from(encodeKobraMqttLength(128))).toEqual([128, 1])
+    expect(decodeKobraMqttLength([128, 1], 0)).toEqual([128, 2])
+    expect(() => decodeKobraMqttLength([128, 128, 128, 128], 0)).toThrow(
+      MqttError,
+    )
+    const bytes = [0x30, 5, 0, 1, 0x61, 0x68, 0x69, 0x30]
+    const packets: MqttPacket[] = splitKobraMqttPackets(bytes)
+    expect(packets).toEqual([[3, 0, Uint8Array.from([0, 1, 0x61, 0x68, 0x69])]])
+    expect(bytes).toEqual([0x30])
+    expect(parseKobraMqttPublish(0, packets[0]![2])).toEqual([
+      'a',
+      Uint8Array.from([0x68, 0x69]),
+    ])
   })
 
   it('serves organizer messages and both copy limits', () => {

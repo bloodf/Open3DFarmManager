@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderFarmComponent } from '../../helpers/render-farm-component.ts'
 import { farmSlotViews } from '../../../apps/farm/app/utils/slot-spools.ts'
+import { u1MaterialViews } from '../../../apps/farm/app/utils/orca-u1-materials/view.ts'
 
 describe('U1 source spool level parity through the farm view', () => {
   it('shows a known zero, clamps an overfilled spool, and leaves missing weights unknown', () => {
@@ -64,6 +65,36 @@ describe('U1 materials detail', () => {
       'Materiais indisponíveis: os dados estão desatualizados.',
     )
     expect(stale).not.toContain('TAG-1')
+  })
+
+  it('shows the feeder inlet note only for a reported true', async () => {
+    const materials = [
+      { slot: 'T0', active: true, filamentInlet: true },
+      { slot: 'T1', active: false, filamentInlet: false },
+      { slot: 'T2', active: false },
+      { slot: 'T3', active: false },
+    ]
+    expect(
+      u1MaterialViews(materials)?.map((tray) => tray.filamentInlet),
+    ).toEqual([true, false, false, false])
+    const html = await renderFarmComponent(
+      '../printer-detail/PrinterDetailMaterials.vue',
+      { model: 'Snapmaker U1', materials },
+    )
+    expect(html.match(/Filamento na entrada da bandeja/g)).toHaveLength(1)
+    const none = await renderFarmComponent(
+      '../printer-detail/PrinterDetailMaterials.vue',
+      {
+        model: 'Snapmaker U1',
+        materials: [{ slot: 'T0', filamentInlet: false }, { slot: 'T1' }],
+      },
+    )
+    expect(none).not.toContain('Filamento na entrada da bandeja')
+    const generic = await renderFarmComponent(
+      '../printer-detail/PrinterDetailMaterials.vue',
+      { model: 'Generic', materials: [{ slot: 'T0', filamentInlet: true }] },
+    )
+    expect(generic).not.toContain('Filamento na entrada da bandeja')
   })
 
   it('preserves the generic printer view', async () => {

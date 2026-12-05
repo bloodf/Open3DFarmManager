@@ -191,6 +191,8 @@ test('support control is the exact literal and every carrier stays strict', () =
     v: 1,
     t: 'browser.inventory-request',
     transport_id: id,
+    assignment_id: otherId,
+    printer_key: 'printer-1',
   }
   for (const frame of [proof, browserRequest])
     assert.deepEqual(
@@ -206,6 +208,37 @@ test('support control is the exact literal and every carrier stays strict', () =
   assert.throws(() =>
     decodeNegotiatedSignallingServerFrame(
       JSON.stringify({ ...unavailable, reason: 'foreign-record' }),
+    ),
+  )
+})
+
+test('inventory request requires both bounded selectors and rejects duplicate fields', () => {
+  const request = {
+    v: 1,
+    t: 'browser.inventory-request',
+    transport_id: id,
+    assignment_id: otherId,
+    printer_key: 'impressora-日本',
+  }
+  const wire = JSON.stringify(request)
+  assert.deepEqual(decodeNegotiatedSignallingClientFrame(wire), request)
+  for (const selectors of [
+    { assignment_id: undefined },
+    { printer_key: undefined },
+    { assignment_id: 'foreign' },
+    { printer_key: '' },
+    { printer_key: 'a'.repeat(129) },
+    { printer_key: 'printer\0' },
+    { agent_id: id },
+  ])
+    assert.throws(() =>
+      decodeNegotiatedSignallingClientFrame(
+        JSON.stringify({ ...request, ...selectors }),
+      ),
+    )
+  assert.throws(() =>
+    decodeNegotiatedSignallingClientFrame(
+      wire.replace(/}$/, ',"printer_key":"duplicate"}'),
     ),
   )
 })
@@ -275,7 +308,13 @@ test('the legacy strict parser is unchanged and never sees an extension frame', 
     begin,
   )
   for (const wire of [
-    JSON.stringify({ v: 1, t: 'browser.inventory-request', transport_id: id }),
+    JSON.stringify({
+      v: 1,
+      t: 'browser.inventory-request',
+      transport_id: id,
+      assignment_id: otherId,
+      printer_key: 'printer-1',
+    }),
     JSON.stringify({
       v: 1,
       t: 'connector.inventory-service-proof',
@@ -303,6 +342,8 @@ test('a recognized carrier is admitted only in state and never grants', () => {
     v: 1,
     t: 'browser.inventory-request',
     transport_id: id,
+    assignment_id: otherId,
+    printer_key: 'printer-1',
   } as const
   const proof = {
     v: 1,

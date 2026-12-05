@@ -1,3 +1,4 @@
+import type { RtcAssignmentRef } from '../../../../packages/farm-protocol/src/rtc-assignment-set.ts'
 import type {
   SignallingAuthority,
   SignallingScope,
@@ -23,7 +24,7 @@ export type SpoolReadAuthorizationDecision =
 export interface InventoryServerObservationInput {
   scope: SignallingScope
   expectedBoundBinding: Omit<SignallingAuthority, 'validUntil'>
-  selectedAssignment: import('../../../../packages/farm-protocol/src/rtc-assignment-set.ts').RtcAssignmentRef
+  selectedAssignment: RtcAssignmentRef
 }
 
 /** Current locked facts for a future verified service proof comparison. No service identity or permission is issued. */
@@ -32,6 +33,8 @@ export type InventoryServerObservationDecision =
       ok: true
       farmRole: 'operator' | 'admin' | 'owner'
       scope: SignallingScope
+      /** Complete bound assignment set in the authoritative read order. */
+      assignments: readonly RtcAssignmentRef[]
       selectedAssignment: InventoryServerObservationInput['selectedAssignment']
       authority: SignallingAuthority
       finalObservedAt: number

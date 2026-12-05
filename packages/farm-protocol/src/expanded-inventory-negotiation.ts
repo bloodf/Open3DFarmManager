@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { BrowserDeviceUuid } from './browser-device-proof.ts'
 import { MAX_EXPANDED_INVENTORY_ATTESTATION_BYTES } from './expanded-inventory-attestation.ts'
 import { MAX_EXPANDED_INVENTORY_SERVICE_BYTES } from './expanded-inventory-service.ts'
+import { RtcAssignmentRef } from './rtc-assignment-set.ts'
 import {
   MAX_SIGNALLING_SOCKET_BYTES,
   SignallingClientFrame,
@@ -124,6 +125,8 @@ export const ExpandedInventoryClientControl = z.discriminatedUnion('t', [
     ...base,
     t: z.literal('browser.inventory-request'),
     transport_id: BrowserDeviceUuid,
+    assignment_id: BrowserDeviceUuid,
+    printer_key: RtcAssignmentRef.shape.printerKey,
   }),
 ])
 export type ExpandedInventoryClientControl = z.infer<

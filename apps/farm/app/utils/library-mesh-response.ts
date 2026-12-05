@@ -6,9 +6,25 @@ const MAX_RESPONSE_SIZE = 1_048_576
 export async function readBoundedMeshResponse(
   response: Response,
   signal: AbortSignal,
+  maxBytes = MAX_RESPONSE_SIZE,
 ): Promise<unknown> {
-  if (signal.aborted || !response.body)
+  if (
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes < 1 ||
+    maxBytes > MAX_RESPONSE_SIZE
+  )
     throw new Error('Mesh response rejected')
+  const reject = () => {
+    void response.body?.cancel().catch(() => {})
+    throw new Error('Mesh response rejected')
+  }
+  const declared = response.headers.get('content-length')
+  if (
+    declared !== null &&
+    (!/^\d+$/.test(declared) || Number(declared) > maxBytes)
+  )
+    return reject()
+  if (signal.aborted || !response.body) return reject()
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -28,22 +44,22 @@ export async function readBoundedMeshResponse(
       const result = await Promise.race([reader.read(), aborted])
       if (result.done) break
       bytes += result.value.byteLength
-      if (bytes > MAX_RESPONSE_SIZE) throw new Error('Mesh response rejected')
+      if (bytes > maxBytes) throw new Error('Mesh response rejected')
       const chunk = decoder.decode(result.value, { stream: true })
       units += chunk.length
-      if (units > MAX_RESPONSE_SIZE) throw new Error('Mesh response rejected')
+      if (units > maxBytes) throw new Error('Mesh response rejected')
       chunks.push(chunk)
     }
     const tail = decoder.decode()
     units += tail.length
-    if (units > MAX_RESPONSE_SIZE || signal.aborted)
+    if (units > maxBytes || signal.aborted)
       throw new Error('Mesh response rejected')
     chunks.push(tail)
     const parsed = parseBoundedJson(chunks.join(''), {
-      maxBytes: MAX_RESPONSE_SIZE,
+      maxBytes,
       maxDepth: 32,
       maxValues: 100_000,
-      maxStringChars: MAX_RESPONSE_SIZE,
+      maxStringChars: maxBytes,
     })
     complete = true
     return parsed

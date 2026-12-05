@@ -1,15 +1,25 @@
 <script setup lang="ts">
 // Read-only original-geometry inspector; nothing here applies, saves,
-// prints or analyses a face.
+// prints or applies changes. Face analysis requires an explicit action.
 import {
   computed,
   nextTick,
   onBeforeUnmount,
+  onMounted,
+  onDeactivated,
   ref,
   shallowRef,
   useId,
   watch,
 } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
+import { listenForAuthInvalidation } from '../../utils/auth-invalidation.ts'
+import {
+  createFaceAnalysisController,
+  createFaceAnalysisFetch,
+  type FaceAnalysisState,
+} from '../../utils/library-face-analysis-response.ts'
+import LibraryFaceAnalysis from './LibraryFaceAnalysis.vue'
 import Button from '../ui/Button.vue'
 import ErrorState from '../ui/ErrorState.vue'
 import Field from '../ui/Field.vue'
@@ -59,7 +69,16 @@ const page = ref(1)
 const candidates = shallowRef<readonly number[] | null>(null)
 const pointNotice = ref('')
 
+const analysisState = shallowRef<FaceAnalysisState>({ status: 'idle' })
+let accountEpoch = 0
+const analysis = createFaceAnalysisController({
+  fetcher: createFaceAnalysisFetch((url, init) => $fetch.raw(url, init)),
+  changed: () => {
+    analysisState.value = analysis.state()
+  },
+})
 const controller = createMeshSelectionController({
+  profile: 'library-mesh-selection-v2',
   fetcher:
     props.fetcher ??
     createMeshPreviewFetch((url, init) =>
@@ -72,6 +91,7 @@ const controller = createMeshSelectionController({
     ),
   changed: () => {
     state.value = controller.state()
+    analysis.setTarget(state.value, String(accountEpoch))
   },
 })
 
@@ -90,7 +110,26 @@ watch(
   },
   { flush: 'sync' },
 )
-onBeforeUnmount(() => controller.dispose())
+let stopAuth: (() => void) | undefined
+const clearAnalysis = () => analysis.cancel()
+onMounted(() => {
+  stopAuth = listenForAuthInvalidation(() => {
+    accountEpoch++
+    analysis.setTarget(null, String(accountEpoch))
+    controller.setContext(null)
+  })
+  window.addEventListener('pagehide', clearAnalysis)
+  window.addEventListener('blur', clearAnalysis)
+})
+onDeactivated(clearAnalysis)
+onBeforeRouteLeave(clearAnalysis)
+onBeforeUnmount(() => {
+  stopAuth?.()
+  window.removeEventListener('pagehide', clearAnalysis)
+  window.removeEventListener('blur', clearAnalysis)
+  analysis.dispose()
+  controller.dispose()
+})
 
 const ready = computed(() =>
   state.value.status === 'ready' ? state.value : null,
@@ -301,9 +340,12 @@ function toggleExplore() {
       />
 
       <template v-if="ready">
-        <p role="status" class="note">
-          Análise de face indisponível nesta versão.
-        </p>
+        <LibraryFaceAnalysis
+          :selection-label="selectedCard?.label ?? null"
+          :state="analysisState"
+          @analyze="analysis.analyze()"
+          @cancel="analysis.cancel()"
+        />
         <Field label="Objeto na placa">
           <template #default="{ control }">
             <select

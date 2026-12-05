@@ -18,3 +18,23 @@ export type SpoolReadAuthorizationDecision =
       observedAt: number
     }
   | { ok: false; reason: 'denied' }
+
+/** Inactive trusted Coordinator inputs. Neither binding nor selector is browser authority. */
+export interface InventoryServerObservationInput {
+  scope: SignallingScope
+  expectedBoundBinding: Omit<SignallingAuthority, 'validUntil'>
+  selectedAssignment: import('../../../../packages/farm-protocol/src/rtc-assignment-set.ts').RtcAssignmentRef
+}
+
+/** Current locked facts for a future verified service proof comparison. No service identity or permission is issued. */
+export type InventoryServerObservationDecision =
+  | {
+      ok: true
+      farmRole: 'operator' | 'admin' | 'owner'
+      scope: SignallingScope
+      selectedAssignment: InventoryServerObservationInput['selectedAssignment']
+      authority: SignallingAuthority
+      finalObservedAt: number
+      aggregateAuthorityBudget: import('../services/signalling-clock.ts').SignallingReadBudget
+    }
+  | { ok: false; reason: 'denied' }

@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   classifyUsageApplication,
   describeSpoolmanError,
+} from '../../../packages/shared/src/orca-spooler/usage-application-evidence.ts'
+import {
   prepareU1Gcode,
   U1GcodeRefusal,
   rfidSkip,

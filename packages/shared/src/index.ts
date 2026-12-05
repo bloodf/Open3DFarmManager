@@ -422,16 +422,6 @@ export {
 } from './orca-spooler/usage-action-plan.ts'
 export type { UsageActionPlan } from './orca-spooler/usage-action-plan.ts'
 export {
-  classifyUsageApplication,
-  describeSpoolmanError,
-} from './orca-spooler/usage-application-evidence.ts'
-export type {
-  UsageResponseEvidence,
-  UsageApplication,
-  SpoolmanErrorEvidence,
-  SpoolmanErrorDescription,
-} from './orca-spooler/usage-application-evidence.ts'
-export {
   cleanU1Dashboard,
   cleanU1Printers,
 } from './orca-u1/u1-dashboard-settings.ts'

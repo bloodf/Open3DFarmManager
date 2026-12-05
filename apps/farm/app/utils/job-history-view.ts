@@ -3,8 +3,8 @@ import { formatJobTime } from './farm-job-view.ts'
 
 export interface RecordedFilamentUsage {
   tool: string
-  millimetres?: number
-  grams?: number
+  millimetres?: number | undefined
+  grams?: number | undefined
 }
 
 export function recordedFilamentText(

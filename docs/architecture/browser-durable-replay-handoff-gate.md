@@ -2,6 +2,20 @@
 
 Design only. This document changes no code, mounts nothing, starts no service and runs no test suite. It names one bounded next implementation unit, its exact code ownership and its acceptance tests.
 
+## Accepted corrected disposition
+
+This section supersedes conflicting proposals below, which remain as historical analysis. The accepted exact7faf disposition settles D1-D5 within existing owner authority. The next unit remains unmounted; it requires no new owner decision or real-browser acceptance prerequisite.
+
+`prepared` remains immutable. A version-2 handoff row adds immutable `handoff_sha256`, nullable write-once `originalTransportResult` (`outcome`, `recordedAt`), and sticky unknown-evidence tracking. Dedicated `prepareReplayHandoff` requires a pending original, checks all unresolved rows atomically, and returns a random opaque handle only after commit. Only its hash is persisted. Existing `persistReplayAttempt` remains idempotent correlation storage and never grants a handle or send admission. Exact context, attempt, handle and live context must match for result settlement; conflicts fail atomically.
+
+Original unknown, recorded transport unknown, and pending without an original result remain held regardless of later history. Only an exact authorized inspection receipt releases an unknown hold. A first definitive original result can resolve its own pending row at `recordedAt` only without contradictory unknown evidence. Failed result persistence retains pending. Unresolved rows are never evicted or retargeted.
+
+Within the account/browser/origin partition, key or identity-epoch divergence refuses access. Within the same logical printer (farm plus printer key), changed agent or assignment remains a mismatch and unresolved attempts exclude new handoffs. Different printers under the same principal coexist and recover independently. New-send exclusion belongs only to prepare; exact recovery loads and writes remain available. Identity epoch derives from account, key ID, browser thumbprint and origin, separately from volatile UI/request generations.
+
+The optional client seam runs after signing/encoding and before `commandSent`. After commit it rechecks abort, current selection/session and capability/command expiry. The final handoff stays synchronous and settlement binds only to that command's first actual result. Recovery never invokes settlement. No UI or production caller is mounted, and no Connector registry or new library authority is added. Subsequent scoped integration must provide exact item/version identity and complete the qualified read/inspection release path before activation. The existing reasonless retry loop is not certified safe.
+
+Qualification uses exact changed unit files and separate lint, typecheck and build gates. Real-browser durability and prohibited integration/e2e acceptance remain pending until the owner declares the whole project complete. This disposition adds no deployment or publication authorization.
+
 ## 1. Scope
 
 The unit in section 9 makes the browser persist a `start_library_print` attempt as `pending` **before** the original transport handoff, and then record the **first original command result** as a single append-only transition bound to an opaque handoff identity created at that commit.

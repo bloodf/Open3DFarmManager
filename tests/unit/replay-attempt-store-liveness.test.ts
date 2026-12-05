@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { canonicalize } from '../../packages/farm-protocol/src/canonical'
 import {
   createReplayAttemptStore,
+  replaySha256,
   type ReplayAttempt,
 } from '../../apps/farm/app/utils/replay-attempt-store'
 
@@ -359,5 +361,126 @@ describe('monotonic replay evidence and context liveness', () => {
       store.persistReplayAttempt(prepared, 900_000),
     ).rejects.toThrow()
     expect(db.snapshot()).toEqual(rows)
+  })
+})
+
+describe('original handoff result resolution', () => {
+  it('historical applied cannot release pending or a recorded unknown, even after retention', async () => {
+    for (const settleUnknown of [false, true]) {
+      const db = database()
+      const store = createReplayAttemptStore(db.factory)
+      const next = {
+        ...prepared,
+        originalOutcome: 'pending' as const,
+        contextCommitment: await replaySha256(canonicalize(context)),
+      }
+      const { handle } = await store.prepareReplayHandoff(next, 10)
+      if (settleUnknown)
+        await store.recordOriginalTransportResult({
+          context,
+          attempt: next.attempt,
+          handle,
+          result: { outcome: 'outcome-unknown', recordedAt: 20 },
+        })
+      await store.recordReplayEvidence(context, next.attempt, {
+        outcome: 'applied',
+        claimed_at: 10,
+        finished_at: 30,
+      })
+      await expect(
+        store.prepareReplayHandoff(
+          { ...next, attempt: { ...next.attempt, cmd_id: other } },
+          900_000,
+        ),
+      ).rejects.toThrow()
+      expect(await store.loadReplayAttempts(context)).toMatchObject({
+        records: [
+          {
+            prepared: next,
+            originalTransportResult: settleUnknown
+              ? { outcome: 'outcome-unknown', recordedAt: 20 }
+              : null,
+            receipt: null,
+          },
+        ],
+      })
+    }
+  })
+  it('retains contradictory unknown evidence when history later says applied and the original result is definitive', async () => {
+    const db = database()
+    const store = createReplayAttemptStore(db.factory)
+    const next = {
+      ...prepared,
+      originalOutcome: 'pending' as const,
+      contextCommitment: await replaySha256(canonicalize(context)),
+    }
+    const { handle } = await store.prepareReplayHandoff(next, 10)
+    await store.recordReplayEvidence(context, next.attempt, {
+      ...evidence,
+      finished_at: null,
+    })
+    await store.recordReplayEvidence(context, next.attempt, {
+      outcome: 'applied',
+      claimed_at: 10,
+      finished_at: 30,
+    })
+    await store.recordOriginalTransportResult({
+      context,
+      attempt: next.attempt,
+      handle,
+      result: { outcome: 'applied', recordedAt: 40 },
+    })
+    await expect(
+      store.prepareReplayHandoff(
+        { ...next, attempt: { ...next.attempt, cmd_id: other } },
+        900_000,
+      ),
+    ).rejects.toThrow()
+    expect(await store.loadReplayAttempts(context)).toMatchObject({
+      records: [
+        {
+          unknownEvidence: true,
+          originalTransportResult: { outcome: 'applied', recordedAt: 40 },
+        },
+      ],
+    })
+  })
+  it('still refuses key, epoch and same-printer agent/assignment divergence while allowing exact recovery', async () => {
+    const db = database()
+    const store = createReplayAttemptStore(db.factory)
+    const next = {
+      ...prepared,
+      originalOutcome: 'pending' as const,
+      contextCommitment: await replaySha256(canonicalize(context)),
+    }
+    await store.prepareReplayHandoff(next, 10)
+    for (const changed of [
+      { ...context, key_id: other },
+      { ...context, epoch: 'stale' },
+      { ...context, agent_id: other },
+      { ...context, assignment_id: other },
+    ]) {
+      expect(await store.loadReplayAttempts(changed)).toEqual({
+        status: 'unavailable',
+      })
+      const { epoch: _epoch, ...binding } = changed
+      await expect(
+        store.prepareReplayHandoff(
+          {
+            ...next,
+            context: changed,
+            contextCommitment: await replaySha256(canonicalize(changed)),
+            attempt: { ...next.attempt, ...binding, cmd_id: other },
+          },
+          10,
+        ),
+      ).rejects.toThrow()
+    }
+    await store.recordReplayEvidence(context, next.attempt, evidence)
+    await store.recordReplayInspection(context, receipt)
+    expect(await store.loadReplayAttempts(context)).toMatchObject({
+      status: 'available',
+      records: [{ receipt }],
+    })
   })
 })

@@ -1,4 +1,5 @@
 import test from 'node:test'
+import type { BeforeCommandHandoff } from '../../apps/farm/app/utils/webrtc/pause-command-client.ts'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID, createHash } from 'node:crypto'
 import {
@@ -34,7 +35,12 @@ async function waitFor(condition: () => boolean, timeoutMs = 5000) {
 /** Real keys and signatures; issuer and signalling are local doubles. */
 async function fixture(
   t: test.TestContext,
-  options: { capabilityMs?: number; resolveFails?: boolean } = {},
+  options: {
+    capabilityMs?: number
+    resolveFails?: boolean
+    beforeCommandHandoff?: BeforeCommandHandoff
+    current?: () => boolean
+  } = {},
 ) {
   const browser = await crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' },
@@ -127,6 +133,10 @@ async function fixture(
     keyId: binding.key_id,
     agentId: binding.agent_id,
     assignmentId: binding.assignment_id,
+    ...(options.beforeCommandHandoff
+      ? { beforeCommandHandoff: options.beforeCommandHandoff }
+      : {}),
+    ...(options.current ? { current: options.current } : {}),
     async resolveKey() {
       if (options.resolveFails) throw new Error('Unavailable')
       return {
@@ -407,4 +417,53 @@ test('pause freshness uses a sample taken at the check, never only the last page
   assert.match(stale({ wall: 100_300, mono: 50_300 }), /desatualizado/)
   assert.match(stale({ wall: Number.NaN, mono: Number.NaN }), /desatualizado/)
   assert.match(stale({ wall: 100_400, mono: Number.NaN }), /desatualizado/)
+})
+
+test('farm control forwards durable preparation and first-result settlement', async (t) => {
+  let preparations = 0
+  const results: string[] = []
+  const f = await fixture(t, {
+    beforeCommandHandoff: async ({ signed, wire }) => {
+      assert.equal(decodeCommandV2(wire).cmd_id, signed.cmd_id)
+      preparations++
+      return {
+        async settle(outcome) {
+          results.push(outcome)
+        },
+      }
+    },
+  })
+  await f.admit()
+  await waitFor(() => f.states.some((state) => state.kind === 'ready'))
+  const pending = f.control.pause()
+  await waitFor(() => f.commands.length === 1)
+  f.result(decodeCommandV2(f.commands[0]!.wire).cmd_id, 'applied')
+  assert.equal(await pending, 'applied')
+  await f.control.dispose()
+  assert.equal(preparations, 1)
+  assert.deepEqual(results, ['applied'])
+})
+
+test('farm control rechecks the caller selection after durable preparation', async (t) => {
+  let current = true
+  let preparations = 0
+  let settlements = 0
+  const f = await fixture(t, {
+    current: () => current,
+    beforeCommandHandoff: async () => {
+      preparations++
+      current = false
+      return {
+        async settle() {
+          settlements++
+        },
+      }
+    },
+  })
+  await f.admit()
+  await waitFor(() => f.states.some((state) => state.kind === 'ready'))
+  assert.equal(await f.control.pause(), 'rejected')
+  assert.equal(preparations, 1)
+  assert.equal(f.commands.length, 0)
+  assert.equal(settlements, 0)
 })

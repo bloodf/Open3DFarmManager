@@ -39,12 +39,27 @@ export const ReplayAttempt = z.strictObject({
   ]),
 })
 export type ReplayAttempt = z.infer<typeof ReplayAttempt>
+export const OriginalTransportResult = z.strictObject({
+  outcome: z.enum(['not-sent', 'applied', 'outcome-unknown']),
+  recordedAt: time,
+})
+export type OriginalTransportResult = z.infer<typeof OriginalTransportResult>
+const rowFields = {
+  prepared: ReplayAttempt,
+  evidence: ReplayOutcomeEvidence.nullable(),
+  receipt: ReplayInspectionReceipt.nullable(),
+}
 const rowSchema = z
-  .strictObject({
-    prepared: ReplayAttempt,
-    evidence: ReplayOutcomeEvidence.nullable(),
-    receipt: ReplayInspectionReceipt.nullable(),
-  })
+  .union([
+    z.strictObject(rowFields),
+    z.strictObject({
+      ...rowFields,
+      version: z.literal(2),
+      handoff_sha256: digest,
+      unknownEvidence: z.boolean(),
+      originalTransportResult: OriginalTransportResult.nullable(),
+    }),
+  ])
   .superRefine((row, ctx) => {
     const original = row.prepared
     const { epoch: _epoch, ...binding } = original.context
@@ -56,11 +71,26 @@ const rowSchema = z
     )
       ctx.addIssue({ code: 'custom', message: 'Context mismatch' })
     if (
+      'version' in row &&
+      (original.originalOutcome !== 'pending' ||
+        (row.originalTransportResult !== null &&
+          row.originalTransportResult.recordedAt < original.createdAt))
+    )
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Invalid original handoff result',
+      })
+    if (
       row.receipt &&
       (canonicalize(row.receipt.attempt) !== canonicalize(original.attempt) ||
         row.evidence?.outcome !== 'outcome-unknown' ||
         row.evidence.finished_at === null ||
-        row.receipt.inspected_at < row.evidence.finished_at)
+        row.receipt.inspected_at < row.evidence.finished_at ||
+        !['pending', 'outcome-unknown'].includes(original.originalOutcome) ||
+        ('version' in row &&
+          row.originalTransportResult !== null &&
+          row.originalTransportResult.outcome !== 'outcome-unknown' &&
+          !row.unknownEvidence))
     )
       ctx.addIssue({ code: 'custom', message: 'Receipt mismatch' })
   })
@@ -83,17 +113,48 @@ function samePartition(left: ReplayContext, right: ReplayContext): boolean {
     left.browser_thumbprint === right.browser_thumbprint
   )
 }
+function samePrinter(left: ReplayContext, right: ReplayContext): boolean {
+  return (
+    left.farm_id === right.farm_id && left.printer_key === right.printer_key
+  )
+}
+function mismatchedContext(left: ReplayContext, right: ReplayContext): boolean {
+  return (
+    samePartition(left, right) &&
+    (left.key_id !== right.key_id ||
+      left.epoch !== right.epoch ||
+      (samePrinter(left, right) && !same(left, right)))
+  )
+}
 function resolvedAt(row: Row): number | null {
   if (row.receipt) return row.receipt.inspected_at
+  const result = 'version' in row ? row.originalTransportResult : null
   if (
+    ('version' in row && row.unknownEvidence) ||
     row.prepared.originalOutcome === 'outcome-unknown' ||
-    row.prepared.originalOutcome === 'pending'
+    result?.outcome === 'outcome-unknown' ||
+    row.evidence?.outcome === 'outcome-unknown'
   )
     return null
-  return row.evidence?.outcome !== 'outcome-unknown'
-    ? (row.evidence?.finished_at ?? null)
-    : null
+  if (row.prepared.originalOutcome === 'pending')
+    return result?.recordedAt ?? null
+  return row.evidence?.finished_at ?? null
 }
+export class ReplayAttemptBlockedError extends Error {
+  constructor() {
+    super('Replay attempt blocked by an unresolved attempt')
+  }
+}
+export async function replaySha256(value: string): Promise<string> {
+  const bytes = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(value),
+  )
+  return Array.from(new Uint8Array(bytes), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('')
+}
+const handoffHandle = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 
 /** Inactive storage only: no send callback, command wire or remote authority. */
 export function createReplayAttemptStore(factory?: IDBFactory) {
@@ -126,6 +187,7 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
   async function transact<T>(
     contextInput: ReplayContext,
     update: (rows: Row[], store: IDBObjectStore, context: ReplayContext) => T,
+    liveContext = contextInput,
   ): Promise<T> {
     const context = ReplayContext.parse(contextInput)
     const db = await open()
@@ -136,13 +198,15 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
         })
         const store = tx.objectStore(storeName)
         let result: T
+        let cause: unknown
         const request = store.getAll(undefined, 1001)
-        tx.onabort = () => reject(failure())
+        tx.onabort = () =>
+          reject(cause instanceof ReplayAttemptBlockedError ? cause : failure())
         tx.onerror = () => reject(failure())
         tx.oncomplete = () => resolve(result)
         request.onsuccess = () => {
           try {
-            if (!same(ReplayContext.parse(contextInput), context))
+            if (!same(ReplayContext.parse(liveContext), context))
               throw failure()
             const values: unknown = request.result
             if (!Array.isArray(values) || values.length > 1000) throw failure()
@@ -151,14 +215,14 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
             if (
               rows.some(
                 (row) =>
-                  samePartition(row.prepared.context, context) &&
                   resolvedAt(row) === null &&
-                  !same(row.prepared.context, context),
+                  mismatchedContext(row.prepared.context, context),
               )
             )
               throw failure()
             result = update(rows, store, context)
-          } catch {
+          } catch (error) {
+            cause = error
             tx.abort()
           }
         }
@@ -168,6 +232,105 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
     }
   }
   return {
+    async prepareReplayHandoff(
+      input: ReplayAttempt,
+      now: number,
+    ): Promise<{ handle: string }> {
+      const prepared = ReplayAttempt.parse(input)
+      time.parse(now)
+      if (prepared.originalOutcome !== 'pending' || now < prepared.createdAt)
+        throw failure()
+      const handle = handoffHandle.parse(
+        btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_')
+          .replace(/=+$/, ''),
+      )
+      const handoff_sha256 = await replaySha256(handle)
+      if (
+        prepared.contextCommitment !==
+        (await replaySha256(canonicalize(prepared.context)))
+      )
+        throw failure()
+      const row = parseRow({
+        version: 2,
+        prepared,
+        handoff_sha256,
+        originalTransportResult: null,
+        unknownEvidence: false,
+        evidence: null,
+        receipt: null,
+      })
+      await transact(
+        prepared.context,
+        (rows, store) => {
+          if (
+            rows.some(
+              (old) => old.prepared.attempt.cmd_id === prepared.attempt.cmd_id,
+            )
+          )
+            throw failure()
+          if (
+            rows.some(
+              (old) =>
+                resolvedAt(old) === null &&
+                samePartition(old.prepared.context, prepared.context) &&
+                samePrinter(old.prepared.context, prepared.context),
+            )
+          )
+            throw new ReplayAttemptBlockedError()
+          let count = rows.length
+          for (const old of rows) {
+            const resolved = resolvedAt(old)
+            if (
+              samePartition(old.prepared.context, prepared.context) &&
+              resolved !== null &&
+              now >= resolved + 600_000
+            ) {
+              store.delete(old.prepared.attempt.cmd_id)
+              count--
+            }
+          }
+          if (count >= 1000) throw failure()
+          store.add(row)
+        },
+        input.context,
+      )
+      return { handle }
+    },
+    async recordOriginalTransportResult(input: {
+      context: ReplayContext
+      attempt: ReplayAttemptRef
+      handle: string
+      result: OriginalTransportResult
+    }): Promise<void> {
+      const context = ReplayContext.parse(input.context)
+      const attempt = ReplayAttemptRef.parse(input.attempt)
+      const handle = handoffHandle.parse(input.handle)
+      const result = OriginalTransportResult.parse(input.result)
+      const hash = await replaySha256(handle)
+      await transact(
+        context,
+        (rows, store, capturedContext) => {
+          const row = rows.find(
+            (value) =>
+              same(value.prepared.attempt, attempt) &&
+              same(value.prepared.context, capturedContext),
+          )
+          if (
+            !row ||
+            !('version' in row) ||
+            row.handoff_sha256 !== hash ||
+            (row.originalTransportResult !== null &&
+              !same(row.originalTransportResult, result))
+          )
+            throw failure()
+          if (row.originalTransportResult !== null) return
+          store.put(parseRow({ ...row, originalTransportResult: result }))
+        },
+        input.context,
+      )
+    },
     async persistReplayAttempt(
       input: ReplayAttempt,
       now: number,
@@ -238,7 +401,19 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
           )
         )
           throw failure()
-        store.put(parseRow({ ...row, evidence }))
+        store.put(
+          parseRow({
+            ...row,
+            evidence,
+            ...('version' in row
+              ? {
+                  unknownEvidence:
+                    row.unknownEvidence ||
+                    evidence.outcome === 'outcome-unknown',
+                }
+              : {}),
+          }),
+        )
       })
     },
     /** Accept only an externally authorized exact receipt; this method grants no send permission. */
@@ -266,3 +441,7 @@ export const persistReplayAttempt = inactiveStore.persistReplayAttempt
 export const loadReplayAttempts = inactiveStore.loadReplayAttempts
 export const recordReplayEvidence = inactiveStore.recordReplayEvidence
 export const recordReplayInspection = inactiveStore.recordReplayInspection
+
+export const prepareReplayHandoff = inactiveStore.prepareReplayHandoff
+export const recordOriginalTransportResult =
+  inactiveStore.recordOriginalTransportResult

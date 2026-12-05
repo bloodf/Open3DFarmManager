@@ -110,7 +110,11 @@ const columns = [
             :href="usageReportHref(farmId, option.value)"
             download
           >
-            Uso {{ option.label.toLowerCase() }} (CSV)
+            Uso
+            {{
+              option.value === 'period' ? 'por dia' : option.label.toLowerCase()
+            }}
+            (CSV)
           </a>
         </li>
       </ul>

@@ -234,6 +234,9 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
     try {
       const scope = Scope.safeParse(input.scope)
       if (!scope.success) return { ok: false, reason: 'denied' }
+      const selector = RtcAssignmentRef.safeParse(input.selectedAssignment)
+      if (!selector.success || selector.data.agentId !== scope.data.agentId)
+        return { ok: false, reason: 'denied' }
       const start = signallingClockSample(this.clock)
       const result = await this.authorizeScope(scope.data, true)
       if (!result.ok || result.farmRole === 'viewer')
@@ -261,20 +264,17 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
       )
       if (browser.thumbprint !== actual.browser_thumbprint)
         return { ok: false, reason: 'denied' }
-      const selector = RtcAssignmentRef.safeParse(input.selectedAssignment)
-      const selected = selector.success
-        ? result.assignments.find(
-            (ref) =>
-              ref.assignmentId === selector.data.assignmentId &&
-              ref.agentId === selector.data.agentId &&
-              ref.printerKey === selector.data.printerKey,
-          )
-        : undefined
+      const selected = result.assignments.find(
+        (ref) =>
+          ref.assignmentId === selector.data.assignmentId &&
+          ref.printerKey === selector.data.printerKey,
+      )
       if (!selected) return { ok: false, reason: 'denied' }
       return {
         ok: true,
         farmRole: result.farmRole,
         scope: scope.data,
+        assignments: result.assignments,
         selectedAssignment: selected,
         authority: actual,
         finalObservedAt: result.observedAt,
@@ -449,21 +449,18 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
       !assignments.data.some((row) => row.id === scope.cameraPrinterId)
     )
       return null
+    const refs = assignments.data.map((row) => ({
+      assignmentId: row.id,
+      agentId: row.agent_id,
+      printerKey: row.printer_key,
+    }))
     const assignmentSet = await assignmentSetDigest(
       { farmId: scope.farmId, agentId: scope.agentId },
-      assignments.data.map((row) => ({
-        assignmentId: row.id,
-        agentId: row.agent_id,
-        printerKey: row.printer_key,
-      })),
+      refs,
     )
     return {
       farmRole,
-      assignments: assignments.data.map((row) => ({
-        assignmentId: row.id,
-        agentId: row.agent_id,
-        printerKey: row.printer_key,
-      })),
+      assignments: refs,
       assignment_count: assignmentSet.count,
       assignment_digest: assignmentSet.digest,
       farm_id: scope.farmId,

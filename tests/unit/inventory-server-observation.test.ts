@@ -164,10 +164,10 @@ async function fixture(role = 'operator') {
             id:
               index === 0
                 ? assignmentId
-                : `44444444-4444-4444-8444-${String(index).padStart(12, '0')}`,
+                : `55555555-4444-4444-8444-${String(index).padStart(12, '0')}`,
             farm_id: farmId,
             agent_id: agentId,
-            printer_key: state.printerKey,
+            printer_key: index === 0 ? state.printerKey : `printer-${index}`,
             revoked_at: null,
           }))
     throw new Error(`Unexpected query: ${query}`)
@@ -197,8 +197,9 @@ async function fixture(role = 'operator') {
   }
 }
 
-async function boundFixture(role = 'operator') {
+async function boundFixture(role = 'operator', assignmentCount = 1) {
   const f = await fixture(role)
+  f.state.assignmentCount = assignmentCount
   const bound = await f.reader.authorize(scope)
   if (!bound.ok) throw new Error('Expected initial binding')
   return {
@@ -221,6 +222,7 @@ describe('inactive inventory issuance server observation', () => {
         ok: true,
         farmRole: role,
         scope,
+        assignments: [{ assignmentId, agentId, printerKey: 'printer' }],
         selectedAssignment: { assignmentId, agentId, printerKey: 'printer' },
         authority: f.input.expectedBoundBinding,
         finalObservedAt: 2_000,
@@ -233,6 +235,41 @@ describe('inactive inventory issuance server observation', () => {
       expect(f.committed()).toBe(true)
     },
   )
+
+  it('returns the complete admitted set when selecting a different current printer', async () => {
+    const f = await boundFixture('operator', 2)
+    const selectedAssignment = {
+      assignmentId: '55555555-4444-4444-8444-000000000001',
+      agentId,
+      printerKey: 'printer-1',
+    }
+    const result = await f.reader.observeInventoryIssuance({
+      ...f.input,
+      selectedAssignment,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('Expected observation')
+    expect(result.selectedAssignment).toEqual(selectedAssignment)
+    expect(result.assignments).toEqual([
+      { assignmentId, agentId, printerKey: 'printer' },
+      selectedAssignment,
+    ])
+    expect(result.authority.assignment_count).toBe(2)
+    expect(result.authority.assignment_digest).toBe(
+      (
+        await assignmentSetDigest({ farmId, agentId }, [
+          { assignmentId, agentId, printerKey: 'printer' },
+          selectedAssignment,
+        ])
+      ).digest,
+    )
+    expect(
+      await f.reader.observeInventoryIssuance({
+        ...f.input,
+        selectedAssignment: { ...selectedAssignment, printerKey: 'printer' },
+      }),
+    ).toEqual({ ok: false, reason: 'denied' })
+  })
   it('preserves viewer legacy reads while denying issuance', async () => {
     const f = await boundFixture('viewer')
     expect(await f.reader.observeInventoryIssuance(f.input)).toEqual({

@@ -272,7 +272,7 @@ export function openFixedPhrozenControl(input: {
     },
     async close() {
       stop()
-      await opening
+      await opening?.catch(() => {})
       await adapter?.close()
       await reading
       await Promise.allSettled([...children])

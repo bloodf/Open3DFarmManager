@@ -70,6 +70,64 @@ async function setup(t: TestContext, closeFailure?: RegExp) {
   return { sim, binding, fixed, controller, registry, writer, prepare, revoke }
 }
 
+test('failed Phrozen opening settles before close without preventing a later attempt', async (t) => {
+  const sim = await startPhrozenSimulator(structuredClone(fixture))
+  t.after(sim.close)
+  sim.beginPrint('part.ctb')
+  const scope = {
+    assignment_id: randomUUID(),
+    farm_id: randomUUID(),
+    agent_id: randomUUID(),
+    printer_key: 'revo',
+  }
+  const local = {
+    family: 'phrozen' as const,
+    printerKey: 'revo',
+    origin: `ws://127.0.0.1:${sim.wsPort}`,
+    discoveryPort: sim.udpPort,
+    simulated: true,
+    expect: {
+      id: fixture.Id,
+      board: fixture.Data.MainboardID,
+      model: 'Sonic Mighty Revo 14K',
+      firmware: 'V153',
+    },
+  }
+  const open = (id: string) =>
+    openFixedPhrozenControl({
+      binding: provisionPhrozenPrinter(scope, {
+        ...local,
+        expect: { ...local.expect, id },
+      }),
+      connectionGeneration: 1,
+      clock: { monotonicNow: () => performance.now() },
+      publish() {},
+      signal: new AbortController().signal,
+    })
+  const failed = open('different-id')
+  await assert.rejects(failed.prepare(), /identity mismatch/)
+  await failed.close()
+  const pending = open(fixture.Id)
+  let openingSettled = false
+  const preparing = pending.prepare().finally(() => {
+    openingSettled = true
+  })
+  const rejected = assert.rejects(preparing)
+  await pending.close()
+  assert.equal(openingSettled, true)
+  await rejected
+  const next = open(fixture.Id)
+  try {
+    await next.prepare()
+  } finally {
+    await next.close()
+  }
+  assert.deepEqual(
+    sim.commands.filter((cmd) => [128, 129, 130, 131].includes(cmd)),
+    [],
+  )
+})
+
 test('Phrozen prepared STOP sends the exact SDCP command once at the real guard handoff', async (t) => {
   const s = await setup(t)
   const frames: string[] = []

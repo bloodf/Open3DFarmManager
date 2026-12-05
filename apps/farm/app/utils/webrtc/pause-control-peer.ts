@@ -8,10 +8,15 @@ import {
 import { z } from 'zod'
 import {
   hasSdpLine,
+  RECOVERY_CHANNEL_ANSWER_LINE,
+  RECOVERY_CHANNEL_LABEL,
+  RECOVERY_CHANNEL_OFFER_LINE,
   REFUSAL_MESSAGE_ANSWER_LINE,
   REFUSAL_MESSAGE_OFFER_LINE,
   withSdpLine,
 } from '../../../../../packages/farm-protocol/src/pause-channel.ts'
+import { createRecoveryChannelTransport } from './replay-recovery-transport.ts'
+import type { RecoveryTransport } from '../replay-recovery-controller'
 import {
   CHUNK_SIZE,
   parseOffer,
@@ -121,6 +126,9 @@ export class PauseBrowserPeer {
   #fileReply: ((raw: unknown) => void) | undefined
   #fileReject: (() => void) | undefined
   #channel: RTCDataChannel | undefined
+  #recoveryChannel: RTCDataChannel | undefined
+  #recoveryTransport: RecoveryTransport | undefined
+  #recoveryOptIn = false
   #session: PauseControlSession
   #options: Options
   #expected: Promise<ControlSessionBinding | undefined>
@@ -230,6 +238,31 @@ export class PauseBrowserPeer {
       }
       this.#peer.ondatachannel = (event) => {
         const channel = event.channel
+        // The Connector-created recovery channel, accepted only after our own
+        // answer opted in. Its own close and error end only this channel.
+        if (
+          channel.label === RECOVERY_CHANNEL_LABEL &&
+          this.#recoveryOptIn &&
+          !this.#recoveryChannel &&
+          this.current() &&
+          channel.protocol === '' &&
+          channel.ordered &&
+          channel.maxPacketLifeTime === null &&
+          channel.maxRetransmits === null
+        ) {
+          this.#recoveryChannel = channel
+          this.#recoveryTransport = createRecoveryChannelTransport({
+            channel,
+            transportId: () => this.#binding?.transport_id ?? '',
+            available: () =>
+              this.#recoveryOptIn &&
+              this.#certificateMatched &&
+              !!this.#binding &&
+              this.current() &&
+              this.#session.diagnostics().proofsReady,
+          })
+          return
+        }
         if (
           channel.label === 'file-transfer-v1' &&
           !this.#fileChannel &&
@@ -351,6 +384,15 @@ export class PauseBrowserPeer {
       this.#answer = hasSdpLine(offer, REFUSAL_MESSAGE_OFFER_LINE)
         ? withSdpLine(local.sdp, REFUSAL_MESSAGE_ANSWER_LINE)
         : local.sdp
+      // The same opted-in pair for the recovery channel. Opt-in is recorded
+      // from the transmitted answer, so a line the size limit dropped, or an
+      // offer that never carried it, leaves the channel unaccepted.
+      if (hasSdpLine(offer, RECOVERY_CHANNEL_OFFER_LINE))
+        this.#answer = withSdpLine(this.#answer, RECOVERY_CHANNEL_ANSWER_LINE)
+      this.#recoveryOptIn = hasSdpLine(
+        this.#answer,
+        RECOVERY_CHANNEL_ANSWER_LINE,
+      )
       this.start()
       return this.#answer
     } catch (error) {
@@ -595,6 +637,17 @@ export class PauseBrowserPeer {
       channel.close()
     }
   }
+  /**
+   * The recovery transport of the current mutually opted-in peer, or
+   * `undefined` when there is no accepted channel. Returning it grants nothing:
+   * every request still carries the parent's fresh verified control facts.
+   */
+  recoveryTransport(): RecoveryTransport | undefined {
+    const transport = this.#recoveryTransport
+    if (!this.current() || !transport || !transport.negotiated())
+      return undefined
+    return transport
+  }
   close(reason = 'closed'): void {
     if (this.#terminal) return
     this.#terminal = reason.slice(0, 64) || 'closed'
@@ -612,6 +665,14 @@ export class PauseBrowserPeer {
           this.#channel.onerror = null
         }
       },
+      () => {
+        if (this.#recoveryChannel) {
+          this.#recoveryChannel.onmessage = null
+          this.#recoveryChannel.onclose = null
+          this.#recoveryChannel.onerror = null
+        }
+      },
+      () => this.#recoveryChannel?.close(),
       () => this.#fileChannel?.close(),
       () => this.#channel?.close(),
       () => {

@@ -8,13 +8,15 @@ import type { IntegrationPrincipal } from '../../../../../utils/integration-auth
 export default defineEventHandler(async (event) => {
   const headers = event.res.headers
   try {
+    const auth = integrationAuthRuntime()
     return await readIntegrationApiQuery({
+      auth,
       request: event.req,
       headers,
       principal: event.context.integrationAuth as IntegrationPrincipal,
       printerId: event.context.params?.id ?? '',
       kind: 'macros',
-      store: integrationAuthRuntime().store,
+      store: auth.store,
       inbox: signallingRuntime(),
     })
   } catch {

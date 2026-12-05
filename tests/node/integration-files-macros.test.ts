@@ -1,3 +1,5 @@
+import { IntegrationAuth } from '../../apps/farm/server/utils/integration-auth.ts'
+import { hashClientSecret } from '../../apps/farm/server/services/integration-apps.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -31,82 +33,112 @@ function fixture(
   const scope = apiQueryScopes[kind]
   let calls = 0
   let replyError: 'connector-timeout' | 'connector-unavailable' | undefined
-  const input: Omit<Parameters<typeof readIntegrationApiQuery>[0], 'request'> =
+  const input: Omit<
+    Parameters<typeof readIntegrationApiQuery>[0],
+    'request' | 'auth'
+  > = {
+    headers: { 'ratelimit-remaining': '40' },
+    principal: {
+      appId: 'app',
+      scopes: [scope],
+      grants: [
+        {
+          id: 'grant',
+          appId: 'app',
+          farmId,
+          printerAssignmentId: printerId,
+          scopes: [scope],
+          requiresApproval: false,
+          createdAt: 0,
+          disabledAt: null,
+          disabledReason: null,
+        },
+      ],
+    },
+    printerId,
+    kind,
+    store: {
+      async readPrinter(id) {
+        return {
+          id,
+          farmId,
+          agentId,
+          printerKey: 'printer',
+          sandbox: true,
+          state: null,
+          observedAt: null,
+        }
+      },
+    },
+    inbox: {
+      async queryAgentInbox(farm, agent, query, signal) {
+        calls++
+        assert.equal(farm, farmId)
+        assert.equal(agent, agentId)
+        assert.ok('assignment_id' in query)
+        assert.equal(query.assignment_id, printerId)
+        if (replyError) return { kind: 'error', error: replyError }
+        const delivered = decodeSignallingServerFrame(
+          encodeSignallingServerFrame({
+            v: 1,
+            t: 'connector.api-query',
+            request_id: otherPrinterId,
+            ...query,
+          }),
+        )
+        assert.equal(delivered.t, 'connector.api-query')
+        const response = await answerApiQuery(
+          delivered,
+          async () => source,
+          signal!,
+        )
+        const reply = decodeSignallingClientFrame(
+          encodeSignallingClientFrame(response),
+        )
+        assert.equal(reply.t, 'connector.api-query-result')
+        assert.equal(reply.request_id, otherPrinterId)
+        return ApiQueryResult.parse(JSON.parse(reply.wire))
+      },
+    },
+  }
+  const authorityGrants = input.principal.grants.slice()
+  const auth = new IntegrationAuth(
     {
-      headers: { 'ratelimit-remaining': '40' },
-      principal: {
-        appId: 'app',
-        scopes: [scope],
-        grants: [
-          {
-            id: 'grant',
-            appId: 'app',
-            farmId,
-            printerAssignmentId: printerId,
-            scopes: [scope],
-            requiresApproval: false,
-            createdAt: 0,
-            disabledAt: null,
-            disabledReason: null,
-          },
-        ],
+      ...input.store,
+      async findActiveCredential() {
+        return {
+          id: 'credential',
+          appId: 'app',
+          clientId: 'client',
+          secretHash: hashClientSecret('secret'),
+          createdAt: 0,
+          revokedAt: null,
+        }
       },
-      printerId,
-      kind,
-      store: {
-        async readPrinter(id) {
-          return {
-            id,
-            farmId,
-            agentId,
-            printerKey: 'printer',
-            sandbox: true,
-            state: null,
-            observedAt: null,
-          }
-        },
+      async effectiveGrants() {
+        return authorityGrants
       },
-      inbox: {
-        async queryAgentInbox(farm, agent, query, signal) {
-          calls++
-          assert.equal(farm, farmId)
-          assert.equal(agent, agentId)
-          assert.ok('assignment_id' in query)
-          assert.equal(query.assignment_id, printerId)
-          if (replyError) return { kind: 'error', error: replyError }
-          const delivered = decodeSignallingServerFrame(
-            encodeSignallingServerFrame({
-              v: 1,
-              t: 'connector.api-query',
-              request_id: otherPrinterId,
-              ...query,
-            }),
-          )
-          assert.equal(delivered.t, 'connector.api-query')
-          const response = await answerApiQuery(
-            delivered,
-            async () => source,
-            signal!,
-          )
-          const reply = decodeSignallingClientFrame(
-            encodeSignallingClientFrame(response),
-          )
-          assert.equal(reply.t, 'connector.api-query-result')
-          assert.equal(reply.request_id, otherPrinterId)
-          return ApiQueryResult.parse(JSON.parse(reply.wire))
-        },
+      async activePrinterFarm() {
+        return farmId
       },
-    }
+    },
+    { key: Buffer.alloc(32, 1), ttl: 60 },
+  )
   return {
     input,
     calls: () => calls,
-    request: (query = '') =>
-      readIntegrationApiQuery({
+    request: async (query = '') => {
+      const issued = await auth.issue('client', 'secret', undefined)
+      assert.ok(typeof issued !== 'string')
+      return readIntegrationApiQuery({
+        auth,
         ...input,
         request: new Request(
           `https://example.test/printers/${input.printerId}/${input.kind}${query}`,
+          { headers: { authorization: `Bearer ${issued.access_token}` } },
         ),
-      }),
+      })
+    },
     failWith(error: typeof replyError) {
       replyError = error
     },

@@ -4,7 +4,7 @@ import { isIPv4 } from 'node:net'
 import { isSupportedSdcpModel, type SdcpIdentity } from '../discovery/sdcp.ts'
 
 export type SdcpStatus = {
-  state: 'idle' | 'printing' | 'paused' | 'error'
+  state: 'idle' | 'printing' | 'paused' | 'error' | 'unknown'
   currentLayer?: number
   totalLayer?: number
   progress?: number
@@ -87,6 +87,12 @@ export function connectSdcp(
         info.ErrorNumber < 0
       )
         return
+      // `CurrentStatus` names the machine activity; `PrintInfo.Status` only
+      // refines a print task and never overrides it. Per cbd-tech/SDCP-Smart-
+      // Device-Control-Protocol-V3.0.0 @ f977215, "Machine Status Description":
+      // 0 idle, 1 print task, 2 transfer, 3 exposure test, 4 self-check. Only
+      // an all-zero machine is idle; 2..4 occupy the printer without a job, so
+      // they stay `unknown`, which permits no command and confirms none.
       const state =
         info.ErrorNumber > 0
           ? 'error'
@@ -94,7 +100,9 @@ export function connectSdcp(
             ? info.Status === 6
               ? 'paused'
               : 'printing'
-            : 'idle'
+            : current.every((v: unknown) => v === 0)
+              ? 'idle'
+              : 'unknown'
       const layer = info.CurrentLayer,
         total = info.TotalLayer
       const validLayers =

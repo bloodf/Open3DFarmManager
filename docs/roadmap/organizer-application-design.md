@@ -41,11 +41,8 @@ else if (await confirmDrawn(preview.proposal.items)) {
 // shared, from a synthetic unit test (no server)
 const verified = await verifySource(bufferSource(bytes), sha256Hex(bytes))
 assert(verified.ok)
-const planned = await planArrangement(verified.source, {
-  plate: 2,
-  spacingMm: 6,
-  quarterTurns: true,
-})
+const choices: ArrangeChoices = { plate: 2, spacingMm: 6, quarterTurns: true }
+const planned = await planArrangement(verified.source, choices)
 assert(planned.ok)
 const built = await buildArrangement(
   verified.source,

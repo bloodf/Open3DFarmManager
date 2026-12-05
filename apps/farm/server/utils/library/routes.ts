@@ -17,6 +17,10 @@ import {
   ITEM_METADATA_JSON_LIMITS,
   itemMetadataPatchSchema,
 } from './item-metadata.ts'
+import {
+  organizerPreview,
+  readOrganizerPreviewBody,
+} from './organizer-preview-route.ts'
 import { libraryRuntime } from './runtime.ts'
 import {
   DEFAULT_TAG_SUGGESTION_LIMIT,
@@ -102,6 +106,7 @@ export type LibraryOperation =
   | 'versions'
   | 'settings'
   | 'settings-update'
+  | 'organize-preview'
 
 const METHOD: Record<LibraryOperation, string> = {
   'item-metadata': 'GET',
@@ -117,6 +122,7 @@ const METHOD: Record<LibraryOperation, string> = {
   versions: 'GET',
   settings: 'GET',
   'settings-update': 'PUT',
+  'organize-preview': 'POST',
 }
 const MUTATIONS: LibraryOperation[] = [
   'replay-request',
@@ -125,6 +131,11 @@ const MUTATIONS: LibraryOperation[] = [
   'settings-update',
   'item-metadata-update',
 ]
+/**
+ * The preview is a read, but a POST that spends a bounded server resource:
+ * it keeps the mutation origin and encoding boundary.
+ */
+const ORIGIN_CHECKED: LibraryOperation[] = [...MUTATIONS, 'organize-preview']
 
 const invalid = (message = 'Solicitação inválida.') =>
   createError({ status: 400, message })
@@ -341,7 +352,7 @@ function boundary(
 ) {
   if (event.req.method !== METHOD[op])
     throw createError({ status: 405, message: 'Método não permitido.' })
-  if (!MUTATIONS.includes(op)) return
+  if (!ORIGIN_CHECKED.includes(op)) return
   if (!checkMutationOrigin(event.req.headers.get('origin'), origin).ok)
     throw createError({
       status: 403,
@@ -543,7 +554,10 @@ export async function libraryRoutes(
   event.res.headers.set('Vary', 'Cookie')
   const mutation = MUTATIONS.includes(operation)
   const needsVersion =
-    operation === 'get' || operation === 'thumbnail' || operation === 'delete'
+    operation === 'get' ||
+    operation === 'thumbnail' ||
+    operation === 'delete' ||
+    operation === 'organize-preview'
   if (
     !inventoryUuid.test(target.farmId) ||
     (needsVersion &&
@@ -720,6 +734,23 @@ export async function libraryRoutes(
     })
     if (!result.ok) return failure(result.reason, true)
     return { deleted: true, deletedAt: result.deletedAt }
+  }
+
+  if (operation === 'organize-preview') {
+    // Untrusted input fails before the store and before any blob work.
+    const body = await readOrganizerPreviewBody(event.req)
+    const selected = await runtime.store.getVersion({
+      ...authority,
+      versionId: target.versionId!,
+    })
+    // A read: a farm this account is not in stays unknown.
+    if (!selected.ok) return failure(selected.reason, false)
+    return organizerPreview({
+      signal: event.req.signal,
+      blobs: runtime.blobs,
+      version: selected.version,
+      body,
+    })
   }
 
   const result = await runtime.store.getVersion({

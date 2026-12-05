@@ -119,12 +119,17 @@ export const SOURCE_DRY_MAX_MINUTES = 1440
  */
 export function setDryPayload(
   aceIds: readonly number[],
-  targetTemp?: number,
-  durationMinutes?: number,
+  targetTemp?: number | null,
+  durationMinutes?: number | null,
 ): Json | undefined {
-  if (aceIds.length === 0 || !aceIds.every(isAceUnitId)) return undefined
+  if (
+    !Array.isArray(aceIds) ||
+    aceIds.length === 0 ||
+    !aceIds.every(isAceUnitId)
+  )
+    return undefined
   let status: Json
-  if (targetTemp === undefined && durationMinutes === undefined) {
+  if (targetTemp == null && durationMinutes == null) {
     status = { status: 0 }
   } else {
     if (

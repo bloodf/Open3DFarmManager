@@ -5,6 +5,7 @@ import {
   MAX_CONFIRMED_SPOOL_BYTES,
   readConfirmedSpools,
   removeConfirmedSpool,
+  replaceConfirmedSpool,
   saveConfirmedSpool,
   type SpoolStorage,
 } from '../../apps/farm/app/utils/confirmed-spool-storage.ts'
@@ -30,9 +31,153 @@ class Memory implements SpoolStorage {
 }
 const legacyKey = `openfarm.active-spool.${a.farmId}.${a.printerKey}`
 const binding = { spoolId: 11, serviceId: s1 }
-const envelope = { version: 2, ...a, slots: { [slot]: binding } }
+const envelope = {
+  version: 2,
+  ...a,
+  slots: { [slot]: binding },
+  unconfirmed: {},
+}
 
 describe('confirmed spool storage', () => {
+  it('explicitly replaces reassigned and malformed records with only the target', () => {
+    const storage = new Memory()
+    const scope = { ...a, assignmentId: b.farmId, agentId: b.farmId }
+    storage.setItem(confirmedSpoolStorageKey(a), JSON.stringify(envelope))
+    expect(saveConfirmedSpool(storage, scope, slot, binding)).toEqual({
+      kind: 'failure',
+      reason: 'scope',
+    })
+    expect(removeConfirmedSpool(storage, scope, slot)).toEqual({
+      kind: 'failure',
+      reason: 'scope',
+    })
+    expect(replaceConfirmedSpool(storage, scope, 'target', binding)).toEqual({
+      kind: 'saved',
+      envelope: {
+        version: 2,
+        ...scope,
+        slots: { target: binding },
+        unconfirmed: {},
+      },
+    })
+    for (const key of [confirmedSpoolStorageKey(a), legacyKey]) {
+      const broken = new Memory()
+      broken.setItem(key, key === legacyKey ? '{"x":0}' : '{bad')
+      expect(saveConfirmedSpool(broken, a, slot, binding)).toEqual({
+        kind: 'failure',
+        reason: 'data',
+      })
+      expect(removeConfirmedSpool(broken, a, slot)).toEqual({
+        kind: 'failure',
+        reason: 'data',
+      })
+      expect(replaceConfirmedSpool(broken, a, slot, binding)).toEqual({
+        kind: 'saved',
+        envelope,
+      })
+    }
+  })
+  it('preserves pending legacy selections across reload and never imports legacy again', () => {
+    const storage = new Memory()
+    storage.setItem(legacyKey, '{"x":11,"y":12}')
+    expect(saveConfirmedSpool(storage, a, 'x', binding)).toEqual({
+      kind: 'saved',
+      envelope: { ...envelope, slots: { x: binding }, unconfirmed: { y: 12 } },
+    })
+    expect(readConfirmedSpools(storage, a)).toEqual({
+      kind: 'confirmed',
+      envelope: { ...envelope, slots: { x: binding }, unconfirmed: { y: 12 } },
+    })
+    expect(removeConfirmedSpool(storage, a, 'y').kind).toBe('saved')
+    expect(readConfirmedSpools(storage, a)).toEqual({
+      kind: 'confirmed',
+      envelope: { ...envelope, slots: { x: binding }, unconfirmed: {} },
+    })
+    storage.setItem(
+      confirmedSpoolStorageKey(a),
+      JSON.stringify({ version: 2, ...a, slots: {} }),
+    )
+    expect(readConfirmedSpools(storage, a)).toEqual({
+      kind: 'confirmed',
+      envelope: { ...envelope, slots: {}, unconfirmed: {} },
+    })
+  })
+  it('rejects prototype keys before parsing but preserves constructor literally', () => {
+    const storage = new Memory()
+    for (const operation of [saveConfirmedSpool, replaceConfirmedSpool]) {
+      expect(operation(storage, a, '__proto__', binding)).toEqual({
+        kind: 'failure',
+        reason: 'data',
+      })
+    }
+    expect(removeConfirmedSpool(storage, a, '__proto__')).toEqual({
+      kind: 'failure',
+      reason: 'data',
+    })
+    for (const field of ['slots', 'unconfirmed']) {
+      storage.setItem(
+        confirmedSpoolStorageKey(a),
+        JSON.stringify({
+          ...envelope,
+          [field]: JSON.parse('{"__proto__":11}'),
+        }),
+      )
+      expect(readConfirmedSpools(storage, a)).toEqual({
+        kind: 'invalid',
+        reason: 'data',
+      })
+    }
+    const legacy = new Memory()
+    legacy.setItem(legacyKey, '{"__proto__":11}')
+    expect(readConfirmedSpools(legacy, a)).toEqual({
+      kind: 'invalid',
+      reason: 'data',
+    })
+    expect(replaceConfirmedSpool(storage, a, 'constructor', binding)).toEqual({
+      kind: 'saved',
+      envelope: { ...envelope, slots: { constructor: binding } },
+    })
+    expect(readConfirmedSpools(storage, a)).toEqual({
+      kind: 'confirmed',
+      envelope: { ...envelope, slots: { constructor: binding } },
+    })
+  })
+
+  it('bounds and validates the unconfirmed map independently', () => {
+    const storage = new Memory()
+    for (const unconfirmed of [
+      { x: 0 },
+      { x: { spoolId: 11, serviceId: s1 } },
+      Object.fromEntries(Array.from({ length: 18 }, (_, i) => [String(i), 11])),
+    ]) {
+      storage.setItem(
+        confirmedSpoolStorageKey(a),
+        JSON.stringify({ ...envelope, unconfirmed }),
+      )
+      expect(readConfirmedSpools(storage, a)).toEqual({
+        kind: 'invalid',
+        reason: 'data',
+      })
+      expect(saveConfirmedSpool(storage, a, slot, binding)).toEqual({
+        kind: 'failure',
+        reason: 'data',
+      })
+      expect(removeConfirmedSpool(storage, a, slot)).toEqual({
+        kind: 'failure',
+        reason: 'data',
+      })
+    }
+    const legacy = new Memory()
+    legacy.setItem(legacyKey, '{"constructor":12}')
+    expect(saveConfirmedSpool(legacy, a, slot, binding)).toEqual({
+      kind: 'saved',
+      envelope: { ...envelope, unconfirmed: { constructor: 12 } },
+    })
+    expect(readConfirmedSpools(legacy, a)).toEqual({
+      kind: 'confirmed',
+      envelope: { ...envelope, unconfirmed: { constructor: 12 } },
+    })
+  })
   it('distinguishes missing, legacy and authoritative empty v2 without touching legacy', () => {
     const storage = new Memory()
     expect(readConfirmedSpools(storage, a)).toEqual({ kind: 'absent' })
@@ -44,11 +189,11 @@ describe('confirmed spool storage', () => {
     })
     expect(removeConfirmedSpool(storage, a, slot)).toEqual({
       kind: 'saved',
-      envelope: { ...envelope, slots: {} },
+      envelope: { ...envelope, slots: {}, unconfirmed: { other: 12 } },
     })
     expect(readConfirmedSpools(storage, a)).toEqual({
       kind: 'confirmed',
-      envelope: { ...envelope, slots: {} },
+      envelope: { ...envelope, slots: {}, unconfirmed: { other: 12 } },
     })
     expect(storage.getItem(legacyKey)).toBe(legacy)
   })
@@ -188,6 +333,10 @@ describe('confirmed spool storage', () => {
         throw Error('denied')
       },
     }
+    expect(replaceConfirmedSpool(deniedWrite, a, slot, binding)).toEqual({
+      kind: 'failure',
+      reason: 'write',
+    })
     expect(saveConfirmedSpool(deniedWrite, a, slot, binding)).toEqual({
       kind: 'failure',
       reason: 'write',

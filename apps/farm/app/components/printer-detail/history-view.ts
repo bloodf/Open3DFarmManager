@@ -4,7 +4,10 @@ import {
   formatDuration,
   formatNumber,
 } from '../../utils/ui-format.ts'
-import type { JobHistoryItem } from '../../utils/job-history-view.ts'
+import {
+  recordedFilamentText,
+  type JobHistoryItem,
+} from '../../utils/job-history-view.ts'
 
 /** One `server.history.list` job as the detail `history` query returns it. */
 export type PrinterHistoryJob = {
@@ -38,6 +41,7 @@ export type HistoryRow = {
   endedAtMs: number
   ended: string
   duration: string
+  filament: string
   source: HistorySource
   sourceLabel: string
   /** Library version of the linked OpenFarm job; replay needs it. */
@@ -143,6 +147,9 @@ export function mergeHistory(
       endedAtMs: end ?? 0,
       ended: endedText(running ? undefined : end),
       duration: durationText(job.durationSeconds),
+      filament: best
+        ? recordedFilamentText(best.filamentUsage)
+        : 'Sem registro no OpenFarm',
       source: best ? 'both' : 'moonraker',
       sourceLabel: sourceLabels[best ? 'both' : 'moonraker'],
       ...(best?.librarySha256 ? { librarySha256: best.librarySha256 } : {}),
@@ -162,6 +169,7 @@ export function mergeHistory(
       duration: durationText(
         job.printDurationSeconds ?? job.totalDurationSeconds,
       ),
+      filament: recordedFilamentText(job.filamentUsage),
       source: 'openfarm',
       sourceLabel: sourceLabels.openfarm,
       ...(job.librarySha256 ? { librarySha256: job.librarySha256 } : {}),

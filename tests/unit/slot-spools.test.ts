@@ -72,13 +72,33 @@ const input = {
   inventory: [stock('other-connector', 70), stock('connector-fixture', 0)],
 }
 
-it('uses the same Connector and exact assigned spool, including zero', () => {
+it('keeps numeric assignments display-only and preserves the printer level', () => {
   const spools = activeSlotSpools(input)
   expect(spools).toMatchObject([
-    { slot: 'ams:0:0', spoolId: 11, remainingPercent: 0 },
+    { slot: 'ams:0:0', spoolId: 11 },
     { slot: 'ams:0:1', spoolId: 12 },
   ])
-  expect(spools[1]?.remainingPercent).toBeUndefined()
+  expect(spools).toEqual([
+    {
+      slot: 'ams:0:0',
+      spoolId: 11,
+      name: undefined,
+      material: undefined,
+      colorHex: undefined,
+      remainingPercent: undefined,
+    },
+    {
+      slot: 'ams:0:1',
+      spoolId: 12,
+      name: undefined,
+      material: undefined,
+      colorHex: undefined,
+      remainingPercent: undefined,
+    },
+  ])
+  expect(
+    liveReplayInfo(row, { kind: 'loading' }, false, now, spools).materials,
+  ).toEqual([{ slot: 'ams:0:0', remainingPercent: 90 }])
 })
 
 it('drops the Spoolman level when the mirror is stale or from another Connector', () => {
@@ -119,7 +139,31 @@ it('keeps replay grams unknown without a service-scoped slot assignment', () => 
       candidate.now,
       spools,
     )
-    expect(spools[0]).not.toHaveProperty('remainingGrams')
+    if (candidate.now.mono === 70_000) {
+      expect(spools).toEqual([])
+      expect(info.stale).toBe(true)
+    } else {
+      expect(spools).toEqual([
+        {
+          slot: 'ams:0:0',
+          spoolId: 11,
+          name: undefined,
+          material: undefined,
+          colorHex: undefined,
+          remainingPercent: undefined,
+        },
+        {
+          slot: 'ams:0:1',
+          spoolId: 12,
+          name: undefined,
+          material: undefined,
+          colorHex: undefined,
+          remainingPercent: undefined,
+        },
+      ])
+      expect(spools[0]).not.toHaveProperty('remainingGrams')
+    }
+    expect(info.materials).toEqual([{ slot: 'ams:0:0', remainingPercent: 90 }])
     expect(info.materials[0]).not.toHaveProperty('spoolmanRemainingGrams')
   }
 })
@@ -166,6 +210,30 @@ it('projects only the current confirmed amount, preserving zero and signed data'
   expect(activeSlotSpools(candidate)[0]?.remainingGrams).toBe(500)
   candidate.inventory[0]!.inventory!.spools[0]!.remainingGrams = 0
   expect(activeSlotSpools(candidate)[0]?.remainingGrams).toBe(0)
+  candidate.inventory[0]!.inventory!.spools[0]!.remainingPercent = 0
+  const zero = activeSlotSpools(candidate)
+  expect(zero).toEqual([
+    {
+      slot: 'ams:0:0',
+      spoolId: 11,
+      name: 'PLA',
+      material: 'PLA',
+      colorHex: 'e04030',
+      remainingPercent: 0,
+      remainingGrams: 0,
+    },
+  ])
+  expect(
+    liveReplayInfo(scopedRow, { kind: 'loading' }, false, now, zero).materials,
+  ).toEqual([
+    {
+      slot: 'ams:0:0',
+      remainingPercent: 90,
+      spoolmanRemainingPercent: 0,
+      spoolmanRemainingGrams: 0,
+      spoolmanColorHex: 'e04030',
+    },
+  ])
   candidate.inventory[0]!.inventory!.spools[0]!.remainingGrams = -1
   expect(activeSlotSpools(candidate)[0]?.remainingGrams).toBe(-1)
   expect(
@@ -202,11 +270,22 @@ it('rejects changed farm, assignment, agent or service identity', () => {
     },
     { ...candidate, inventory: [changedService] },
   ])
-    expect(
-      activeSlotSpools(changed).every(
-        (spool) => !Object.hasOwn(spool, 'remainingGrams'),
-      ),
-    ).toBe(true)
+    expect(activeSlotSpools(changed)).toEqual(
+      changed.farmId !== scope.farmId ||
+        changed.row.assignment.assignmentId !== scope.assignmentId ||
+        changed.row.assignment.agentId !== scope.agentId
+        ? []
+        : [
+            {
+              slot: 'ams:0:0',
+              spoolId: 11,
+              name: undefined,
+              material: undefined,
+              colorHex: undefined,
+              remainingPercent: undefined,
+            },
+          ],
+    )
 })
 
 it('keeps amounts unknown for unavailable or ambiguous evidence', () => {
@@ -232,8 +311,41 @@ it('keeps amounts unknown for unavailable or ambiguous evidence', () => {
       inventory: [item],
     })),
     { ...storedInput(), inventory: [scopedStock(), scopedStock()] },
-  ])
-    expect(activeSlotSpools(candidate)[0]).not.toHaveProperty('remainingGrams')
+  ]) {
+    const spools = activeSlotSpools(candidate)
+    if (candidate.now.mono === 70_000) {
+      expect(spools).toEqual([])
+    } else {
+      expect(spools).toEqual([
+        {
+          slot: 'ams:0:0',
+          spoolId: 11,
+          name: candidate.inventory[0] === nullAmount ? 'PLA' : undefined,
+          material: candidate.inventory[0] === nullAmount ? 'PLA' : undefined,
+          colorHex:
+            candidate.inventory[0] === nullAmount ? 'e04030' : undefined,
+          remainingPercent: undefined,
+        },
+      ])
+      expect(spools[0]).not.toHaveProperty('remainingGrams')
+    }
+    const info = liveReplayInfo(
+      scopedRow,
+      { kind: 'loading' },
+      false,
+      candidate.now,
+      spools,
+    )
+    expect(info.materials).toEqual([
+      {
+        slot: 'ams:0:0',
+        remainingPercent: 90,
+        ...(candidate.inventory[0] === nullAmount
+          ? { spoolmanColorHex: 'e04030' }
+          : {}),
+      },
+    ])
+  }
 })
 
 it('treats invalid and empty v2 as authoritative and suppresses Moonraker management', () => {

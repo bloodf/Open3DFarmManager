@@ -6,13 +6,13 @@ Tracking: [#1136](https://github.com/bloodf/Open3DFarmManager/issues/1136). Pare
 
 The OpenFarm job history already persists and returns filament usage, but no caller presents it.
 
-| Layer | Current behavior (pinned to this worktree's source) |
-| --- | --- |
-| Connector telemetry | `packages/farm-protocol/src/state.ts` defines `FilamentUsage` as `{ tool, millimetres?, grams? }`. |
-| Farm record | `apps/farm/server/services/job-history-core.ts` `jobsFromEvents` copies `lastJob.filamentUsage`, or falls back to `filamentUsedMillimetres` as `{ tool: 'unknown', millimetres }`, into `JobRecord.filamentUsage`. |
-| Storage and API | `apps/farm/server/storage/job-history-store.ts` persists `filament_usage` and returns `filamentUsage` on each `JobHistoryRow` when non-empty. `apps/farm/server/services/job-history.ts` passes `jobs` through unchanged. |
-| Client type | `apps/farm/app/utils/job-history-view.ts` `JobHistoryItem` has no `filamentUsage` field, so the value is dropped at the client boundary. |
-| Presentation | `jobHistoryRow` (used by `apps/farm/app/pages/historico.vue`) and `mergeHistory` (used by `apps/farm/app/components/printer-detail/HistoryPanel.vue` through `history-view.ts`) do not emit any filament field. The printer-level "Filamento" total in `HistoryPanel.vue` comes from the Moonraker `totals` query, not from job rows. |
+| Layer               | Current behavior (pinned to this worktree's source)                                                                                                                                                                                                                                                                                   |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Connector telemetry | `packages/farm-protocol/src/state.ts` defines `FilamentUsage` as `{ tool, millimetres?, grams? }`.                                                                                                                                                                                                                                    |
+| Farm record         | `apps/farm/server/services/job-history-core.ts` `jobsFromEvents` copies `lastJob.filamentUsage`, or falls back to `filamentUsedMillimetres` as `{ tool: 'unknown', millimetres }`, into `JobRecord.filamentUsage`.                                                                                                                    |
+| Storage and API     | `apps/farm/server/storage/job-history-store.ts` persists `filament_usage` and returns `filamentUsage` on each `JobHistoryRow` when non-empty. `apps/farm/server/services/job-history.ts` passes `jobs` through unchanged.                                                                                                             |
+| Client type         | `apps/farm/app/utils/job-history-view.ts` `JobHistoryItem` has no `filamentUsage` field, so the value is dropped at the client boundary.                                                                                                                                                                                              |
+| Presentation        | `jobHistoryRow` (used by `apps/farm/app/pages/historico.vue`) and `mergeHistory` (used by `apps/farm/app/components/printer-detail/HistoryPanel.vue` through `history-view.ts`) do not emit any filament field. The printer-level "Filamento" total in `HistoryPanel.vue` comes from the Moonraker `totals` query, not from job rows. |
 
 The gap is a missing projection and a missing caller, not an inferred lifecycle state. The value is taken from the printer's own `lastJob` snapshot for a finished job, so it is not a completion signal, a spool booking, or a material-use acknowledgement.
 

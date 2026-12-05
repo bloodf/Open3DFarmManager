@@ -122,7 +122,11 @@ export function setDryPayload(
   targetTemp?: number | null,
   durationMinutes?: number | null,
 ): Json | undefined {
-  if (!Array.isArray(aceIds) || aceIds.length === 0 || !aceIds.every(isAceUnitId))
+  if (
+    !Array.isArray(aceIds) ||
+    aceIds.length === 0 ||
+    !aceIds.every(isAceUnitId)
+  )
     return undefined
   let status: Json
   if (targetTemp == null && durationMinutes == null) {

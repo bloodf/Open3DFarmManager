@@ -533,9 +533,10 @@ export function createPauseDispatcher(config: {
       }
       if (degraded)
         return Promise.resolve({ kind: 'rejected', reason: 'storage' })
+      const originalWire = input.wire
       let command: SignedCommandV2
       try {
-        command = decodeCommandV2(input.wire)
+        command = decodeCommandV2(originalWire)
       } catch {
         return Promise.resolve({ kind: 'rejected', reason: 'invalid-command' })
       }
@@ -1027,6 +1028,19 @@ export function createPauseDispatcher(config: {
             claiming = true
             claim = claimCommand(journal, {
               command,
+              // cap is issuer-signed and matched to the live admission binding, not a browser assertion.
+              ...(command.action === 'start_library_print' &&
+              capability &&
+              typeof originalWire === 'string'
+                ? {
+                    originalBrowser: {
+                      origin: capability.origin,
+                      browser_thumbprint: capability.browser_thumbprint,
+                      control_binding_sha256: capability.control_binding_sha256,
+                      wire: originalWire,
+                    },
+                  }
+                : {}),
               printerKey: mapping.printer_key,
               wireSha256: createHash('sha256')
                 .update(encodeCommandV2(command))

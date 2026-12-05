@@ -4,7 +4,7 @@ import { readBoundedMeshResponse } from '../../apps/farm/app/utils/library-mesh-
 const limit = 1_048_576
 const signal = () => new AbortController().signal
 
-function streamResponse(chunks: Uint8Array[], headers?: HeadersInit) {
+function streamResponse(chunks: Uint8Array[]) {
   return new Response(
     new ReadableStream<Uint8Array>({
       start(controller) {
@@ -12,7 +12,6 @@ function streamResponse(chunks: Uint8Array[], headers?: HeadersInit) {
         controller.close()
       },
     }),
-    { headers },
   )
 }
 

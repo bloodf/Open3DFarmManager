@@ -1,6 +1,6 @@
 # Revisão da autoridade HTTP da prévia da biblioteca
 
-Cabeça examinada: `e1aa8e777c0ae1583c0e6c141f9466a519952321`, da referência `orq/tpjl65/integrate-library-organizer-preview-api-a1-l2`. A leitura e os probes usaram uma extração desse objeto Git, sem depender do gate nativo. Os oito arquivos de produção examinados tiveram seus blobs comparados com a extração e com a base local `914d26de568a6bca86f4e862418ef4173f54b1a6`: todos coincidiram.
+Cabeça examinada: `e1aa8e777c0ae1583c0e6c141f9466a519952321`. A leitura e os probes usaram uma extração desse objeto Git, sem depender do gate nativo. Os oito arquivos de produção examinados tiveram seus blobs comparados com a extração e com a base local `914d26de568a6bca86f4e862418ef4173f54b1a6`: todos coincidiram.
 
 Esta revisão substitui o relatório do alvo abandonado. O P1 anterior de API ausente descrevia somente o starter e não constitui achado desta implementação. A rota existe e foi chamada pelos probes. Não foi demonstrado achado P1, P2 ou P3 no escopo examinado; isso não aprova uma cabeça futura nem substitui os gates pendentes.
 

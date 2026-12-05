@@ -6,7 +6,7 @@ Scope: read-only Integration API v1 behavior for Klipper/Moonraker job history a
 
 | Item                     | Revision                                                                                                                           |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| OpenFarm worktree base   | `51fcc4fb` (branch `orq/tpjl65/scope-next-klipper-read-api-a1`)                                                                    |
+| OpenFarm base            | `51fcc4fbf7136f8c4ca8911aad5a7a17bc600cfa`                                                                                         |
 | Moonraker documentation  | `Arksine/moonraker@73e8d797660c157ba5740820bef4238c5537e731` (`docs/external_api/file_manager.md`, `docs/external_api/history.md`) |
 | Integration API contract | `docs/api/openapi-v1.yaml` at the base revision                                                                                    |
 

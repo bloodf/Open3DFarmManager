@@ -4,7 +4,7 @@ Status: prerequisite-discovery contract from source inspection. It is not an imp
 
 ## Pins and evidence basis
 
-- Checkout: `orq/tpjl65/scope-next-u1-runtime-slice-a1`, base `51fcc4fb` (`main` of this integration branch at task start).
+- Base commit: `51fcc4fbf7136f8c4ca8911aad5a7a17bc600cfa`.
 - Reference: [u1control `9a3e3e0f612c34488e9dee7792e705d7a7335bee`](https://github.com/bloodf/u1control/tree/9a3e3e0f612c34488e9dee7792e705d7a7335bee). Read read-only through GitHub contents for `ui/src/components/HeadCard.vue`, `ui/src/core/spool-level.ts`, `ui/src/components/ToolheadsCard.vue` and `src/u1control/u1.py`. The full tree is not vendored here.
 - Plan inputs read: [U1 capability map](u1-plugin-support.md), [camera transport gaps](camera-transport-support.md), [onboarding integration](onboarding-integration.md). Camera and onboarding were excluded: camera has no U1 source port, and onboarding needs the multi-step Connector setup chain, which is not one bounded read-only slice.
 - Open PRs at discovery time (`gh pr list --state open`): seven, all Renovate dependency updates (#1181, #1026, #1013, #1012, #1011, #1010, #1008). None touches U1 code or this roadmap.

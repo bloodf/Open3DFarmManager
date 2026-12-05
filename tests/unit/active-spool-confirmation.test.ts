@@ -520,6 +520,12 @@ describe('legacy selections and local removal', () => {
       selectionDisplayAssignments(selection, context({ farmId: farmB })),
     ).toBeUndefined()
     expect(selectionDisplayAssignments(undefined, context())).toBeUndefined()
+    // Saved unavailable slots stay in selection state, outside live slot membership.
+    expect(selectionDisplayAssignments(selection, context())).toEqual({
+      [slot]: 11,
+    })
+    expect(selection.unconfirmed).toEqual({ other: 12 })
+    expect(unavailableSpoolSlots(selection, context().slots)).toEqual(['other'])
   })
 })
 
@@ -677,6 +683,9 @@ describe('deliberate confirmation repair', () => {
       ...context(),
       slots: [slot, 'other'],
     })
+    expect(display).toEqual({ [slot]: 11, other: 12 })
+    if (display === undefined)
+      throw new Error('Missing current-scope display assignments')
     const active = activeSlotSpools({
       farmId: farmA,
       row: row(),

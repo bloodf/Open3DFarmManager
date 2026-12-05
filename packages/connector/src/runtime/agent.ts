@@ -100,6 +100,26 @@ import {
   type OfflineAuthorityStaleReason,
 } from '../auth/offline-authority.ts'
 
+type StatusSenderClient = ConstructorParameters<
+  typeof import('../webrtc/farm-status-sender.ts').FarmStatusSender
+>[0]['client']
+
+/** Keep every sender callback bound to the client of this runtime session. */
+export function createRuntimeFarmStatusClient(
+  client: import('../cloud/authenticated-signalling-client.ts').AuthenticatedConnectorSignallingClient,
+): StatusSenderClient {
+  return {
+    start: () => client.start(),
+    subscribeVerifiedAdmission: (listener) =>
+      client.subscribeVerifiedAdmission(listener),
+    subscribeTerminal: (listener) => client.subscribeTerminal(listener),
+    sendStatus: (message) => client.sendStatus(message),
+    bufferedAmount: () => client.bufferedAmount(),
+    rfidOffersAccepted: () => client.rfidOffersAccepted(),
+    close: (reason) => client.close(reason),
+  }
+}
+
 type AgentDiagnostic =
   | CollectionDiagnostic
   | { kind: 'rtc-bind-non-loopback'; address: string }
@@ -1001,7 +1021,7 @@ async function runConnectorAgentOnce(
             try {
               sender = new FarmStatusSender({
                 bindAddress: config.rtc.bindAddress,
-                client,
+                client: createRuntimeFarmStatusClient(client),
                 assignmentRefs: refs,
                 openSnapshots: source.open,
                 signal,

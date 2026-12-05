@@ -34,7 +34,7 @@ import { ConnectorIdentity } from '../../packages/connector/src/identity/store.t
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve))
 class Socket implements SocketPort {
-  handlers?: Parameters<SocketPort['bind']>[0]
+  handlers: Parameters<SocketPort['bind']>[0] | undefined
   sent: string[] = []
   closed = 0
   buffered = 0

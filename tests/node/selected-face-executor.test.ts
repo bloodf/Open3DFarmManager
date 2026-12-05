@@ -123,6 +123,18 @@ const TINY = storedZip({
     enable_prime_tower: '0',
   }),
 })
+const SINGLE = storedZip({
+  '_rels/.rels': `${DECL}<Relationships xmlns="${RELS}"><Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="${MODEL_REL}"/></Relationships>`,
+  '3D/3dmodel.model':
+    `${DECL}<model unit="millimeter" xml:lang="en-US" xmlns="${CORE}"><resources>` +
+    '<object id="5" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="3" y="0" z="0"/><vertex x="0" y="3" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>' +
+    '</resources><build><item objectid="5"/></build></model>',
+  'Metadata/project_settings.config': JSON.stringify({
+    printable_area: ['0x0', '100x0', '100x100', '0x100'],
+    print_sequence: 'by layer',
+    enable_prime_tower: '0',
+  }),
+})
 const TINY_SHA = createHash('sha256').update(TINY).digest('hex')
 const VERSION = 'version-42'
 const PART = '3d/3dmodel.model'
@@ -239,13 +251,18 @@ after(async () => {
   await rm(root, { recursive: true })
 })
 
-async function openSource(): Promise<VerifiedSource> {
-  const put = await store.put(Readable.from([Buffer.from(TINY)]))
-  assert.equal(put.sha256, TINY_SHA)
+async function openSource(
+  bytes = TINY,
+  versionId = VERSION,
+): Promise<VerifiedSource> {
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  const put = await store.put(Readable.from([Buffer.from(bytes)]))
+  assert.equal(put.sha256, digest)
+  if (bytes === TINY) assert.equal(put.sha256, TINY_SHA)
   const opened = await openVerifiedLibrarySource(
     store,
     {
-      id: VERSION,
+      id: versionId,
       sha256: put.sha256,
       sizeBytes: put.size,
       storageLocation: 'server',
@@ -253,7 +270,7 @@ async function openSource(): Promise<VerifiedSource> {
       deletedAt: null,
       purgedAt: null,
     },
-    TINY_SHA,
+    digest,
   )
   assert.equal(opened.ok, true)
   if (!opened.ok) throw new Error('source refused')
@@ -481,6 +498,82 @@ describe('literal budgets', () => {
 // ---------------------------------------------------------------- real worker
 
 describe('real worker over a real verified source', () => {
+  test('complete retained source model participates in the aggregate ceiling', async () => {
+    const source = await openSource(SINGLE, 'v1')
+    const mesh = await realMesh(source)
+    assert.equal(mesh.geometries.length, 1)
+    assert.equal(mesh.instances.length, 1)
+    const local = mesh.geometries[0]!.positionsMm
+    const plate = mesh.instances[0]!.platePositionsMm
+    assert.notEqual(local, plate)
+    assert.deepEqual(local, [0, 0, 0, 3, 0, 0, 0, 3, 0])
+    // The old 3,189-byte ledger omitted at least this separate 64 + 9*8 array.
+    assert.equal(64 + local.length * 8, 136)
+    const before = JSON.stringify(mesh)
+    for (const [maxLogicalBytes, expected] of [
+      [3_189, 'refused'],
+      [8_192, 'ok'],
+      [16_384, 'ok'],
+    ] as const) {
+      const executor = createSelectedFaceExecutor({
+        workerURL,
+        limits: { maxLogicalBytes },
+      })
+      try {
+        const result = await executor.run(
+          input(source, mesh, {
+            selection: selection({
+              sourceSHA: mesh.sourceSHA,
+              versionId: mesh.versionId,
+            }),
+          }),
+        )
+        if (result.kind === 'refused')
+          assert.equal(result.code, 'limit-exceeded')
+        else {
+          assert.deepEqual(result.normal, [0, 0, 1])
+          assert.deepEqual(result.centre, [1, 1, 0])
+          assert.equal(result.tilt, 'flat')
+        }
+        assert.equal(JSON.stringify(mesh), before)
+        assert.deepEqual(local, [0, 0, 0, 3, 0, 0, 0, 3, 0])
+        assert.deepEqual(plate, local)
+        assert.equal(result.kind, expected)
+      } finally {
+        await executor.close()
+      }
+    }
+  })
+
+  test('unselected geometry and repeated instances cannot hide behind a tiny selection', async () => {
+    const source = await openSource()
+    const mesh = await realMesh(source)
+    assert.equal(mesh.geometries.length, 2)
+    assert.equal(mesh.instances.length, 3)
+    assert.equal(
+      mesh.instances[1]!.geometryIndex,
+      mesh.instances[2]!.geometryIndex,
+    )
+    assert.notEqual(
+      mesh.instances[1]!.platePositionsMm,
+      mesh.instances[2]!.platePositionsMm,
+    )
+    const before = JSON.stringify(mesh)
+    // 8,192 bytes admits the single triangle above, but cannot
+    // hold this reader's two geometries, three placements and planned copies.
+    const executor = createSelectedFaceExecutor({
+      workerURL,
+      limits: { maxLogicalBytes: 8_192 },
+    })
+    try {
+      const result = await executor.run(input(source, mesh))
+      assert.equal(result.kind === 'refused' && result.code, 'limit-exceeded')
+      assert.equal(JSON.stringify(mesh), before)
+    } finally {
+      await executor.close()
+    }
+  })
+
   test('direct instance: literal normal, tilt and centre; model untouched', async () => {
     const source = await openSource()
     const mesh = await realMesh(source)

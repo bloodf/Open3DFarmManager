@@ -101,6 +101,7 @@ export async function openPhotonResinBrokerSession({
     void work.then(settled, settled)
     return work
   }
+  const publishes = new Set<{ detach: () => void; finish: () => void }>()
   function publish(topic: string, frame: string) {
     let finish!: () => void
     const callback = track(
@@ -108,10 +109,20 @@ export async function openPhotonResinBrokerSession({
         finish = resolve
       }),
     )
-    try {
-      client.publish(topic, frame, { qos: 0 }, () => finish())
-    } catch (error) {
+    const stream = client.stream
+    const complete = () => {
+      publishes.delete(write)
       finish()
+    }
+    const write = {
+      detach: () => stream.removeListener('drain', complete),
+      finish: complete,
+    }
+    publishes.add(write)
+    try {
+      client.publish(topic, frame, { qos: 0 }, complete)
+    } catch (error) {
+      complete()
       throw error
     }
     return callback
@@ -203,13 +214,20 @@ export async function openPhotonResinBrokerSession({
     })
     for (const waiter of [...waiters]) waiter.finish(undefined)
     failOpening(failure ?? 'Photon LAN broker closed the session')
+    // MQTT 5.17 can retain QoS 0 callbacks on drain after forced destruction.
+    // Detach those capabilities now, but release ownership only on real close.
+    const retained = [...publishes]
+    for (const write of retained) write.detach()
+    const drained = transportClosed.then(() => {
+      for (const write of retained) write.finish()
+    })
     try {
       client.end(true, {}, (error?: Error) => {
         if (error) {
           rejectClose(error)
           return
         }
-        void transportClosed.then(() => {
+        void drained.then(() => {
           if (pending === 0) resolveClose()
           else pendingDrained = resolveClose
         })
@@ -580,7 +598,8 @@ export async function openPhotonResinBrokerSession({
               reply.then((report) => {
                 controlling = false
                 if (report) return confirmed()
-                if (sent) unresolved = { filename, command: 'stop' }
+                if (!sent) return result('refused', 'Command was not sent')
+                unresolved = { filename, command: 'stop' }
                 return result('uncertain', silent)
               }),
             )

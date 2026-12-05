@@ -2,6 +2,10 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { type TestContext } from 'node:test'
 import { MqttClient } from 'mqtt'
+import { Duplex } from 'node:stream'
+import tls from 'node:tls'
+import { syncBuiltinESMExports } from 'node:module'
+import { openPhotonResinBrokerSession } from '../../packages/connector/src/anycubic-resin/session.ts'
 import { createPhotonResinAdapter } from '../../packages/connector/src/anycubic-resin/index.ts'
 import { openFixedPhotonResinControl } from '../../packages/connector/src/anycubic-resin/control-driver.ts'
 import { PHOTON_RESIN_UNREPORTED_FIRMWARE } from '../../packages/connector/src/anycubic-resin/qualification.ts'
@@ -215,7 +219,7 @@ test('failed MQTT close poisons the writer and cannot prove quiescence', async (
   assert.equal(s.guard.inspect(s.writer).state, 'poisoned')
 })
 
-test('acknowledged STOP still retains a delayed publish callback until close drains', async (t) => {
+test('acknowledged STOP cancels a delayed callback after actual close', async (t) => {
   const s = await setup(t)
   const original = MqttClient.prototype.publish
   let release: (() => void) | undefined
@@ -247,11 +251,11 @@ test('acknowledged STOP still retains a delayed publish callback until close dra
   })
   await until(() => !!release)
   await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(drained, false)
-  assert.equal(s.guard.inspect(s.writer).state, 'revoking')
-  release!()
   await closing
   await drain
+  assert.equal(drained, true)
+  assert.equal(s.guard.inspect(s.writer).state, 'quiescent')
+  release!()
   assert.equal(
     s.simulator.received().filter((x) => x === 'print/stop').length,
     1,
@@ -365,3 +369,180 @@ test('an early MQTT end callback cannot replace the actual TLS close barrier', a
   await closing
   await drain
 })
+
+class ResinDrainSocket extends Duplex {
+  blocked = false
+  readonly destroying = Promise.withResolvers<void>()
+  private destroyCallback: ((error: Error | null) => void) | undefined
+  constructor() {
+    super({ writableHighWaterMark: 1 })
+  }
+  _read() {}
+  _write(_chunk: Buffer, _encoding: BufferEncoding, callback: () => void) {
+    if (!this.blocked) callback()
+  }
+  _destroy(_error: Error | null, callback: (error: Error | null) => void) {
+    this.destroyCallback = callback
+    this.destroying.resolve()
+  }
+  finishClose() {
+    this.destroyCallback?.(null)
+  }
+}
+
+async function controlledSession(t: TestContext) {
+  const socket = new ResinDrainSocket()
+  let client!: MqttClient
+  const tlsMock = t.mock.method(tls, 'connect', () => socket)
+  syncBuiltinESMExports()
+  const connect = MqttClient.prototype.connect
+  t.mock.method(MqttClient.prototype, 'connect', function (this: MqttClient) {
+    client = this
+    this.on('packetsend', (packet) => {
+      if (packet.cmd === 'subscribe') {
+        const id = packet.messageId!
+        queueMicrotask(() =>
+          socket.push(Buffer.from([0x90, 3, id >> 8, id & 255, 0])),
+        )
+      }
+      if (packet.cmd === 'publish') {
+        const frame = JSON.parse(packet.payload.toString())
+        if (frame.action === 'stop') return
+        queueMicrotask(() => report(frame.type, frame.action))
+      }
+    })
+    const result = connect.call(this)
+    socket.uncork()
+    socket.push(Buffer.from([0x20, 2, 0, 0]))
+    return result
+  })
+  function report(type: string, action: string, state = 'free') {
+    client.emit(
+      'message',
+      `anycubic/anycubicCloud/v1/printer/public/132/synthetic/${type}/report`,
+      Buffer.from(
+        JSON.stringify({
+          type,
+          action,
+          state,
+          code: 200,
+          data:
+            type === 'print' ? { taskid: '0', filename: 'prepared.pp1m' } : {},
+        }),
+      ),
+      {
+        cmd: 'publish',
+        qos: 0,
+        dup: false,
+        retain: false,
+        topic: '',
+        payload: Buffer.alloc(0),
+      },
+    )
+  }
+  const session = await openPhotonResinBrokerSession({
+    credentials: {
+      host: '127.0.0.1',
+      port: 8883,
+      deviceId: 'synthetic',
+      clientId: 'synthetic',
+      username: 'synthetic',
+      password: 'synthetic',
+    },
+    pinSha256: '0'.repeat(64),
+    cameraPort: 18088,
+    connectTimeoutMs: 1000,
+    commandTimeoutMs: 10,
+  })
+  t.after(async () => {
+    const closing = session.close()
+    await socket.destroying.promise
+    socket.finishClose()
+    await closing.catch(() => {})
+    tlsMock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  return { socket, client, session, report }
+}
+
+for (const closeError of [false, true]) {
+  test(`actual resin QoS0 drain cancellation waits for stream close; close error=${closeError}`, async (t) => {
+    const f = await controlledSession(t)
+    const baseline = f.socket.listeners('drain')
+    f.socket.blocked = true
+    await f.session.refresh()
+    const callbacks = f.socket
+      .listeners('drain')
+      .filter((callback) => !baseline.includes(callback))
+    assert.ok(
+      callbacks.length > 0,
+      'real MQTT must retain actual publish callbacks on drain',
+    )
+    if (closeError)
+      t.mock.method(
+        f.client.outgoingStore,
+        'close',
+        (callback: (error?: Error) => void) =>
+          callback(new Error('controlled close error')),
+      )
+    let settled = false
+    const closing = f.session.close()
+    const checked = closeError
+      ? assert.rejects(closing, /controlled close error/)
+      : closing
+    void closing.then(
+      () => {
+        settled = true
+      },
+      () => {
+        settled = true
+      },
+    )
+    await f.socket.destroying.promise
+    assert.equal(settled, false)
+    for (const callback of callbacks)
+      assert.equal(f.socket.listeners('drain').includes(callback), false)
+    // Even a retained late callback cannot substitute for real stream close.
+    callbacks[0]!()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(settled, false)
+    f.socket.finishClose()
+    await checked
+    assert.equal(settled, true)
+    for (const callback of callbacks) callback()
+    f.socket.emit('drain')
+    assert.equal(f.session.state().connected, false)
+    if (closeError)
+      await assert.rejects(f.session.close(), /controlled close error/)
+  })
+}
+
+for (const sent of [false, true]) {
+  test(`controlled resin close preserves ${sent ? 'sent unknown' : 'unsent refusal'} without retry`, async (t) => {
+    const f = await controlledSession(t)
+    f.report('print', 'start', 'printing')
+    const operation = await f.session.prepareStop('prepared.pp1m')
+    const stops: string[] = []
+    f.client.on('packetsend', (packet) => {
+      if (
+        packet.cmd === 'publish' &&
+        packet.payload.toString().includes('"action":"stop"')
+      )
+        stops.push(packet.payload.toString())
+    })
+    f.socket.blocked = true
+    if (sent) operation.send()
+    const closing = f.session.close()
+    const outcome = await operation.waitForAcknowledgement()
+    assert.equal(outcome.outcome, sent ? 'uncertain' : 'refused')
+    await f.socket.destroying.promise
+    f.report('print', 'stop', 'stoped')
+    f.socket.finishClose()
+    await closing
+    assert.equal(
+      (await operation.waitForAcknowledgement()).outcome,
+      sent ? 'uncertain' : 'refused',
+    )
+    assert.equal(stops.length, sent ? 1 : 0)
+  })
+}

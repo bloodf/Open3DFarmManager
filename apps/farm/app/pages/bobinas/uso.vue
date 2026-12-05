@@ -21,10 +21,8 @@ import {
   formatStamp,
   GROUP_BY_OPTIONS,
   parseAmount,
-  usageReportHref,
 } from '../../utils/spool-features-format.ts'
 import type {
-  PrinterRef,
   UsageGroupBy,
   UsagePeriod,
   UsageListResponse,
@@ -33,19 +31,55 @@ import type {
   UsageReportRow,
 } from '../../utils/spool-features-types.ts'
 import { spoolDisplayTitle } from '../../utils/spool-library-format.ts'
-import type { SpoolItem } from '../../utils/spool-library-types.ts'
+import {
+  appliedUsageExport,
+  createUsageQueryState,
+  usageQueryParams,
+  usageReportParams,
+} from '../../utils/spool-usage-query-state.ts'
+import type { UsageQuery } from '../../utils/spool-usage-query-state.ts'
 
-const printers = ref<PrinterRef[]>([])
-const spools = ref<SpoolItem[]>([])
-const records = ref<UsageRecord[]>([])
-const report = ref<UsageReport | null>(null)
-const currency = ref('USD')
-const canWrite = ref(false)
+const usage = createUsageQueryState({
+  fetchMetadata: async (id: string) => {
+    const [printers, spools] = await Promise.all([
+      fetchPrinters(id),
+      fetchSpools(id),
+    ])
+    return { printers, spools }
+  },
+  fetchUsage: async (query: UsageQuery) => {
+    const [list, report] = await Promise.all([
+      featureFetch<UsageListResponse>(query.farmId, 'usage', {
+        query: usageQueryParams(query),
+      }),
+      featureFetch<UsageReport>(query.farmId, 'reports/usage', {
+        query: usageReportParams(query),
+      }),
+    ])
+    return { list, report }
+  },
+})
+let loadedFarm = ''
+const { result } = usage
+const printers = computed(() => usage.metadata.value?.printers ?? [])
+const spools = computed(() => usage.metadata.value?.spools.items ?? [])
+const canWrite = computed(() => usage.metadata.value?.spools.canWrite ?? false)
+const records = computed(() =>
+  result.value.kind === 'ready' ? result.value.data.list.records : [],
+)
+const report = computed(() =>
+  result.value.kind === 'ready' ? result.value.data.report : null,
+)
+const currency = computed(() =>
+  result.value.kind === 'ready' ? result.value.data.list.currency : 'USD',
+)
+const appliedQuery = computed(() =>
+  result.value.kind === 'ready' ? result.value.query : null,
+)
 const busy = ref(false)
 const filters = reactive({ printerId: '', spoolId: '', jobId: '' })
 const groupBy = ref<UsageGroupBy>('job')
 const period = ref<UsagePeriod>('day')
-let requestId = 0
 
 const correcting = ref<UsageRecord | null>(null)
 const correctOpen = ref(false)
@@ -56,51 +90,23 @@ const manualOpen = ref(false)
 const manual = reactive({ spoolId: '', grams: '', printerId: '' })
 const manualError = ref('')
 
-function usageQuery(): Record<string, string> {
-  const query: Record<string, string> = {}
-  if (filters.printerId) query.printerId = filters.printerId
-  if (/^\d+$/.test(filters.spoolId)) query.spoolId = filters.spoolId
-  if (/^\d+$/.test(filters.jobId)) query.jobId = filters.jobId
-  return query
+function draftQuery(farmId: string): UsageQuery {
+  return {
+    farmId,
+    groupBy: groupBy.value,
+    period: period.value,
+    filters: { ...filters },
+  }
 }
 
-async function loadUsage(farmId: string, current = () => true) {
-  const id = ++requestId
-  records.value = []
-  report.value = null
-  const query = usageQuery()
-  const [list, summary] = await Promise.all([
-    featureFetch<UsageListResponse>(farmId, 'usage', { query }),
-    featureFetch<UsageReport>(farmId, 'reports/usage', {
-      query: {
-        ...query,
-        groupBy: groupBy.value,
-        ...(groupBy.value === 'period' ? { period: period.value } : {}),
-      },
-    }),
-  ])
-  if (id !== requestId || !current()) return
-  records.value = list.records
-  currency.value = list.currency
-  report.value = summary
-}
-
-async function load(farmId: string, current = () => true) {
-  const id = ++requestId
-  records.value = []
-  report.value = null
-  printers.value = []
-  spools.value = []
-  canWrite.value = false
-  const [printerList, spoolList] = await Promise.all([
-    fetchPrinters(farmId),
-    fetchSpools(farmId),
-  ])
-  if (id !== requestId || !current()) return
-  printers.value = printerList
-  spools.value = spoolList.items
-  canWrite.value = spoolList.canWrite
-  await loadUsage(farmId, current)
+async function load(id: string, current = () => farmId.value === id) {
+  if (loadedFarm !== id) {
+    usage.clear()
+    loadedFarm = id
+  }
+  const query =
+    appliedQuery.value?.farmId === id ? appliedQuery.value : draftQuery(id)
+  await usage.refresh(query, current)
 }
 
 const page = useSpoolFeaturePage(load)
@@ -121,20 +127,26 @@ watch(
   farmId,
   (next) => {
     if (next) return
-    requestId++
-    records.value = []
-    report.value = null
-    printers.value = []
-    spools.value = []
-    canWrite.value = false
+    usage.clear()
+    loadedFarm = ''
   },
   { flush: 'sync' },
 )
 
-const exportHref = computed(() => {
-  const href = usageReportHref(farmId.value, groupBy.value, 'csv', period.value)
-  const filtersQuery = new URLSearchParams(usageQuery()).toString()
-  return filtersQuery ? `${href}&${filtersQuery}` : href
+const exportHref = computed(() =>
+  appliedQuery.value ? appliedUsageExport(appliedQuery.value) : '',
+)
+const appliedGroup = computed(() => appliedQuery.value?.groupBy)
+const summaryCaption = computed(() => {
+  const label =
+    GROUP_BY_OPTIONS.find(
+      (option) => option.value === appliedGroup.value,
+    )?.label.toLowerCase() ?? ''
+  const periodLabel =
+    appliedQuery.value?.groupBy === 'period'
+      ? { day: 'dia', week: 'semana', month: 'mês' }[appliedQuery.value.period]
+      : ''
+  return `Resumo ${label}${periodLabel ? ` (${periodLabel})` : ''}`
 })
 
 const spoolById = computed(
@@ -160,7 +172,7 @@ const SOURCE_LABELS: Record<string, string> = {
   api: 'API',
 }
 const summaryColumns = computed(() => {
-  const first = GROUP_BY_OPTIONS.find((o) => o.value === groupBy.value)
+  const first = GROUP_BY_OPTIONS.find((o) => o.value === appliedGroup.value)
   return [
     { id: 'group', label: first?.label.replace('Por ', '') ?? 'Grupo' },
     { id: 'records', label: 'Registros' },
@@ -175,11 +187,11 @@ function spoolText(id: number): string {
 }
 
 function groupLabel(row: UsageReportRow): string {
-  if (groupBy.value === 'job')
+  if (appliedGroup.value === 'job')
     return row.jobId == null ? 'Sem trabalho' : `Trabalho #${row.jobId}`
-  if (groupBy.value === 'printer')
+  if (appliedGroup.value === 'printer')
     return row.printerKey ?? row.printerId ?? 'Sem impressora'
-  if (groupBy.value === 'filament')
+  if (appliedGroup.value === 'filament')
     return [row.filamentName ?? `Filamento #${row.filamentId}`, row.material]
       .filter(Boolean)
       .join(' · ')
@@ -195,11 +207,13 @@ function costText(value: number | null, unpriced = 0): string {
 
 async function applyFilters() {
   if (!farmId.value) return
-  await page.act(
-    () => loadUsage(farmId.value),
-    'Uso atualizado.',
-    'Não foi possível filtrar o uso.',
-  )
+  const id = farmId.value
+  statusMessage.value = ''
+  actionError.value = ''
+  const outcome = await usage.apply(draftQuery(id), () => farmId.value === id)
+  if (outcome.kind === 'ready') statusMessage.value = 'Uso atualizado.'
+  if (outcome.kind === 'error')
+    actionError.value = 'Não foi possível filtrar o uso.'
 }
 
 function openCorrect(record: UsageRecord) {
@@ -370,15 +384,22 @@ async function submitManual() {
         title="Resumo de consumo e custo"
         description="Custo = preço da bobina (ou do filamento) ÷ peso inicial × gramas usadas."
       >
-        <p><a :href="exportHref">Exportar CSV</a></p>
+        <p v-if="exportHref"><a :href="exportHref">Exportar CSV</a></p>
+        <p v-if="result.kind === 'loading'" role="status" aria-busy="true">
+          Carregando uso…
+        </p>
+        <p v-else-if="result.kind === 'error'" role="alert">
+          Não foi possível carregar o resumo. Tente aplicar os filtros
+          novamente.
+        </p>
         <EmptyState
-          v-if="!report || !report.rows.length"
+          v-else-if="report && !report.rows.length"
           title="Sem consumo registrado"
           description="Nenhum consumo corresponde aos filtros escolhidos."
         />
         <FeatureTable
-          v-else
-          :caption="`Resumo ${GROUP_BY_OPTIONS.find((o) => o.value === groupBy)?.label.toLowerCase() ?? ''}`"
+          v-else-if="report"
+          :caption="summaryCaption"
           :columns="summaryColumns"
         >
           <tr v-for="(row, index) in report.rows" :key="index">
@@ -397,13 +418,20 @@ async function submitManual() {
         <div v-if="canWrite" class="feature-actions">
           <Button @click="manualOpen = true">Registrar consumo manual</Button>
         </div>
+        <p v-if="result.kind === 'loading'" role="status" aria-busy="true">
+          Carregando registros…
+        </p>
+        <p v-else-if="result.kind === 'error'" role="alert">
+          Não foi possível carregar os registros. Tente aplicar os filtros
+          novamente.
+        </p>
         <EmptyState
-          v-if="!records.length"
+          v-else-if="result.kind === 'ready' && !records.length"
           title="Nenhum registro de uso"
           description="O consumo aparece aqui quando um trabalho termina em uma impressora com bobina atribuída."
         />
         <FeatureTable
-          v-else
+          v-else-if="result.kind === 'ready'"
           caption="Registros de uso de filamento"
           :columns="recordColumns"
         >

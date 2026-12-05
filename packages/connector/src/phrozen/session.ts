@@ -37,7 +37,9 @@ export async function openPhrozenSession(
     board !== expected.board ||
     model !== expected.model ||
     firmware !== expected.firmware
-  )
+  ) {
+    await adapter.close()
     throw new Error('Phrozen identity mismatch')
+  }
   return adapter
 }

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
   exchange,
+  preparePhrozenExchange,
   object,
   requestMayHaveArrived,
   type PhrozenEndpoint,
@@ -229,6 +230,7 @@ export function createPhrozenOperations(input: {
   ): Promise<T | undefined> {
     const deadline = performance.now() + input.confirmTimeoutMs
     for (;;) {
+      if (endpoint.owner?.signal.aborted) return
       try {
         const seen = await read()
         if (seen !== undefined) return seen
@@ -328,6 +330,65 @@ export function createPhrozenOperations(input: {
   }
 
   return {
+    async prepareStop(taskId: string) {
+      if (lock.held) throw new Error('uncertain-result-unacknowledged')
+      if (lock.busy) throw new Error('operation-in-progress')
+      lock.busy = true
+      try {
+        const attributes = await gate('PRINT_CONTROL')
+        if (isRefusal(attributes)) throw new Error(attributes.reason)
+        const before = await currentJob()
+        if ('outcome' in before) throw new Error(before.reason)
+        if (!sameTask(before, taskId)) throw new Error('task-mismatch')
+        if (!before.printing || !STOPPABLE.includes(before.print))
+          throw new Error('not-printing')
+        const operation = await preparePhrozenExchange(endpoint, 130, {})
+        let sent = false
+        void operation.reply.catch(() => {
+          if (sent) lock.held = true
+          lock.busy = false
+        })
+        const acknowledgement = (async (): Promise<
+          PhrozenResult<{ taskId: string }>
+        > => {
+          try {
+            const reply = await operation.reply
+            if (reply.ack !== 0) return refused(`printer-ack-${reply.ack}`)
+            const after = await observe(async () => {
+              const seen = job(await input.readStatus())
+              return seen && sameTask(seen, taskId) && seen.print === STOPPED
+                ? seen
+                : undefined
+            })
+            if (after) return { outcome: 'confirmed', taskId: after.taskId }
+            lock.held = true
+            return uncertain('state-unconfirmed')
+          } catch {
+            if (sent) lock.held = true
+            return sent ? uncertain('response-lost') : refused('not-sent')
+          } finally {
+            lock.busy = false
+          }
+        })()
+        return Object.freeze({
+          send() {
+            sent = true
+            try {
+              operation.send()
+            } catch (error) {
+              lock.held = true
+              throw error
+            }
+          },
+          waitForAcknowledgement() {
+            return acknowledgement
+          },
+        })
+      } catch (error) {
+        lock.busy = false
+        throw error
+      }
+    },
     readAttributes,
 
     /** Clears the hold. Call only after a person has checked the printer. */

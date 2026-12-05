@@ -4,7 +4,13 @@ import {
   createPhrozenOperations,
   type PhrozenOperationLock,
 } from './operations.ts'
-import { exchange, object, parse, type PhrozenSession } from './transport.ts'
+import {
+  createPhrozenTransportOwner,
+  exchange,
+  object,
+  parse,
+  type PhrozenSession,
+} from './transport.ts'
 
 // Phrozen demonstrates ChituManager on the Revo 14K with V138:
 // https://www.youtube.com/watch?v=ngnSR3nWJGw
@@ -75,6 +81,9 @@ export async function connectPhrozen(
     throw new Error('Invalid Phrozen timeout')
   }
 
+  lock ??= { busy: false, held: false }
+  const owner = createPhrozenTransportOwner(signal)
+  signal = owner.signal
   const device = await new Promise<ReturnType<typeof identity>>(
     (resolve, reject) => {
       signal?.throwIfAborted()
@@ -93,9 +102,10 @@ export async function connectPhrozen(
         settled = true
         clearTimeout(timer)
         signal?.removeEventListener('abort', abort)
-        socket.close()
-        if (result) resolve(result)
-        else reject(error)
+        socket.close(() => {
+          if (result) resolve(result)
+          else reject(error)
+        })
       }
 
       socket.on('error', finish)
@@ -115,7 +125,10 @@ export async function connectPhrozen(
         if (error) finish(error)
       })
     },
-  )
+  ).catch(async (error: unknown) => {
+    await owner.close()
+    throw error
+  })
 
   const endpoint = Object.freeze({
     host,
@@ -123,6 +136,7 @@ export async function connectPhrozen(
     timeoutMs,
     id: device.id,
     board: device.board,
+    owner,
   })
 
   async function readStatus() {
@@ -152,6 +166,14 @@ export async function connectPhrozen(
   }
 
   return Object.freeze({
+    async close() {
+      try {
+        await owner.close()
+      } catch (error) {
+        lock.held = true
+        throw error
+      }
+    },
     identity: device,
     authentication: 'none' as const,
     readStatus,

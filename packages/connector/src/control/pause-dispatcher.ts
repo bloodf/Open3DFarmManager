@@ -264,7 +264,7 @@ type GuardedDriverInput = {
 
 type GuardedSend = {
   /** The prepared transport handoff runs synchronously and starts no detached work. */
-  send(): undefined
+  send(): undefined | 'not-sent'
   waitForAcknowledgement(): Promise<PauseRpcResult>
 }
 
@@ -1308,7 +1308,10 @@ export function createPauseDispatcher(config: {
             }
             const permit = guard.issuePermit(writer)
             permitted = true
-            guard.handoff(writer, permit, send)
+            if (guard.handoff(writer, permit, send) === 'not-sent') {
+              finalize('not-sent', 'guard-denied', 'guard-denied')
+              return
+            }
             if (!terminal) extendResultWait(finalSample)
             rpc = await retain(waitForAcknowledgement)
           } else {

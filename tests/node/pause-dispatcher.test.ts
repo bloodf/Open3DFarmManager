@@ -1676,6 +1676,41 @@ test('guarded dispatcher retains a delayed refusal through close and never hands
   closeCommandJournal(openCommandJournal(f.journalInput))
 })
 
+test('guarded dispatcher records a refused handoff as not sent', async (t) => {
+  let sends = 0
+  const f = await fixture(false, 1000, undefined, {
+    async guardedPauseOnce() {
+      return {
+        send() {
+          sends++
+          return 'not-sent'
+        },
+        async waitForAcknowledgement() {
+          assert.fail('refused handoff waited for acknowledgement')
+        },
+      }
+    },
+  })
+  t.after(() => f.closeGuarded())
+  assert.deepEqual(
+    await f.dispatcher.dispatch({
+      wire: f.wire,
+      capability: f.handle,
+      printerBinding: f.printerBinding,
+    }),
+    { kind: 'not-sent', cmdId: f.f.command.cmd_id, reason: 'guard-denied' },
+  )
+  assert.equal(f.guard?.inspect().state, 'active')
+  f.dispatcher.close()
+  await f.dispatcher.settled
+  assert.equal(
+    readCommandOutcome(f.journal, f.f.command.cmd_id)?.status,
+    'not-sent',
+  )
+  assert.equal(sends, 1)
+  assert.equal(f.getWrites(), 0)
+})
+
 test('guarded driver rejection is settled without poisoning a sibling attempt', async (t) => {
   let prepareCalls = 0
   let sends = 0

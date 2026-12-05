@@ -456,10 +456,13 @@ export function openFixedCrealityControl(input: {
       return acknowledge(next, requestSignal, writes)
     })
   }
-  const guardedExecute: NonNullable<PauseDriver['guardedExecute']> = (
-    next,
-    callerArgs,
-    { binding: requestBinding, signal: requestSignal },
+  const guardedExecute = (
+    next: Parameters<NonNullable<PauseDriver['guardedExecute']>>[0],
+    callerArgs: Parameters<NonNullable<PauseDriver['guardedExecute']>>[1],
+    {
+      binding: requestBinding,
+      signal: requestSignal,
+    }: Parameters<NonNullable<PauseDriver['guardedExecute']>>[2],
   ) =>
     run(async () => {
       if (!CREALITY_ACTIONS.some((action) => action === next) && !feeding(next))

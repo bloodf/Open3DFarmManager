@@ -360,7 +360,7 @@ export function openFixedHalotControl(input: {
     })
   }
 
-  const driver: PauseDriver = {
+  const driver = {
     execute: (action, _values, request) => retain(() => send(action, request)),
     pauseOnce: (request) =>
       retain(() => send(request.action ?? 'pause', request)),
@@ -386,7 +386,7 @@ export function openFixedHalotControl(input: {
         return null
       return latest
     },
-  }
+  } satisfies PauseDriver
   return {
     driver,
     prepare() {

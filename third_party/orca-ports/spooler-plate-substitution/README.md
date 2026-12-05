@@ -1,0 +1,1 @@
+Ported from `plugin/spooler/plate_check.py` and `plugin/spooler/core.py` in bloodf/spooler at `084e3da36b57d3cbe24fe173d6a4cb448cba7030`. The exact upstream GPL-3.0 license and notice, including the previous MIT notice, are retained here. This port works on explicit snapshots and performs no commands.

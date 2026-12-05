@@ -2,6 +2,7 @@ import type {
   SlotAssignment,
   SlotKind,
   UsageGroupBy,
+  UsagePeriod,
 } from './spool-features-types.ts'
 
 const TIME_ZONE = 'America/Sao_Paulo'
@@ -24,7 +25,7 @@ export const GROUP_BY_OPTIONS: readonly {
   { value: 'job', label: 'Por trabalho' },
   { value: 'printer', label: 'Por impressora' },
   { value: 'filament', label: 'Por filamento' },
-  { value: 'period', label: 'Por dia' },
+  { value: 'period', label: 'Por período' },
 ]
 
 export function slotLabel(kind: SlotKind, index: number): string {
@@ -121,8 +122,9 @@ export function usageReportHref(
   farmId: string,
   groupBy: UsageGroupBy,
   format: 'csv' | 'json' = 'csv',
+  period: UsagePeriod = 'day',
 ): string {
-  return `/api/farms/${farmId}/spool-library/reports/usage?groupBy=${groupBy}&format=${format}`
+  return `/api/farms/${farmId}/spool-library/reports/usage?groupBy=${groupBy}&format=${format}${groupBy === 'period' ? `&period=${period}` : ''}`
 }
 
 export function inventoryReportHref(

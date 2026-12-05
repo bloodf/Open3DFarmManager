@@ -328,7 +328,7 @@ The findings above are retained exactly as recorded at reviewed head `1bdf9d18` 
 Their line anchors refer to that reviewed snapshot, not to the current head. No finding, reproduction or
 evidence block was removed, and no private host or worktree path ships in this document.
 
-- F1 — addressed. Owner U1 is delivered by `fee6c017`, merged by `fef26779`.
+- F1 — addressed. `fee6c017`, merged by `fef26779`, added the recovery store and proof components, but did not connect terminal replies to the v3 terminal recovery transaction. The subsequent controller correction connects them and requires owner authority.
   `resolvePending` now performs the exact pending read with authenticated peer provenance in
   `apps/farm/app/utils/replay-recovery-controller.ts`, and
   `apps/farm/app/utils/replay-attempt-store.ts` gained `beginReplayRecovery`, `recordReplayRecovery`

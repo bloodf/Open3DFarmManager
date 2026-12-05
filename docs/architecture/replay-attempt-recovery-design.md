@@ -166,7 +166,7 @@ Lint, typecheck, and build belong to the publication gate and are not unit tests
 
 `resolvePending` is delivered for the exact owner U1 case and stays unavailable
 for everything else. It resolves only a local pending handoff whose first
-transport result is still absent, and only through a fresh authorized exact
+transport result is still absent, and only through a fresh owner-authorized exact
 Connector terminal `applied` or `not-sent` read of the same original command,
 account, browser, origin and wire digest, in the current verified context. It is
 never automatic, never a send or a retry, and it grants no authority. The

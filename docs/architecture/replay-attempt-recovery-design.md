@@ -191,11 +191,12 @@ The delivered composition requires all of the following, in
 - current control, current scope and expiry are re-verified before send, at reply
   time and again inside the awaited store operation, and the complete original
   attempt and context are matched again inside that transaction;
-- a distinct store recovery transaction: `beginReplayRecovery` commits an exact
-  read barrier before delivery, and `recordReplayRecovery` writes the separate
-  `recoveryResult` record, or `recordAuthorizedTerminalRecovery` promotes the row
-  to its v3 form, in its own transaction while the first transport result stays
-  absent. The proof is consumed once.
+- `beginReplayRecovery` commits an exact read barrier before delivery. For a
+  terminal reply, `recordAuthorizedTerminalRecovery` promotes the row to its v3
+  form in a separate transaction while the first transport result stays absent.
+  For an unknown reply, `recordReplayRecovery` records evidence and marks
+  `unknownEvidence`, leaving the attempt for inspection. Each path consumes the
+  proof once.
 
 Historical evidence is still not authority: the ordinary `read()` path remains
 evidence-only, and `resolvePending` returns `unavailable` whenever the proof, the

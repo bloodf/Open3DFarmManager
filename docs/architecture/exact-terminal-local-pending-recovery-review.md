@@ -354,8 +354,8 @@ evidence block was removed, and no private host or worktree path ships in this d
   reported-state mismatch itself is unchanged.
 - F6 — partially addressed. The disposed refusal is now covered in
   `tests/unit/replay-recovery-provenance.test.ts`. The controller comment that claims revalidation
-  "before load" is still inaccurate and was left unchanged, because this unit changes no implementation
-  file.
+  "before load" remains inaccurate after the subsequent controller correction; that correction did not
+  change the comment.
 - F7 — historical. Coverage for the delivered recovery lives in
   `tests/unit/replay-recovery-provenance.test.ts`; the declared-path question is not re-adjudicated here.
 

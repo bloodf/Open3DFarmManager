@@ -124,6 +124,137 @@ it('keeps replay grams unknown without a service-scoped slot assignment', () => 
   }
 })
 
+const scope = {
+  farmId: '00000000-0000-4000-8000-000000000001',
+  printerKey: 'printer-fixture',
+  assignmentId: '00000000-0000-4000-8000-000000000003',
+  agentId: '00000000-0000-4000-8000-000000000004',
+}
+const service = '00000000-0000-4000-8000-000000000011'
+const scopedRow = { ...row, assignment: { ...row.assignment, ...scope } }
+const scopedStock = () => stock(scope.agentId, 25)
+const storedInput = () => ({
+  farmId: scope.farmId,
+  row: scopedRow,
+  now,
+  inventory: [scopedStock()],
+})
+function stored(envelope: unknown) {
+  const data = new Map<string, string>()
+  data.set(
+    `openfarm.active-spool.${scope.farmId}.${scope.printerKey}`,
+    JSON.stringify({ 'ams:0:0': 11 }),
+  )
+  data.set(
+    `openfarm.active-spool.v2.${scope.farmId}.${scope.printerKey}`,
+    JSON.stringify(envelope),
+  )
+  vi.stubGlobal('window', {
+    localStorage: { getItem: (key: string) => data.get(key) ?? null },
+  })
+}
+const envelope = {
+  version: 2,
+  ...scope,
+  slots: { 'ams:0:0': { spoolId: 11, serviceId: service } },
+}
+
+it('projects only the current confirmed amount, preserving zero and signed data', () => {
+  stored(envelope)
+  const candidate = storedInput()
+  candidate.inventory[0]!.inventory!.spools[0]!.remainingGrams = 500
+  expect(activeSlotSpools(candidate)[0]?.remainingGrams).toBe(500)
+  candidate.inventory[0]!.inventory!.spools[0]!.remainingGrams = 0
+  expect(activeSlotSpools(candidate)[0]?.remainingGrams).toBe(0)
+  candidate.inventory[0]!.inventory!.spools[0]!.remainingGrams = -1
+  expect(activeSlotSpools(candidate)[0]?.remainingGrams).toBe(-1)
+  expect(
+    activeSlotSpools({ ...storedInput(), assignments: { 'ams:0:0': 11 } })[0],
+  ).not.toHaveProperty('remainingGrams')
+})
+
+it('rejects changed farm, assignment, agent or service identity', () => {
+  stored(envelope)
+  const candidate = storedInput()
+  const changedService = scopedStock()
+  changedService.inventory!.serviceId = '00000000-0000-4000-8000-000000000022'
+  for (const changed of [
+    { ...candidate, farmId: '00000000-0000-4000-8000-000000000002' },
+    {
+      ...candidate,
+      row: {
+        ...scopedRow,
+        assignment: {
+          ...scopedRow.assignment,
+          assignmentId: '00000000-0000-4000-8000-000000000005',
+        },
+      },
+    },
+    {
+      ...candidate,
+      row: {
+        ...scopedRow,
+        assignment: {
+          ...scopedRow.assignment,
+          agentId: '00000000-0000-4000-8000-000000000005',
+        },
+      },
+    },
+    { ...candidate, inventory: [changedService] },
+  ])
+    expect(
+      activeSlotSpools(changed).every(
+        (spool) => !Object.hasOwn(spool, 'remainingGrams'),
+      ),
+    ).toBe(true)
+})
+
+it('keeps amounts unknown for unavailable or ambiguous evidence', () => {
+  stored(envelope)
+  const historical = scopedStock()
+  historical.historical = true
+  const archived = scopedStock()
+  archived.inventory!.spools[0]!.archived = true
+  const missing = scopedStock()
+  missing.inventory!.spools = []
+  const duplicate = scopedStock()
+  duplicate.inventory!.spools.push({
+    ...duplicate.inventory!.spools[0]!,
+    remainingGrams: 999,
+  })
+  const nullAmount = scopedStock()
+  nullAmount.inventory!.spools[0]!.remainingGrams = null
+  for (const candidate of [
+    { ...storedInput(), inventory: [] },
+    { ...storedInput(), now: { wall: 80_000, mono: 70_000 } },
+    ...[historical, archived, missing, duplicate, nullAmount].map((item) => ({
+      ...storedInput(),
+      inventory: [item],
+    })),
+    { ...storedInput(), inventory: [scopedStock(), scopedStock()] },
+  ])
+    expect(activeSlotSpools(candidate)[0]).not.toHaveProperty('remainingGrams')
+})
+
+it('treats invalid and empty v2 as authoritative and suppresses Moonraker management', () => {
+  stored({ ...envelope, version: 3 })
+  expect(activeSlotSpools(storedInput())).toEqual([])
+  stored({ ...envelope, slots: {} })
+  expect(activeSlotSpools(storedInput())).toEqual([])
+  stored(envelope)
+  const managed = {
+    ...scopedRow,
+    observation: {
+      ...scopedRow.observation!,
+      state: {
+        ...scopedRow.observation!.state,
+        materials: [{ slot: 'external', active: true }],
+      },
+    },
+  }
+  expect(activeSlotSpools({ ...storedInput(), row: managed })).toEqual([])
+})
+
 const open = (
   spoolId: unknown,
   slotIndex = 0,

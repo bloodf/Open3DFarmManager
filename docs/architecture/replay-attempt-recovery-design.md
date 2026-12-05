@@ -166,10 +166,11 @@ Lint, typecheck, and build belong to the publication gate and are not unit tests
 
 `resolvePending` is delivered for the exact owner U1 case and stays unavailable
 for everything else. It resolves only a local pending handoff whose first
-transport result is still absent, and only through a fresh owner-authorized exact
+transport result is still absent, and only through a fresh exact
 Connector terminal `applied` or `not-sent` read of the same original command,
-account, browser, origin and wire digest, in the current verified context. It is
-never automatic, never a send or a retry, and it grants no authority. The
+account, browser, origin and wire digest, in the current verified context and
+authorized control scope. U1 is an owner-approved decision. It is never
+automatic, never a send or a retry, and it grants no authority. The
 Connector side is unchanged: `readReplayRecovery` checks the current admitted
 capability and compares the requested attempt with the original browser
 provenance in the journal.

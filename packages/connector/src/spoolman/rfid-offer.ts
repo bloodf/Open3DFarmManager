@@ -24,7 +24,7 @@ export type OfferInput = Readonly<{
   observedAt: number
   inventoryObservedAt: number
   live: boolean
-  // Provider attests a fresh, bounded, exhausted read with no locally known invalidation.
+  // Data-only caller assertion. This pure calculation grants no permission.
   inventoryState: 'observed-exhaustive' | 'stale' | 'incomplete' | 'unavailable'
   moonrakerManaged: boolean
   slots: readonly string[]
@@ -75,7 +75,8 @@ function tags(spool: Spool): Set<string> {
       ])
 }
 
-/** Build once per complete observation, never from a clipped display inventory.
+/** Pure data-only index, with no provider authentication or permission.
+ * Build once per complete observation, never from a clipped display inventory.
  * Reject the entire preparation on budget failure, including unseen conflicts.
  */
 export function prepareRfidInventory(inventory: readonly Spool[]) {
@@ -189,17 +190,23 @@ function matchRfidSpool(
         : !Array.isArray(literal) ||
           identity.field !== 'CARD_UID' ||
           literal.length > 64 ||
-          literal.some((b) => !Number.isSafeInteger(b))
+          literal.some((b) => !Number.isSafeInteger(b) || b < 0 || b > 255)
     )
       return unresolved('observation')
     const raw =
       typeof literal === 'string'
         ? literal
         : literal
-            .map((b) => (b & 0xff).toString(16).toUpperCase().padStart(2, '0'))
+            .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
             .join('')
     const canonical = [...spoolTagIds(raw)]
-    if (canonical.length)
+    // Known absent source identities may fall back to another field. Unknown
+    // nonzero evidence must participate, so it cannot hide a conflicting field.
+    const absent =
+      !raw.trim() ||
+      /^0+$/.test(raw.replace(/[\s:\-"]/g, '')) ||
+      (identity.field === 'CARD_UID' && raw.trim().toUpperCase() === 'NONE')
+    if (canonical.length || !absent)
       evidence.push({
         field: identity.field,
         literal: typeof literal === 'string' ? literal : [...literal],

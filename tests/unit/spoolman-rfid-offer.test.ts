@@ -302,3 +302,38 @@ it('rejects row and byte overbudget preparations in full, never a usable prefix'
   })
   expect(prepareRfidInventory(large).row(1)).toBeUndefined()
 })
+
+it.each([-1, 260, 1.5, NaN, Infinity, -Infinity])(
+  'refuses invalid CARD_UID byte %s before canonicalization',
+  (byte) => {
+    refusal(
+      {
+        identities: [
+          { field: 'CARD_UID', literal: [byte, 170, 17, 34, 51, 68, 85] },
+        ],
+      },
+      'observation',
+    )
+  },
+)
+it.each(['invalid', '123', 'GGGGGGGG', ':', '-'])(
+  'retains unrecognized nonzero evidence %s as a conflict',
+  (literal) => {
+    refusal(
+      { identities: [...input().identities, { field: 'tray_uuid', literal }] },
+      'conflicting-identity',
+    )
+  },
+)
+it.each(['', '00000000', '00:00:00:00', '"00000000"'])(
+  'allows known absent identity %s fallback',
+  (literal) => {
+    expect(
+      offerRfidSpool(
+        input({
+          identities: [...input().identities, { field: 'tray_uuid', literal }],
+        }),
+      ),
+    ).toMatchObject({ kind: 'offer', spoolId: 17 })
+  },
+)

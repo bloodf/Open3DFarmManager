@@ -48,21 +48,27 @@ afterEach(async () => {
   expect(vi.getTimerCount()).toBe(0)
   vi.useRealTimers()
 })
-async function fixture(inventory = rows(), observedFromAge = 0) {
+async function fixture(
+  inventory = rows(),
+  observedFromAge = 0,
+  sourceFarmId = A,
+) {
   vi.useFakeTimers()
   vi.setSystemTime(1_800_000_000_000)
   const abort = new AbortController()
   const socket = new WebSocket('ws://unused')
-  const fetcher = vi.fn<typeof fetch>().mockImplementation(
-    async () =>
-      new Response(JSON.stringify(inventory), {
-        headers: { 'content-type': 'application/json' },
-      }),
-  )
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => {
+    // Model real traversal duration in the trusted fake transport, rather than
+    // changing a detached display snapshot's observation interval.
+    if (observedFromAge) vi.setSystemTime(Date.now() + observedFromAge)
+    return new Response(JSON.stringify(inventory), {
+      headers: { 'content-type': 'application/json' },
+    })
+  })
   const actual = createSpoolmanProvider({
     config: {
       origin: 'http://spoolman.local:8000',
-      farmId: A,
+      farmId: sourceFarmId,
       serviceId: A,
       limit: 200,
     },
@@ -75,21 +81,7 @@ async function fixture(inventory = rows(), observedFromAge = 0) {
   })
   socket.emit('open')
   await vi.advanceTimersByTimeAsync(0)
-  const source = {
-    snapshot: vi.fn(() => {
-      const value = actual.snapshot()
-      return observedFromAge && value.inventory
-        ? {
-            ...value,
-            qualification: value.qualification,
-            inventory: {
-              ...value.inventory,
-              observedFrom: value.inventory.observedFrom - observedFromAge,
-            },
-          }
-        : value
-    }),
-  }
+  const source = actual
   const cancel = new AbortController()
   const invalidate = vi.fn()
   const provider = createRfidOfferProvider({
@@ -169,7 +161,7 @@ it('uses all nine actual rows and the unchanged eight-row summary, caching same 
   expect(first.offerId).toMatch(/^[0-9a-f-]{36}$/)
   for (let i = 0; i < 20; i++)
     expect(f.provider.snapshot()[0]?.offerId).toBe(first.offerId)
-  expect(f.source.snapshot).toHaveBeenCalledTimes(1)
+  expect(f.fetcher).toHaveBeenCalledTimes(1)
   await vi.advanceTimersByTimeAsync(4000)
   f.callbacks.observe(f.observation())
   expect(f.provider.snapshot()[0]?.offerId).toBe(first.offerId)
@@ -179,7 +171,7 @@ it('uses all nine actual rows and the unchanged eight-row summary, caching same 
   await vi.advanceTimersByTimeAsync(4000)
   expect(f.provider.snapshot()).toEqual([])
   expect(f.invalidate).toHaveBeenCalled()
-  expect(f.source.snapshot).toHaveBeenCalledTimes(1)
+  expect(f.fetcher).toHaveBeenCalledTimes(1)
 })
 it('refuses a hidden tenth-row conflict without partial uniqueness', async () => {
   const inventory = rows()
@@ -217,7 +209,7 @@ it('makes replaced-source/session callbacks inert and cancels on abort', async (
   const f = await fixture()
   const first = f.provider.snapshot()[0]!.offerId
   const next = f.provider.replace({
-    source: { snapshot: () => f.actual.snapshot() },
+    source: f.actual,
     assignmentRefs: [ref],
   })
   f.callbacks.observe(f.observation())
@@ -335,30 +327,14 @@ it('changes identity on literal/provenance/explicit ID changes and never rebinds
 it('refuses unavailable qualification and foreign inventory scope', async () => {
   const f = await fixture()
   expect(f.provider.snapshot()).toHaveLength(1)
-  const snapshot = f.actual.snapshot()
+  const foreign = await fixture(rows(), 0, B)
   f.provider
-    .replace({
-      source: {
-        snapshot: () => ({
-          ...snapshot,
-          qualification: snapshot.qualification,
-          inventory: snapshot.inventory && { ...snapshot.inventory, farmId: B },
-        }),
-      },
-      assignmentRefs: [ref],
-    })
+    .replace({ source: foreign.actual, assignmentRefs: [ref] })
     .observe(f.observation())
   expect(f.provider.snapshot()).toEqual([])
+  f.actual.close()
   f.provider
-    .replace({
-      source: {
-        snapshot: () => ({
-          ...snapshot,
-          qualification: { kind: 'unavailable' },
-        }),
-      },
-      assignmentRefs: [ref],
-    })
+    .replace({ source: f.actual, assignmentRefs: [ref] })
     .observe(f.observation())
   expect(f.provider.snapshot()).toEqual([])
 })

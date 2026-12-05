@@ -10,12 +10,12 @@ import {
 } from '../spoolman/rfid-offer.ts'
 import { projectSpoolSummary } from './spool-inventory.ts'
 import type {
-  SpoolmanProviderSnapshot,
+  createSpoolmanProvider,
   SpoolmanInventoryQualification,
 } from './spoolman-provider.ts'
 
 type Ref = Pick<OfferInput['scope'], 'assignmentId' | 'agentId' | 'printerKey'>
-type Source = Readonly<{ snapshot: () => SpoolmanProviderSnapshot }>
+type Source = Pick<ReturnType<typeof createSpoolmanProvider>, 'consumeCurrent'>
 type Qualified = Extract<
   SpoolmanInventoryQualification,
   { kind: 'observed-exhaustive' }
@@ -100,79 +100,87 @@ export function createRfidOfferProvider(input: {
     return time
   }
   function syncInventory(time: number) {
-    const snapshot = source.snapshot()
-    const q = snapshot.qualification
-    const inventory = snapshot.inventory
-    if (
-      snapshot.kind !== 'observed' ||
-      !inventory ||
-      !q ||
-      q.kind !== 'observed-exhaustive' ||
-      q.farmId !== farmId ||
-      q.serviceId !== serviceId ||
-      inventory.farmId !== farmId ||
-      inventory.serviceId !== serviceId ||
-      !q.isCurrent() ||
-      snapshot.ageMs === null ||
-      !Number.isFinite(snapshot.ageMs) ||
-      snapshot.ageMs < 0 ||
-      snapshot.ageMs >= 30_000 ||
-      !Number.isSafeInteger(q.generation) ||
-      q.generation < 0 ||
-      ![
-        q.startedAt,
-        q.finishedAt,
-        inventory.observedFrom,
-        inventory.observedThrough,
-      ].every((value) => Number.isSafeInteger(value) && value >= 0) ||
-      q.finishedAt < q.startedAt ||
-      inventory.observedThrough < inventory.observedFrom ||
-      !Number.isFinite(q.startedMonotonicMs) ||
-      !Number.isFinite(q.finishedMonotonicMs) ||
-      q.startedMonotonicMs < 0 ||
-      q.finishedMonotonicMs < q.startedMonotonicMs ||
-      time < q.finishedMonotonicMs
-    ) {
-      revoke()
-      qualification = undefined
-      prepared = undefined
-      return false
-    }
-    // The actual provider gives each successful traversal a distinct timing pair.
-    const same =
-      qualification?.lifecycle === q.lifecycle &&
-      qualification.generation === q.generation &&
-      qualification.startedMonotonicMs === q.startedMonotonicMs &&
-      qualification.finishedMonotonicMs === q.finishedMonotonicMs &&
-      qualification.startedAt === q.startedAt &&
-      qualification.finishedAt === q.finishedAt
-    const deadline = Math.min(
-      q.startedMonotonicMs + 30_000,
-      time + 30_000 - snapshot.ageMs,
-      q.finishedMonotonicMs +
-        30_000 -
-        Math.max(0, q.finishedAt - inventory.observedFrom),
+    const consumed = source.consumeCurrent(
+      { farmId, serviceId },
+      ({ inventory, qualification: q, ageMs }) => {
+        if (
+          !inventory ||
+          !q ||
+          q.kind !== 'observed-exhaustive' ||
+          q.farmId !== farmId ||
+          q.serviceId !== serviceId ||
+          inventory.farmId !== farmId ||
+          inventory.serviceId !== serviceId ||
+          !q.isCurrent() ||
+          ageMs === null ||
+          !Number.isFinite(ageMs) ||
+          ageMs < 0 ||
+          ageMs >= 30_000 ||
+          !Number.isSafeInteger(q.generation) ||
+          q.generation < 0 ||
+          ![
+            q.startedAt,
+            q.finishedAt,
+            inventory.observedFrom,
+            inventory.observedThrough,
+          ].every((value) => Number.isSafeInteger(value) && value >= 0) ||
+          q.finishedAt < q.startedAt ||
+          inventory.observedThrough < inventory.observedFrom ||
+          !Number.isFinite(q.startedMonotonicMs) ||
+          !Number.isFinite(q.finishedMonotonicMs) ||
+          q.startedMonotonicMs < 0 ||
+          q.finishedMonotonicMs < q.startedMonotonicMs ||
+          time < q.finishedMonotonicMs
+        ) {
+          revoke()
+          qualification = undefined
+          prepared = undefined
+          return false
+        }
+        // The actual provider gives each successful traversal a distinct timing pair.
+        const same =
+          qualification?.lifecycle === q.lifecycle &&
+          qualification.generation === q.generation &&
+          qualification.startedMonotonicMs === q.startedMonotonicMs &&
+          qualification.finishedMonotonicMs === q.finishedMonotonicMs &&
+          qualification.startedAt === q.startedAt &&
+          qualification.finishedAt === q.finishedAt
+        const deadline = Math.min(
+          q.startedMonotonicMs + 30_000,
+          time + 30_000 - ageMs,
+          q.finishedMonotonicMs +
+            30_000 -
+            Math.max(0, q.finishedAt - inventory.observedFrom),
+        )
+        if (!same) {
+          revoke()
+          qualification = q
+          prepared = prepareRfidInventory(inventory.items)
+          inventoryUntil = deadline
+          inventoryObservedAt = inventory.observedFrom
+        } else inventoryUntil = Math.min(inventoryUntil, deadline)
+        if (time >= inventoryUntil) {
+          revoke()
+          qualification = undefined
+          prepared = undefined
+          return false
+        }
+        return true
+      },
     )
-    if (!same) {
-      revoke()
-      qualification = q
-      prepared = prepareRfidInventory(inventory.items)
-      inventoryUntil = deadline
-      inventoryObservedAt = inventory.observedFrom
-    } else inventoryUntil = Math.min(inventoryUntil, deadline)
-    if (time >= inventoryUntil) {
+    if (!consumed) {
       revoke()
       qualification = undefined
       prepared = undefined
-      return false
     }
-    return true
+    return consumed ?? false
   }
   function snapshot(): readonly RfidOfferProposal[] {
     if (closed) return []
     const time = clock()
     if (time === null) return []
     if (
+      !syncInventory(time) ||
       !qualification ||
       !prepared ||
       !qualification.isCurrent() ||

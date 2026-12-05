@@ -20,6 +20,7 @@ import { moonrakerManagesSpool } from './slot-spools.ts'
 import {
   readConfirmedSpools,
   removeConfirmedSpool,
+  replaceConfirmedSpool,
   saveConfirmedSpool,
   type ConfirmedSpoolBinding,
   type ConfirmedSpoolScope,
@@ -105,7 +106,7 @@ export function spoolConfirmationContext(input: {
 export interface ActiveSpoolSelection {
   readonly scope: ConfirmedSpoolScope
   readonly confirmed: Readonly<Record<string, ConfirmedSpoolBinding>>
-  /** Legacy numeric selections: display only, never service evidence. */
+  /** Persisted numeric selections: display only, never service evidence. */
   readonly unconfirmed: Readonly<Record<string, number>>
 }
 
@@ -126,7 +127,12 @@ export function loadActiveSpoolSelection(
       scope: { ...scope },
       // A present confirmed record is authoritative, even when empty.
       confirmed: read.kind === 'confirmed' ? { ...read.envelope.slots } : {},
-      unconfirmed: read.kind === 'legacy-unconfirmed' ? { ...read.slots } : {},
+      unconfirmed:
+        read.kind === 'confirmed'
+          ? { ...read.envelope.unconfirmed }
+          : read.kind === 'legacy-unconfirmed'
+            ? { ...read.slots }
+            : {},
     },
   }
 }
@@ -243,15 +249,6 @@ export type SpoolConfirmationOutcome =
   | { readonly kind: 'blocked'; readonly reason: SpoolConfirmationBlock }
   | { readonly kind: 'failed'; readonly reason: SpoolStorageFailure }
 
-function without<T>(
-  source: Readonly<Record<string, T>>,
-  slot: string,
-): Record<string, T> {
-  return Object.fromEntries(
-    Object.entries(source).filter(([key]) => key !== slot),
-  )
-}
-
 /**
  * Confirms one draft slot. The selection returned on success comes from the
  * storage write itself; any failure leaves the slot unconfirmed.
@@ -271,6 +268,14 @@ export function confirmSpoolDraft(input: {
   // The check already refused a missing selection; this narrows the type.
   if (!input.selection) return { kind: 'blocked', reason: 'context' }
   if (!input.storage) return { kind: 'failed', reason: 'read' }
+  const fresh = loadActiveSpoolSelection(input.storage, input.draft.scope)
+  if (fresh.kind === 'invalid') return { kind: 'failed', reason: fresh.reason }
+  const freshCheck = checkSpoolConfirmation(
+    input.draft,
+    input.context,
+    fresh.selection,
+  )
+  if (freshCheck.kind === 'blocked') return freshCheck
   const saved = saveConfirmedSpool(
     input.storage,
     input.draft.scope,
@@ -283,9 +288,59 @@ export function confirmSpoolDraft(input: {
     selection: {
       scope: { ...input.draft.scope },
       confirmed: { ...saved.envelope.slots },
-      unconfirmed: without(input.selection.unconfirmed, input.draft.slot),
+      unconfirmed: { ...saved.envelope.unconfirmed },
     },
   }
+}
+
+/** Explicit repair discards all old bindings, after checking a newly chosen draft. */
+export function repairSpoolDraft(input: {
+  readonly storage: SpoolStorage | null
+  readonly draft: SpoolConfirmationDraft
+  readonly context: SpoolConfirmationContext | null
+}): SpoolConfirmationOutcome {
+  const check = checkSpoolConfirmation(input.draft, input.context, {
+    scope: input.draft.scope,
+    confirmed: {},
+    unconfirmed: {},
+  })
+  if (check.kind === 'blocked') return check
+  if (!input.storage) return { kind: 'failed', reason: 'read' }
+  // A different tab may have repaired the record since the choice was made.
+  // Never replace a now-valid selection with a stale repair draft.
+  const current = readConfirmedSpools(input.storage, input.draft.scope)
+  if (current.kind !== 'invalid') return { kind: 'blocked', reason: 'context' }
+  if (current.reason === 'read') return { kind: 'failed', reason: 'read' }
+  const saved = replaceConfirmedSpool(
+    input.storage,
+    input.draft.scope,
+    input.draft.slot,
+    check.binding,
+  )
+  if (saved.kind === 'failure') return { kind: 'failed', reason: saved.reason }
+  return {
+    kind: 'confirmed',
+    selection: {
+      scope: { ...input.draft.scope },
+      confirmed: { ...saved.envelope.slots },
+      unconfirmed: { ...saved.envelope.unconfirmed },
+    },
+  }
+}
+
+/** Saved unavailable slots are display/removal only, never invented live slots. */
+export function unavailableSpoolSlots(
+  selection: ActiveSpoolSelection | null,
+  supported: readonly string[],
+): string[] {
+  return selection
+    ? [
+        ...new Set([
+          ...Object.keys(selection.confirmed),
+          ...Object.keys(selection.unconfirmed),
+        ]),
+      ].filter((slot) => !supported.includes(slot))
+    : []
 }
 
 export type SpoolRemovalOutcome =
@@ -312,13 +367,13 @@ export function removeSpoolSelection(input: {
     selection: {
       scope: { ...input.scope },
       confirmed: { ...saved.envelope.slots },
-      unconfirmed: without(input.selection.unconfirmed, input.slot),
+      unconfirmed: { ...saved.envelope.unconfirmed },
     },
   }
 }
 
 /**
- * Spool ids the card may draw for the current assignment: legacy selections
+ * Spool ids the card may draw for reported slots: unconfirmed selections
  * and confirmations of the current service only. Display data, never grams
  * evidence; another scope yields nothing from this selection.
  */
@@ -332,10 +387,13 @@ export function selectionDisplayAssignments(
     ([, binding]) =>
       service.kind === 'current' && binding.serviceId === service.serviceId,
   )
-  return {
+  const display = {
     ...selection.unconfirmed,
     ...Object.fromEntries(
       confirmed.map(([slot, binding]) => [slot, binding.spoolId]),
     ),
   }
+  return Object.fromEntries(
+    Object.entries(display).filter(([slot]) => context.slots.includes(slot)),
+  )
 }

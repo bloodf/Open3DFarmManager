@@ -2,6 +2,12 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { effectScope, reactive, ref } from 'vue'
 import { useSpoolFeaturePage } from '../../apps/farm/app/composables/useSpoolFeaturePage.ts'
 
+// Nuxt supplies these auto-imports in the app; this test supplies runtime stubs.
+declare global {
+  const useRoute: typeof import('vue-router').useRoute
+  const useRouter: typeof import('vue-router').useRouter
+}
+
 const lifecycle = vi.hoisted(() => ({
   mounted: [] as Array<() => Promise<void>>,
   unmount: [] as Array<() => void>,

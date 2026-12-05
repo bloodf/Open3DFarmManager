@@ -40,7 +40,7 @@ export async function fetchSpools(farmId: string, signal?: AbortSignal) {
       query: { sort: EMPTY_SPOOL_FILTERS.sort },
       retry: 0,
       timeout: 15_000,
-      signal,
+      ...(signal ? { signal } : {}),
     },
   )
   return {

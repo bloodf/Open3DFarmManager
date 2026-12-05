@@ -113,3 +113,96 @@ it('hides loader failures', async () => {
   expect(response.status).toBe(503)
   expect(JSON.parse(text)).toEqual({ error: 'unavailable' })
 })
+
+function mounted(
+  config: () => unknown,
+  loadKey = vi.fn(loader),
+  now = () => 150,
+) {
+  const app = createApp()
+  app.use(
+    '/api/rtc/inventory-key-metadata',
+    createSpoolReadKeyMetadataHandler(config, { loadKey, now }),
+  )
+  return () =>
+    toWebHandler(app)(
+      new Request('http://localhost/api/rtc/inventory-key-metadata'),
+    )
+}
+
+it('keeps a same-configuration failure latched after the loader recovers', async () => {
+  const loadKey = vi.fn(loader).mockRejectedValueOnce(new Error('unavailable'))
+  const read = mounted(() => structuredClone(config), loadKey)
+  expect((await read()).status).toBe(503)
+  expect((await read()).status).toBe(503)
+  expect(loadKey).toHaveBeenCalledTimes(1)
+})
+
+it('rejects backward wall clock movement across endpoint reads permanently', async () => {
+  let time = 150
+  const read = mounted(
+    () => config,
+    vi.fn(loader),
+    () => time,
+  )
+  expect((await read()).status).toBe(200)
+  time = 149
+  expect((await read()).status).toBe(503)
+  time = 151
+  expect((await read()).status).toBe(503)
+})
+
+it('shares concurrent creation and imports each key only once per generation', async () => {
+  const importKey = vi.spyOn(crypto.subtle, 'importKey')
+  const loadKey = vi.fn(loader)
+  const read = mounted(() => structuredClone(config), loadKey)
+  const responses = await Promise.all([read(), read(), read()])
+  expect(responses.map((response) => response.status)).toEqual([200, 200, 200])
+  expect(loadKey).toHaveBeenCalledTimes(1)
+  // One metadata public key, plus the loader's signing and pinned public keys.
+  expect(importKey).toHaveBeenCalledTimes(3)
+  expect((await read()).status).toBe(200)
+  expect(importKey).toHaveBeenCalledTimes(3)
+})
+
+it('replaces a trusted generation without serving prior metadata on failed rotation', async () => {
+  let trusted = structuredClone(config)
+  const loadKey = vi.fn(loader)
+  const read = mounted(() => trusted, loadKey)
+  expect(
+    decodeExpandedInventoryKeyMetadata(await (await read()).text()),
+  ).toEqual(metadata)
+  trusted = { ...config, metadata: { ...metadata, key_id: 'rotated-key' } }
+  expect((await read()).status).toBe(503)
+  expect((await read()).status).toBe(503)
+  expect(loadKey).toHaveBeenCalledTimes(2)
+})
+
+it('refuses an in-flight old generation after trusted rotation', async () => {
+  let release = () => {}
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let started = () => {}
+  const entered = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const loadKey = vi.fn(loader).mockImplementationOnce(async () => {
+    started()
+    await blocked
+    return loader()
+  })
+  let trusted = structuredClone(config)
+  const read = mounted(() => trusted, loadKey)
+  const old = read()
+  await entered
+  trusted = { ...config, metadata: { ...metadata, not_after: 190 } }
+  const rotated = await read()
+  expect(rotated.status).toBe(200)
+  expect(decodeExpandedInventoryKeyMetadata(await rotated.text())).toEqual(
+    trusted.metadata,
+  )
+  release()
+  expect((await old).status).toBe(503)
+  expect(loadKey).toHaveBeenCalledTimes(2)
+})

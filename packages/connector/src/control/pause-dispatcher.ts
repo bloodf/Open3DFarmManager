@@ -135,6 +135,16 @@ const Observation = z.strictObject({
         observedMono: mono,
       }),
       z.strictObject({
+        kind: z.literal('filament-exact-target'),
+        target: z
+          .string()
+          .min(1)
+          .max(64)
+          .regex(/^[\x21-\x7e]+$/),
+        tray: z.number().int().min(0).max(15),
+        observedMono: mono,
+      }),
+      z.strictObject({
         kind: z.literal('filament'),
         tray: z.number().int().min(0).max(15).nullable(),
         observedMono: mono,
@@ -220,7 +230,13 @@ export function controlEffectMatches(
         effect.color === args.color
       )
     case 'load_filament':
-      return effect.kind === 'filament' && effect.tray === args.tray
+      return typeof args.cfs_target === 'string'
+        ? effect.kind === 'filament-exact-target' &&
+            typeof effect.target === 'string' &&
+            effect.target === args.cfs_target
+        : effect.kind === 'filament' &&
+            typeof args.tray === 'number' &&
+            effect.tray === args.tray
     case 'unload_filament':
       return effect.kind === 'filament' && effect.tray === null
     case 'set_speed':

@@ -137,11 +137,12 @@ export function createKobraXControl(input: {
           call,
         )
       case 'load_filament': {
-        if (command.args.tray === undefined)
+        if (!('tray' in command.args) || command.args.tray === undefined)
           return refusedLocally('tray-required')
+        const tray = command.args.tray
         const slots = kobraXPrintSlots(input.facts.get().boxes).filter(
           ({ amsIndex, slot }) =>
-            amsIndex === command.args.tray && slot.remainingPercent !== 0,
+            amsIndex === tray && slot.remainingPercent !== 0,
         )
         return slots.length === 1
           ? ace.feed(slots[0]!.slot.index, call, slots[0]!.boxId)

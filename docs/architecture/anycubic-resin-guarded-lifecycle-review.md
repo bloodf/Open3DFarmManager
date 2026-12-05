@@ -35,13 +35,13 @@ The guarded capability is **not activated in production**; that is a missing sea
 
 Locations: `packages/connector/src/anycubic-resin/session.ts:588-596` (`send()`), `session.ts:104-116` (`publish()`), `packages/connector/src/anycubic-resin/control-driver.ts:224-233` (`prepareSend` hands out `operation.send`), `packages/connector/src/control/pause-dispatcher.ts:1282-1297` (the only supported caller).
 
-The registry does invalidate the *handoff*: `issuePermit` refuses a second permit (`attempt-writer-registry.ts:148-156`) and `handoff` throws unless the writer is `active` and the permit matches, then deletes the permit (`:163-179`). So no later write is possible through the contract, and the qualification criterion "a revoked writer leaves no later write" is met at the contract level.
+The registry does invalidate the _handoff_: `issuePermit` refuses a second permit (`attempt-writer-registry.ts:148-156`) and `handoff` throws unless the writer is `active` and the permit matches, then deletes the permit (`:163-179`). So no later write is possible through the contract, and the qualification criterion "a revoked writer leaves no later write" is met at the contract level.
 
 The closure itself stays live and unguarded:
 
 - Calling it after revocation or after `session.close()` publishes nothing, because mqtt 5.17.0 refuses first — `Client.publish` calls `_checkDisconnecting(callback)` while `end()` is in flight, and afterwards `_sendPacket` routes to `_storePacket`, which for QoS 0 with `queueQoSZero: false` (`session.ts:183`) invokes the callback with `Error('No connection to broker')`. `publish()` discards that error (`session.ts:112`, `() => finish()`), so the call **returns `undefined` and reports success** while nothing was written.
 - It still sets `sent = true` and starts the acknowledgement timer (`session.ts:589-593`), so the attempt degrades to an uncertain stop instead of refusing.
-- A second direct call publishes a second stop frame and overwrites `timer` (`session.ts:590-593`); the first timer's `waiter.finish` then clears the *new* timer, so the acknowledgement timeout is cancelled as a side effect.
+- A second direct call publishes a second stop frame and overwrites `timer` (`session.ts:590-593`); the first timer's `waiter.finish` then clears the _new_ timer, so the acknowledgement timeout is cancelled as a side effect.
 
 The safety property therefore currently rests on mqtt.js internals plus the transport being ended, not on this code. The existing test does not cover it: `tests/node/anycubic-resin-prepared-send.test.ts:146-148` proves only that a second permit cannot be issued; it never invokes `operation.send` directly.
 
@@ -104,7 +104,12 @@ Smallest bounded fix, synchronous so the enclosed interval is preserved, in `sen
 
 ```ts
 const job = readings.job
-if (!job || !stoppable(job) || job.taskId !== taskId || job.filename !== filename)
+if (
+  !job ||
+  !stoppable(job) ||
+  job.taskId !== taskId ||
+  job.filename !== filename
+)
   throw new Error('Photon stop unavailable')
 ```
 
@@ -186,9 +191,9 @@ An independent reviewer ran on `claudeAgent` / `claude-opus-5-5` against the imp
 
 **Disagreements, recorded rather than smoothed over.**
 
-- *Severity of the drain hang.* This review rates it high, the independent reviewer medium. Both agree on the mechanism and that it fails closed. The high rating stands because it stalls the journal row, the public reply, the assignment slot and `dispatcher.settled` with no error and no reason.
-- *Severity of the closure gap.* This review rates F1 medium, the independent reviewer low, on the grounds that the registry's single permit is the real invalidation the acceptance criteria require. This review keeps medium because the closure itself reports success for a call that wrote nothing.
-- *The fix for the drain hang.* The independent reviewer proposed settling pending publish finishers at `transportClosed` and amending test `:218-259`; this review first proposed a deadline that rejects. Corrected above: the deadline does not make `waitForDrain` reject in the dispatcher composition, because `closeDriverAttempt` poisons and deliberately never returns (`pause-dispatcher.ts:963-969`). The independent reviewer's option is the one that removes the hang in both compositions, at the cost of amending an existing test assertion. That trade-off is an owner decision.
+- _Severity of the drain hang._ This review rates it high, the independent reviewer medium. Both agree on the mechanism and that it fails closed. The high rating stands because it stalls the journal row, the public reply, the assignment slot and `dispatcher.settled` with no error and no reason.
+- _Severity of the closure gap._ This review rates F1 medium, the independent reviewer low, on the grounds that the registry's single permit is the real invalidation the acceptance criteria require. This review keeps medium because the closure itself reports success for a call that wrote nothing.
+- _The fix for the drain hang._ The independent reviewer proposed settling pending publish finishers at `transportClosed` and amending test `:218-259`; this review first proposed a deadline that rejects. Corrected above: the deadline does not make `waitForDrain` reject in the dispatcher composition, because `closeDriverAttempt` poisons and deliberately never returns (`pause-dispatcher.ts:963-969`). The independent reviewer's option is the one that removes the hang in both compositions, at the cost of amending an existing test assertion. That trade-off is an owner decision.
 
 **Also confirmed by the independent reviewer, and worth recording.** mqtt-packet corks the stream and uncorks on `nextTick`, so the TLS write of an already-buffered frame happens one tick after `handoff` returns, and the QoS-0 callback fires before the bytes reach the socket. Settling that callback is therefore not proof of a write; the drain correctly waits for the socket's `close`, and `destroy` discards the corked buffer. Bytes already in the kernel buffer may still leave after `close`; those are the handed-off bytes, already recorded as outcome `unknown`, not a new write.
 

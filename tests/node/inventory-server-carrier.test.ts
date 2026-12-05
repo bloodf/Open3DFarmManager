@@ -430,7 +430,7 @@ async function transport(options: {
 }
 
 /** An explicit, dedicated purpose configuration with a real Ed25519 purpose key. */
-async function purposeKey(directory: string, wall: number) {
+async function purposeKey(directory: string, wall: number, recent = false) {
   const key = await crypto.subtle.generateKey('Ed25519', true, [
     'sign',
     'verify',
@@ -480,7 +480,7 @@ async function purposeKey(directory: string, wall: number) {
     issuer: 'issuer_text',
     key_id: 'kid_text',
     public_key_spki: spki,
-    not_before: Math.max(0, wall - 1000),
+    not_before: recent ? Math.max(0, wall - 1000) : 0,
     not_after: wall + 100_000,
   }
   assert.ok(encodeExpandedInventoryKeyMetadata(metadata).length > 0)
@@ -944,7 +944,7 @@ test('real coordinator and browser carrier deliver one final operator observatio
     const request = t.inventoryRequest()!
     assert.equal(request.t, 'browser.inventory-request')
     assert.equal(request.transport_id, t.transportId)
-    const { purpose } = await purposeKey(directory, t.wall)
+    const { purpose } = await purposeKey(directory, t.wall, true)
     let reads = 0
     const carrier = await createInventoryIssuanceCarrier({
       purpose,

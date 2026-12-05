@@ -16,7 +16,7 @@ import type {
 } from './integration-delivery.ts'
 import type { IncomingMessage } from 'node:http'
 import { randomUUID } from 'node:crypto'
-import { createLogger } from '@open3dfarmmanager/shared'
+import { createLogger } from '../../../../packages/shared/src/log.ts'
 import type { SessionConfig } from 'nuxt/server'
 import {
   decodeSignallingClientFrame,

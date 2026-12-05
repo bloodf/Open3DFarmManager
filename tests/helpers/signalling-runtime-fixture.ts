@@ -27,7 +27,6 @@ import { EventEmitter } from 'node:events'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { useSession } from 'nuxt/server'
 import { SignallingRuntime } from '../../apps/farm/server/services/signalling-runtime.ts'
-import { signallingSocketHooks } from '../../apps/farm/server/services/signalling-routes.ts'
 import {
   SESSION_COOKIE_NAME,
   SESSION_COOKIE_ATTRIBUTES,

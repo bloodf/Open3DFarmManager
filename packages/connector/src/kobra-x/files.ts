@@ -72,12 +72,18 @@ function parseFiles(report: KobraXReport): KobraXFile[] {
   if (!Array.isArray(records)) return []
   return records.slice(0, 500).flatMap((value) => {
     const item = record(value)
-    if (typeof item.filename !== 'string' || !item.filename) return []
+    // An overlong name is dropped, never cut into another file's identity.
+    if (
+      typeof item.filename !== 'string' ||
+      !item.filename ||
+      item.filename.length > 255
+    )
+      return []
     const size = bounded(item.size)
     const modified = bounded(item.timestamp)
     return [
       {
-        filename: item.filename.slice(0, 255),
+        filename: item.filename,
         ...(size !== undefined ? { sizeBytes: size } : {}),
         ...(modified !== undefined ? { modifiedAtMs: modified } : {}),
       },

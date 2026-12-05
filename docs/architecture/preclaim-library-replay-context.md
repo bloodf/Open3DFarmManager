@@ -1,5 +1,11 @@
 # Contexto da biblioteca antes da claim original
 
+## Correção de escopo aprovada (exact7faf)
+
+O redesign de pré-claim com identidade autenticada de item/versão proposto neste documento está supersedido como pré-requisito para os mapeamentos de recuperação aprovados em [durable recovery of an uncertain library replay](replay-attempt-recovery-design.md). O contrato aprovado pode ler a tentativa original exata usando comando e digest do wire originais quando o principal, navegador e origem originais correspondem, o contexto verificado corresponde e a autorização fresca satisfaz todos os vínculos exigidos. Isso não atribui ao contexto `signed-content-only` propriedade autoritativa de item/versão da biblioteca: ele preserva apenas argumentos assinados e não comprova qual item ou versão foi selecionado.
+
+As conclusões históricas abaixo sobre a ausência de identidade autenticada de item/versão e as limitações dos chamadores permanecem válidas para esse requisito de propriedade. A afirmação de que todos esses registros são irrecuperáveis é limitada: evidência legada ou de API não ganha proveniência por inferência, e nenhuma leitura aprovada pode ignorar os vínculos originais, o contexto verificado ou a autorização fresca. Esta correção não propõe registro, backfill ou inferência de biblioteca, nem ativa nova autoridade, envio/reenvio ou liberação.
+
 ## Conclusão e limite atual
 
 A claim original ainda não dispõe de identidade autenticada de item e versão. `readOriginalBrowserProvenance` declara essa ausência; `library_context.kind = signed-content-only` registra apenas argumentos assinados. Seus testes não habilitam leitura histórica de item/versão. Registros originais existentes, legados e de API continuam irrecuperáveis para essa finalidade, sem backfill, inferência por hash ou promoção de evidência antiga.

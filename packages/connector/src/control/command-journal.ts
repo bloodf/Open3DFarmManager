@@ -1617,7 +1617,10 @@ export function readCommandAction(
 }
 
 /** Trusted internal evidence accessor, never authorization, completion or release evidence.
- * Item/version provenance is absent at this boundary, so these records are unrecoverable.
+ * `signed-content-only` cannot establish authoritative library item/version ownership.
+ * It can still support an approved exact original-command and wire-digest read when
+ * the original principal, browser and origin match, its context verifies, and fresh
+ * authorization constraints pass.
  */
 export function readOriginalBrowserProvenance(
   handle: CommandJournalHandle,

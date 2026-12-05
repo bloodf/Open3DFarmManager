@@ -25,6 +25,16 @@ import {
   SIGNALLING_RATE_LIMIT_CLOSE_CODE,
 } from '../../../../packages/farm-protocol/src/signalling-socket.ts'
 import {
+  EXPANDED_INVENTORY_SERVICE_SUPPORT_HEADER,
+  EXPANDED_INVENTORY_SERVICE_SUPPORT_VALUE,
+  EXPANDED_INVENTORY_SIGNALLING_PROTOCOL,
+  ExpandedInventoryClientControl,
+  decodeNegotiatedSignallingClientFrame,
+  encodeExpandedInventoryServerFrame,
+  expandedInventoryCarrierDecision,
+  type ExpandedInventoryEndpointSupport,
+} from '../../../../packages/farm-protocol/src/expanded-inventory-negotiation.ts'
+import {
   decodePauseSignallingClientFrame,
   encodePauseSignallingServerFrame,
   type PauseSignallingServerFrame,
@@ -143,6 +153,14 @@ type State =
 interface Connection {
   readonly request: IncomingMessage
   readonly mode: SignallingMode
+  /** The single token this upgrade request offered. Never a list. */
+  readonly offeredProtocol: string
+  /** The token the native socket actually selected. Null until `open` proves it. */
+  selectedProtocol: string | null
+  /** Exact `1` on a read-only Connector upgrade request only. */
+  readonly serviceSupportHeader: boolean
+  /** Latched when an expanded carrier is refused; the base session stays valid. */
+  expandedInventoryRefused: boolean
   readonly pause: PauseOwner | undefined
   resource: SignallingResourceHandle
   resources: SignallingWebSocketResources
@@ -203,6 +221,18 @@ const after = (ms: number, callback: () => void) => {
 function identityPins(value: Identity): string {
   const { validUntil: _, ...identity } = value.identity
   return canonicalize(identity)
+}
+/** The token the native WebSocket actually selected during the handshake. */
+function selectedSignallingProtocol(peer: unknown): string | null {
+  if (!peer || typeof peer !== 'object' || !('_internal' in peer)) return null
+  const internal: unknown = peer._internal
+  if (!internal || typeof internal !== 'object' || !('ws' in internal))
+    return null
+  const socket: unknown = internal.ws
+  if (!socket || typeof socket !== 'object' || !('protocol' in socket))
+    return null
+  const protocol: unknown = socket.protocol
+  return typeof protocol === 'string' ? protocol : null
 }
 /** A server-owned ephemeral rendezvous. Neither a JWT nor an in-memory receipt
  * admits a later operation: relay authorization is reread through the coordinator.
@@ -520,6 +550,14 @@ export class SignallingRuntime {
       connection = {
         request,
         mode,
+        offeredProtocol: inspected.protocol,
+        selectedProtocol: null,
+        serviceSupportHeader:
+          role === 'connector' &&
+          mode === 'read-only' &&
+          inspected.headers.get(EXPANDED_INVENTORY_SERVICE_SUPPORT_HEADER) ===
+            EXPANDED_INVENTORY_SERVICE_SUPPORT_VALUE,
+        expandedInventoryRefused: false,
         pause,
         resource,
         resources,
@@ -597,6 +635,19 @@ export class SignallingRuntime {
         native.port.terminate()
         return
       }
+      // An opt-in attempt must be the token the native upgrade actually
+      // selected and echoed. Never accept a GET, a header boolean or another
+      // socket. Legacy attempts keep their unchanged strict boundary behaviour.
+      const selected = selectedSignallingProtocol(peer)
+      if (
+        connection.offeredProtocol === EXPANDED_INVENTORY_SIGNALLING_PROTOCOL &&
+        selected !== EXPANDED_INVENTORY_SIGNALLING_PROTOCOL
+      ) {
+        native.port.terminate()
+        this.#close(connection)
+        return
+      }
+      connection.selectedProtocol = selected
       connection.native = native.port
     } catch {
       if (connection) this.#close(connection)
@@ -765,7 +816,9 @@ export class SignallingRuntime {
         : encodeSignallingServerFrame(SignallingServerFrame.parse(frame)),
     )
   }
-  #endpoint(connection: Connection): SignallingMetadataPort {
+  #endpoint(connection: Connection): SignallingMetadataPort & {
+    readonly expandedInventory?: ExpandedInventoryEndpointSupport
+  } {
     return {
       armDeadline: (remaining, expired) => {
         if (!this.#owned(connection)) throw Error('Closed endpoint')
@@ -776,14 +829,75 @@ export class SignallingRuntime {
       },
       send: (wire) => this.#wire(connection, wire),
       close: () => this.#close(connection),
+      // Read from this socket's own verified selection, never from a request field.
+      ...(connection.mode === 'read-only' && connection.selectedProtocol
+        ? {
+            expandedInventory: Object.freeze({
+              selectedProtocol: connection.selectedProtocol,
+              serviceSupportHeader: connection.serviceSupportHeader,
+            }),
+          }
+        : {}),
     }
+  }
+  /** An opted-in read-only socket may parse the extension; nothing else may. */
+  #negotiated(connection: Connection): boolean {
+    return (
+      connection.mode === 'read-only' &&
+      connection.selectedProtocol === EXPANDED_INVENTORY_SIGNALLING_PROTOCOL
+    )
+  }
+  /**
+   * Expanded carriers are permitted only after this transport's mutual support
+   * control. This unit activates no issuer, observation or channel, so every
+   * recognized carrier is an expected expanded refusal: it latches expanded
+   * state closed, grants no role or row, and leaves the ordinary session valid.
+   */
+  #receiveExpandedInventory(
+    connection: Connection,
+    control: ExpandedInventoryClientControl,
+  ): void {
+    const state = connection.state
+    const handle =
+      state.kind === 'browser.active'
+        ? state.link.browserHandle
+        : state.kind === 'connector.active'
+          ? state.handle
+          : null
+    const description = handle?.describe() ?? null
+    const decision = expandedInventoryCarrierDecision({
+      role: state.kind === 'browser.active' ? 'browser' : 'connector',
+      support:
+        description?.mode === 'read-only' &&
+        description.expandedInventorySupport
+          ? 'support-known'
+          : 'unsupported',
+      transportId: description?.transportId ?? null,
+      control,
+      latched: connection.expandedInventoryRefused,
+    })
+    // Out-of-state and duplicate carriers are refused without any new bytes.
+    connection.expandedInventoryRefused = true
+    if (decision === 'unavailable' && description)
+      this.#wire(
+        connection,
+        encodeExpandedInventoryServerFrame({
+          v: 1,
+          t: 'rtc.inventory-unavailable',
+          transport_id: description.transportId,
+          reason: 'unavailable',
+        }),
+      )
   }
   async #process(connection: Connection, wire: string): Promise<void> {
     if (!this.#owned(connection)) return
+    const negotiated = this.#negotiated(connection)
     const frame =
       connection.mode === 'pause'
         ? decodePauseSignallingClientFrame(wire)
-        : decodeSignallingClientFrame(wire)
+        : negotiated
+          ? decodeNegotiatedSignallingClientFrame(wire)
+          : decodeSignallingClientFrame(wire)
     if (frame.t.startsWith('rtc.')) {
       const state = connection.state
       const handle =
@@ -795,6 +909,13 @@ export class SignallingRuntime {
       if (!handle || !(await handle.relay(wire)))
         throw new Error('Relay denied')
       return
+    }
+    if (connection.mode === 'read-only') {
+      const expanded = ExpandedInventoryClientControl.safeParse(frame)
+      if (expanded.success) {
+        this.#receiveExpandedInventory(connection, expanded.data)
+        return
+      }
     }
     // The switch is explicit: an authenticated machine cannot act as a browser.
     const control = frame

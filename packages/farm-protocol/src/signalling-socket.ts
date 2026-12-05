@@ -158,7 +158,9 @@ export const SIGNALLING_MESSAGE_BUCKET_CAPACITY = 60
 export const SIGNALLING_MESSAGE_REFILL_PER_SECOND = 10
 // RFC 6455 application-defined policy close code for signalling rate limits.
 export const SIGNALLING_RATE_LIMIT_CLOSE_CODE = 4429
-function parse(wire: unknown): unknown {
+/** The single outer budget for every signalling socket frame. It is applied to
+ * the raw UTF-8 bytes before any JSON parsing, so no extension may widen it. */
+export function parseSignallingSocketWire(wire: unknown): unknown {
   if (
     typeof wire !== 'string' ||
     wire.length > MAX_SIGNALLING_SOCKET_BYTES ||
@@ -172,18 +174,18 @@ function parse(wire: unknown): unknown {
     maxStringChars: 8192,
   })
 }
-function utf8Bytes(text: string): number {
+export function utf8Bytes(text: string): number {
   return new TextEncoder().encode(text).byteLength
 }
 export function decodeSignallingClientFrame(
   wire: unknown,
 ): SignallingClientFrame {
-  return SignallingClientFrame.parse(parse(wire))
+  return SignallingClientFrame.parse(parseSignallingSocketWire(wire))
 }
 export function decodeSignallingServerFrame(
   wire: unknown,
 ): SignallingServerFrame {
-  return SignallingServerFrame.parse(parse(wire))
+  return SignallingServerFrame.parse(parseSignallingSocketWire(wire))
 }
 export function encodeSignallingServerFrame(
   input: SignallingServerFrame,

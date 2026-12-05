@@ -6,6 +6,7 @@ import {
   checkMutationOrigin,
   configuredAuthOrigin,
 } from '../utils/auth/boundary.ts'
+import { EXPANDED_INVENTORY_SIGNALLING_PROTOCOL } from '../../../../packages/farm-protocol/src/expanded-inventory-negotiation.ts'
 
 export const SIGNALLING_SUBPROTOCOL = 'open3dfarm.signalling.v1'
 export const PAUSE_SIGNALLING_SUBPROTOCOL = 'open3dfarm.pause-signalling.v1'
@@ -32,10 +33,13 @@ const paths = {
     connector: '/api/signalling/config-connector',
   },
 }
-const subprotocols = {
-  'read-only': SIGNALLING_SUBPROTOCOL,
-  pause: PAUSE_SIGNALLING_SUBPROTOCOL,
-  configuration: CONFIGURATION_SIGNALLING_SUBPROTOCOL,
+/** Exactly one offered token per attempt, never a list. Read-only also accepts
+ * the opt-in token; pause and configuration keep their single strict token and
+ * never gain a second one. The native upgrade echoes the offered token. */
+const acceptedProtocols = {
+  'read-only': [SIGNALLING_SUBPROTOCOL, EXPANDED_INVENTORY_SIGNALLING_PROTOCOL],
+  pause: [PAUSE_SIGNALLING_SUBPROTOCOL],
+  configuration: [CONFIGURATION_SIGNALLING_SUBPROTOCOL],
 }
 function object(value: unknown): value is object {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -177,7 +181,12 @@ export function inspectSignallingUpgrade(
   role: SignallingSocketRole,
   configuredOrigin: string,
   mode: SignallingUpgradeMode = 'read-only',
-): { request: IncomingMessage; headers: Headers; origin: string } {
+): {
+  request: IncomingMessage
+  headers: Headers
+  origin: string
+  protocol: string
+} {
   if (
     (role !== 'browser' && role !== 'connector') ||
     !Object.hasOwn(paths, mode)
@@ -208,11 +217,13 @@ export function inspectSignallingUpgrade(
     if (bytes > 16384) throw new Error('Signalling header limit exceeded')
     values.set(name, value)
   }
+  const offered = values.get('sec-websocket-protocol')
   if (
     values.get('host') !== new URL(origin).host ||
     values.get('upgrade')?.toLowerCase() !== 'websocket' ||
     values.get('sec-websocket-version') !== '13' ||
-    values.get('sec-websocket-protocol') !== subprotocols[mode] ||
+    offered === undefined ||
+    !acceptedProtocols[mode].includes(offered) ||
     !/^[A-Za-z0-9+/]{21}[AQgw]==$/.test(values.get('sec-websocket-key') ?? '')
   )
     throw new Error('Invalid signalling handshake')
@@ -258,7 +269,12 @@ export function inspectSignallingUpgrade(
       values.get('sec-fetch-mode') !== 'websocket')
   )
     throw new Error('Machine signalling cannot use browser credentials')
-  return { request, headers: new Headers([...values]), origin }
+  return {
+    request,
+    headers: new Headers([...values]),
+    origin,
+    protocol: offered,
+  }
 }
 /** Only unseals our maintained host-only cookie; the caller still needs the
  * no-touch DB authority reader and fresh P-256 proof. No cookie is issued here. */

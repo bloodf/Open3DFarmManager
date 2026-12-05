@@ -21,6 +21,11 @@ import {
 import { acceptSignallingProof } from './signalling-proof-acceptance.ts'
 import { decodeAuthenticatedSignallingFrame } from '../../../../packages/farm-protocol/src/authenticated-signalling.ts'
 import {
+  encodeExpandedInventoryServerFrame,
+  expandedInventoryMutualSupport,
+  type ExpandedInventoryEndpointSupport,
+} from '../../../../packages/farm-protocol/src/expanded-inventory-negotiation.ts'
+import {
   signallingClockSample,
   signallingRemaining,
   type SignallingReadBudget,
@@ -74,6 +79,8 @@ export interface SignallingEndpoint {
   send(wire: string): void
   bindReadOnly(binding: RtcSessionBinding): void
   close(): void
+  /** Facts read from this peer's own native socket. Absent means no opt-in. */
+  readonly expandedInventory?: ExpandedInventoryEndpointSupport
 }
 export interface SignallingClock {
   wall(): number
@@ -92,6 +99,7 @@ interface Peer {
   proved: boolean
   seq: number
   ice: number
+  readonly expandedInventory: ExpandedInventoryEndpointSupport | undefined
 }
 interface Context {
   scope: SignallingScope
@@ -113,6 +121,8 @@ interface Context {
   connector: Peer | null
   browserChallenge: BrowserTransportProofChallenge
   connectorChallenge: CredentialProofChallenge | null
+  /** True only after one support control reached both peers of this transport. */
+  inventorySupport: boolean
   token: string | null
   offer: string | null
   answer: string | null
@@ -272,6 +282,7 @@ export class SignallingCoordinator {
         proved: false,
         seq: 0,
         ice: 0,
+        expandedInventory: endpoint.expandedInventory,
       }
       const context: Context = {
         scope: parsed.data,
@@ -293,6 +304,7 @@ export class SignallingCoordinator {
         connector: null,
         browserChallenge: challenge,
         connectorChallenge: null,
+        inventorySupport: false,
         token: null,
         offer: null,
         answer: null,
@@ -386,6 +398,7 @@ export class SignallingCoordinator {
       proved: false,
       seq: 0,
       ice: 0,
+      expandedInventory: endpoint.expandedInventory,
     }
     c.connector = peer
     this.handles.set(peer.handle, { context: c, peer })
@@ -527,6 +540,7 @@ export class SignallingCoordinator {
     agentId: string
     farmId: string
     jti: string
+    expandedInventorySupport: boolean
   } | null {
     const found = this.handles.get(handle)
     if (!found || !this.live(found.context)) return null
@@ -539,6 +553,7 @@ export class SignallingCoordinator {
       agentId: c.authority.agent_id,
       farmId: c.authority.farm_id,
       jti: c.authority.credential_jti,
+      expandedInventorySupport: c.inventorySupport,
     }
   }
   receive(handle: SignallingHandle, wire: unknown): boolean {
@@ -663,6 +678,31 @@ export class SignallingCoordinator {
             c.browser.endpoint.bindReadOnly(structuredClone(binding))
             if (!this.live(c)) throw new Error('Closed during binding')
             c.connector?.endpoint.bindReadOnly(structuredClone(binding))
+            // Exactly one mutual support control per admitted v2 transport. It
+            // proves both peer parsers and grants no role, channel or row.
+            const connector = c.connector,
+              browserSupport = c.browser.expandedInventory,
+              connectorSupport = connector?.expandedInventory
+            if (
+              connector &&
+              connectorSupport &&
+              browserSupport &&
+              c.admitted &&
+              !c.inventorySupport &&
+              expandedInventoryMutualSupport({
+                browser: browserSupport,
+                connector: connectorSupport,
+              })
+            ) {
+              const support = encodeExpandedInventoryServerFrame({
+                v: 1,
+                t: 'rtc.inventory-support',
+                transport_id: c.id,
+              })
+              c.browser.endpoint.send(support)
+              connector.endpoint.send(support)
+              c.inventorySupport = true
+            }
           }
           delivered = true
         } finally {

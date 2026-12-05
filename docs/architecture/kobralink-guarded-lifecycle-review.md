@@ -344,7 +344,7 @@ Baseline before work: 229 GiB available on `/dev/nvme1n1p1` (52% used); `git sta
 
 Task-owned resources created:
 
-- `$ORQ_TMP` = `/home/cortexos/Developer/t3-cortexos/projects/Open3DFarmManager/.orq/tmp/review-kobralink-guarded-lifecycle-a1`, exported as `TMPDIR`/`TMP`/`TEMP` for every shell. It holds one file, `probe-cancel.mjs` (1.6 KiB), retained as diagnostic evidence for F0 because F0 is the one finding whose trigger rests on runtime behaviour rather than on read source.
+- `$ORQ_TMP` = `.orq/tmp/review-kobralink-guarded-lifecycle-a1`, exported as `TMPDIR`/`TMP`/`TEMP` for every shell. It holds one file, `probe-cancel.mjs` (1.6 KiB), retained as diagnostic evidence for F0 because F0 is the one finding whose trigger rests on runtime behaviour rather than on read source.
 - `.codegraph/` in this checkout, 598 MiB — created by `codegraph init -y` in **this** checkout only, which owns its own index. `codegraph sync` exits 0 without initializing an absent index, so `init` is required; that is the gap worth knowing.
 
 Removed: a transient `node-compile-cache/` directory that Node created inside `$ORQ_TMP` while running the probe — task-owned, disposable, no evidence value. Nothing else was removed. No worktree, simulator, container, volume, network, service or generated build output was created. No dependencies were installed. The probe's loopback server was closed by the script. No other agent's edits or dirty files were touched; no pre-existing `dist`, cache or output was removed. The temporary `git add -N` used to run `git diff --check` on the untracked report was reset, leaving the index as found.

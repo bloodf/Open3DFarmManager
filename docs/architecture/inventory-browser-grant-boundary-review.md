@@ -295,7 +295,7 @@ the transport closes. This is the documented outage bound, not a defect.
 - Baseline: clean worktree (`git status --porcelain` empty), 223 GiB available at
   the final check.
 - Created: this report, and the empty task directory
-  `/home/cortexos/Developer/t3-cortexos/projects/Open3DFarmManager/.orq/tmp/review-inventory-browser-grant-boundary-a1`.
+  `.orq/tmp/review-inventory-browser-grant-boundary-a1`.
 - No worktree, service, daemon, index, simulator, container, image, volume,
   network or dependency was created or started. No pre-existing resource was
   removed, and no other edit or untracked file was touched.

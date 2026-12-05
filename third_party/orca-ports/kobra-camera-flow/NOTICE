@@ -1,0 +1,3 @@
+Ported from bloodf/kobracontrol@94c76fd64d3600c7a43801a0540c799c0d6f9570
+Source: src/kobracontrol/camera.py (FrameSplitter, Camera ack/send/drain, Relay ack/resend_init/emit)
+License: GPL-3.0-only. See LICENSE in this directory.

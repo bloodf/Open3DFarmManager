@@ -64,6 +64,9 @@ export function liveReplayInfo(
         ...(spool?.remainingPercent !== undefined
           ? { spoolmanRemainingPercent: spool.remainingPercent }
           : {}),
+        ...(spool?.remainingGrams !== undefined
+          ? { spoolmanRemainingGrams: spool.remainingGrams }
+          : {}),
         ...(spool?.colorHex ? { spoolmanColorHex: spool.colorHex } : {}),
       }
     }),

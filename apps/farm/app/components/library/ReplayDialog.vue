@@ -4,7 +4,6 @@ import { computed, ref, watch } from 'vue'
 import Dialog from '../ui/Dialog.vue'
 import Button from '../ui/Button.vue'
 import { locationLabel } from '../../utils/library-view.ts'
-import type { MatchedSlot } from '../../utils/filament-match.ts'
 import FilamentMatch from './FilamentMatch.vue'
 import {
   replayDisplayedOutcome,
@@ -16,10 +15,11 @@ import {
   buildArgs,
   confirmationError,
   defaultPrinter,
-  effectiveSlotColour,
+  chosenReplaySlot,
   groupPrinters,
   replayOutcomeText,
   suggestMapping,
+  slotValue,
   usesAms,
   type ReplayLevel,
   type ReplayPrinter,
@@ -107,27 +107,6 @@ watch(
 
 const slotLabel = (m: ReplayPrinter['materials'][number], index: number) =>
   `Slot ${m.slot || index + 1}: ${m.materialType ?? 'material desconhecido'}`
-const slotValue = (m: ReplayPrinter['materials'][number], index: number) =>
-  /^\d{1,3}$/.test(m.slot) ? Number(m.slot) : index
-/** The slot chosen for a filament, as the match view shows it; null until one is chosen.
- * Spoolman's colour and percentage for the slot's active spool come first. */
-function chosen(index: number): MatchedSlot | null {
-  const printer = selected.value
-  if (!printer) return null
-  const at = printer.materials.findIndex(
-    (m, slot) => slotValue(m, slot) === mapping.value[index],
-  )
-  const m = printer.materials[at]
-  if (!m) return null
-  return {
-    label: `Slot ${m.slot || at + 1}`,
-    materialType: m.materialType,
-    // Spoolman's active spool first, as the local reel did; else the printer.
-    colorHex: effectiveSlotColour(m),
-    remainingPercent: m.remainingPercent,
-    spoolmanRemainingPercent: m.spoolmanRemainingPercent,
-  }
-}
 
 async function confirm() {
   const printer = selected.value
@@ -308,7 +287,7 @@ function confirmPrinterChecked() {
               type: tool.filamentType,
               colour: tool.filamentColour,
             }"
-            :matched="chosen(index)"
+            :matched="chosenReplaySlot(selected, mapping, index)"
           />
         </div>
       </section>

@@ -1,4 +1,9 @@
 import { z } from 'zod'
+import {
+  prepareAuthenticatedRecoveryRead,
+  verifyAuthenticatedRecoveryRead,
+  type AuthenticatedRecoveryRead,
+} from './webrtc/pause-control-peer'
 import { canonicalize } from '../../../../packages/farm-protocol/src/canonical'
 import { SignedCommandV2 } from '../../../../packages/farm-protocol/src/command-v2'
 import { ControlSessionBinding } from '../../../../packages/farm-protocol/src/control-session-binding'
@@ -76,7 +81,13 @@ export const unsupportedRecoveryTransport: RecoveryTransport = Object.freeze({
 type Store = Pick<
   ReturnType<typeof createReplayAttemptStore>,
   'loadReplayAttempts' | 'recordReplayEvidence' | 'recordReplayInspection'
->
+> &
+  Partial<
+    Pick<
+      ReturnType<typeof createReplayAttemptStore>,
+      'recordReplayRecovery' | 'beginReplayRecovery'
+    >
+  >
 type Timers = Readonly<{
   set: (run: () => void, ms: number) => unknown
   clear: (handle: unknown) => void
@@ -115,6 +126,7 @@ type Pending = {
   request: ReplayRecoveryRequest
   epoch: number
   identity: string
+  resolveMissing: boolean
   timer: unknown
   settle: (outcome: RecoveryOutcome) => void
 }
@@ -228,6 +240,8 @@ export function createReplayRecoveryController(
     request: ReplayRecoveryRequest,
     reply: ReplayRecoveryReply,
     startEpoch: number,
+    proof: AuthenticatedRecoveryRead | null,
+    resolveMissing: boolean,
   ): Promise<RecoveryOutcome> {
     if (reply.result.status === 'unavailable') return { status: 'unavailable' }
     const receipt: ReplayInspectionReceipt | null =
@@ -241,11 +255,21 @@ export function createReplayRecoveryController(
     try {
       if (reply.t === 'control.recovery-result') {
         if (reply.result.status !== 'evidence') return { status: 'unavailable' }
-        await store.recordReplayEvidence(
-          context,
-          request.attempt,
-          reply.result.evidence,
-        )
+        if (resolveMissing) {
+          if (!proof || !store.recordReplayRecovery)
+            return { status: 'unavailable' }
+          await store.recordReplayRecovery(
+            context,
+            request.attempt,
+            proof,
+            now(),
+          )
+        } else
+          await store.recordReplayEvidence(
+            context,
+            request.attempt,
+            reply.result.evidence,
+          )
       }
       if (epoch !== startEpoch) return { status: 'aborted' }
       if (receipt) await store.recordReplayInspection(context, receipt)
@@ -291,19 +315,39 @@ export function createReplayRecoveryController(
       invalidate()
       return
     }
+    const proof = current.resolveMissing
+      ? verifyAuthenticatedRecoveryRead(
+          transport,
+          current.request,
+          reply,
+          control,
+          () =>
+            !disposed && current.epoch === epoch
+              ? verified(current.request.attempt, 'start_library_print')
+              : null,
+        )
+      : null
+    if (current.resolveMissing && !proof) {
+      finish({ status: 'unavailable' })
+      return
+    }
     // Seal before committing: duplicates and late replies are dropped.
     pending = null
     timers.clear(current.timer)
-    void commit(current.request, reply, current.epoch).then(
-      current.settle,
-      () => current.settle({ status: 'commit-failed' }),
-    )
+    void commit(
+      current.request,
+      reply,
+      current.epoch,
+      proof,
+      current.resolveMissing,
+    ).then(current.settle, () => current.settle({ status: 'commit-failed' }))
   }
 
   async function run(
     cmdId: string,
     kind: 'read' | 'inspect',
     inspectionId?: string,
+    resolveMissing = false,
   ): Promise<RecoveryOutcome> {
     const refuse = (reason: RecoveryRefusal): RecoveryOutcome => ({
       status: 'refused',
@@ -320,6 +364,17 @@ export function createReplayRecoveryController(
     if (epoch !== startEpoch) return { status: 'aborted' }
     if (pending) return refuse('busy')
     if (typeof row === 'string') return refuse(row)
+    if (
+      resolveMissing &&
+      (!('originalTransportResult' in row) ||
+        ('recoveryRead' in row && row.recoveryRead) ||
+        !('unknownEvidence' in row) ||
+        row.originalTransportResult !== null ||
+        row.unknownEvidence ||
+        row.receipt ||
+        row.evidence?.outcome === 'outcome-unknown')
+    )
+      return { status: 'unavailable' }
     const attempt = row.prepared.attempt
     const action = kind === 'read' ? 'start_library_print' : 'clear_hold'
     const control = verified(attempt, action)
@@ -329,7 +384,9 @@ export function createReplayRecoveryController(
       (row.receipt ||
         row.prepared.originalOutcome === 'not-sent' ||
         row.prepared.originalOutcome === 'applied' ||
-        (row.evidence && row.evidence.outcome !== 'outcome-unknown'))
+        (row.evidence &&
+          row.evidence.outcome !== 'outcome-unknown' &&
+          !('recoveryRead' in row && row.recoveryRead)))
     )
       return refuse('not-inspectable')
     let request: ReplayRecoveryRequest
@@ -356,12 +413,20 @@ export function createReplayRecoveryController(
     } catch {
       return refuse('unauthorized')
     }
+    if (
+      resolveMissing &&
+      (!store.recordReplayRecovery ||
+        !store.beginReplayRecovery ||
+        !prepareAuthenticatedRecoveryRead(transport, request, control))
+    )
+      return { status: 'unavailable' }
     detach ??= transport.onReply(receive)
     return new Promise<RecoveryOutcome>((settle) => {
       const entry: Pending = {
         request,
         epoch: startEpoch,
         identity: identityOf(control),
+        resolveMissing,
         timer: null,
         settle,
       }
@@ -370,27 +435,45 @@ export function createReplayRecoveryController(
       entry.timer = timers.set(() => {
         if (pending === entry) finish({ status: 'deadline' })
       }, RECOVERY_DEADLINE_MS)
-      try {
-        transport.send(wire)
-      } catch {
-        finish({ status: 'aborted' })
+      const send = () => {
+        if (pending !== entry) return
+        const latest = verified(attempt, action)
+        if (
+          disposed ||
+          epoch !== startEpoch ||
+          !latest ||
+          identityOf(latest) !== entry.identity
+        ) {
+          finish({ status: 'aborted' })
+          return
+        }
+        try {
+          transport.send(wire)
+        } catch {
+          finish({ status: 'aborted' })
+        }
       }
+      if (resolveMissing && store.beginReplayRecovery) {
+        void store.beginReplayRecovery(context, request).then(send, () => {
+          if (pending === entry) finish({ status: 'commit-failed' })
+        })
+      } else send()
     })
   }
 
   return {
     /**
      * A pending handoff can only be resolved by a terminal read with
-     * authenticated provenance. The current transport exposes generic replies.
+     * authenticated provenance from the actual admitted peer channel.
      */
     async resolvePending(
-      _cmdId: string,
+      cmdId: string,
       trigger: 'user-read',
     ): Promise<RecoveryOutcome> {
       if (trigger !== 'user-read')
         return { status: 'refused', reason: 'unauthorized' }
       if (disposed) return { status: 'refused', reason: 'disposed' }
-      return { status: 'unavailable' }
+      return run(cmdId, 'read', undefined, true)
     },
     /** Explicit user read of one exact stored attempt. Never automatic. */
     read(cmdId: string, trigger: 'user-read'): Promise<RecoveryOutcome> {

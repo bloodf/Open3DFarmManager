@@ -4,11 +4,11 @@ Scope: read-only Integration API v1 behavior for Klipper/Moonraker job history a
 
 ## Pinned revisions
 
-| Item | Revision |
-| --- | --- |
-| OpenFarm worktree base | `51fcc4fb` (branch `orq/tpjl65/scope-next-klipper-read-api-a1`) |
-| Moonraker documentation | `Arksine/moonraker@73e8d797660c157ba5740820bef4238c5537e731` (`docs/external_api/file_manager.md`, `docs/external_api/history.md`) |
-| Integration API contract | `docs/api/openapi-v1.yaml` at the base revision |
+| Item                     | Revision                                                                                                                           |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| OpenFarm worktree base   | `51fcc4fb` (branch `orq/tpjl65/scope-next-klipper-read-api-a1`)                                                                    |
+| Moonraker documentation  | `Arksine/moonraker@73e8d797660c157ba5740820bef4238c5537e731` (`docs/external_api/file_manager.md`, `docs/external_api/history.md`) |
+| Integration API contract | `docs/api/openapi-v1.yaml` at the base revision                                                                                    |
 
 ## Open claims and ownership
 
@@ -17,11 +17,11 @@ Scope: read-only Integration API v1 behavior for Klipper/Moonraker job history a
 
 ## Surfaces inspected
 
-| Surface | Code | Pinned Moonraker behavior | Result |
-| --- | --- | --- | --- |
-| `GET /printers/{id}/files` | `apps/farm/server/api/integrations/v1/printers/[id]/files.get.ts` → `apps/farm/server/utils/integration-api-query.ts` → `packages/connector/src/runtime/api-query.ts` (`answerApiQuery`) → `packages/connector/src/moonraker/files.ts` (`listMoonrakerFiles`) | `server/files/list` (flat, all gcode files, `path` relative to `gcodes`); `server/files/metadata?filename=` returns `estimated_time` in seconds | Name, size and modified time match. `estimatedSeconds` is never populated (see gap). |
-| `GET /printers/{id}/macros` | `api-query.ts` macros branch | `printer.objects.list` | Matches the spec; not in scope. |
-| `GET /jobs` | `apps/farm/server/utils/integration-read.ts`, `job-history-core.ts`, `packages/connector/src/moonraker/history.ts` | `server/history/list` (`since`, `limit`, `order`) | Maps `filename`, durations and filament usage. Import is bounded (4 pages of 50). No generic gap confirmed. |
+| Surface                     | Code                                                                                                                                                                                                                                                          | Pinned Moonraker behavior                                                                                                                       | Result                                                                                                      |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `GET /printers/{id}/files`  | `apps/farm/server/api/integrations/v1/printers/[id]/files.get.ts` → `apps/farm/server/utils/integration-api-query.ts` → `packages/connector/src/runtime/api-query.ts` (`answerApiQuery`) → `packages/connector/src/moonraker/files.ts` (`listMoonrakerFiles`) | `server/files/list` (flat, all gcode files, `path` relative to `gcodes`); `server/files/metadata?filename=` returns `estimated_time` in seconds | Name, size and modified time match. `estimatedSeconds` is never populated (see gap).                        |
+| `GET /printers/{id}/macros` | `api-query.ts` macros branch                                                                                                                                                                                                                                  | `printer.objects.list`                                                                                                                          | Matches the spec; not in scope.                                                                             |
+| `GET /jobs`                 | `apps/farm/server/utils/integration-read.ts`, `job-history-core.ts`, `packages/connector/src/moonraker/history.ts`                                                                                                                                            | `server/history/list` (`since`, `limit`, `order`)                                                                                               | Maps `filename`, durations and filament usage. Import is bounded (4 pages of 50). No generic gap confirmed. |
 
 Schema reference: `PrinterFile` in `docs/api/openapi-v1.yaml` declares `estimatedSeconds` as an optional, non-negative number. The protocol schema `ApiQueryFile` (`packages/farm-protocol/src/api-query.ts`) and the mapping in `api-query.ts` already accept it.
 

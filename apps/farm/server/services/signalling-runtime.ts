@@ -966,12 +966,32 @@ export class SignallingRuntime {
       }),
     )
   }
+  #inventoryRefuseCurrentSides(
+    connection: Connection,
+    transportId: string,
+  ): void {
+    const state = connection.state
+    if (
+      state.kind !== 'connector.active' ||
+      !this.#inventoryTransport(transportId)
+    )
+      return
+    const link = state.link
+    this.#inventoryUnavailable(connection, transportId)
+    if (
+      link.connector === connection &&
+      this.#owned(link.browser) &&
+      link.browser.state.kind === 'browser.active' &&
+      link.browser.state.link === link
+    )
+      this.#inventoryUnavailable(link.browser, transportId)
+  }
   #inventoryTransport(transportId: string): InventoryIssuerTransport | null {
     return this.#coordinator.inventoryTransport(transportId)
   }
   /**
    * The browser states an inventory intent: it selects one assignment and printer
-   * only, never a role or a service. Everything else comes from the retained
+   * and optionally a service identity, never authority. Everything else comes from the retained
    * binding, the dedicated SQL observation and the Connector's own statement.
    */
   async #beginInventoryIssuance(
@@ -983,6 +1003,7 @@ export class SignallingRuntime {
       { t: 'browser.inventory-request' }
     >,
   ): Promise<void> {
+    control = structuredClone(control)
     const purpose = this.#inventoryPurpose
     // No purpose configuration: no key I/O, no challenge, no role wire.
     if (
@@ -1011,12 +1032,29 @@ export class SignallingRuntime {
         : null,
       transport: () => this.#inventoryTransport(transportId),
       selectedAssignment: selector.data,
+      ...(control.service_id ? { selectedServiceId: control.service_id } : {}),
     })
-    if (!this.#owned(connection) || this.#inventoryCarriers.has(transportId))
+    if (
+      !this.#owned(connection) ||
+      connection.state.kind !== 'browser.active' ||
+      connection.state.link !== link ||
+      !this.#owned(link.connector) ||
+      !this.#inventoryTransport(transportId) ||
+      this.#inventoryCarriers.has(transportId)
+    ) {
+      carrier.close()
       return this.#inventoryUnavailable(connection, transportId)
+    }
     this.#inventoryCarriers.set(transportId, carrier)
     const issued = await carrier.challenge()
-    if (issued.status !== 'challenge' || !this.#owned(link.connector)) {
+    if (
+      issued.status !== 'challenge' ||
+      !this.#owned(connection) ||
+      connection.state.kind !== 'browser.active' ||
+      connection.state.link !== link ||
+      !this.#inventoryTransport(transportId) ||
+      !this.#owned(link.connector)
+    ) {
       // No retry and no renewal: this transport's issuance attempt is over.
       this.#inventoryCarriers.delete(transportId)
       carrier.close()
@@ -1047,22 +1085,34 @@ export class SignallingRuntime {
     >,
   ): Promise<void> {
     const carrier = this.#inventoryCarriers.get(transportId)
-    if (!carrier) return this.#inventoryUnavailable(connection, transportId)
+    if (!carrier)
+      return this.#inventoryRefuseCurrentSides(connection, transportId)
     this.#inventoryCarriers.delete(transportId)
     const issued = await carrier.proof(control.wire)
-    if (issued.status !== 'observation' || !this.#owned(connection))
-      return this.#inventoryUnavailable(connection, transportId)
-    // Delivered to the bound Connector only: it is the party that enforces the
-    // observation. No inventory channel or offer is activated here.
-    this.#wire(
-      connection,
-      encodeExpandedInventoryServerFrame({
+    const state = connection.state
+    const link = state.kind === 'connector.active' ? state.link : null
+    if (
+      issued.status !== 'observation' ||
+      !this.#owned(connection) ||
+      !link ||
+      link.connector !== connection ||
+      !this.#owned(link.browser) ||
+      link.browser.state.kind !== 'browser.active' ||
+      link.browser.state.link !== link ||
+      !this.#inventoryTransport(transportId)
+    )
+      return this.#inventoryRefuseCurrentSides(connection, transportId)
+    // Coordinator owns exact endpoint identity and current admission at delivery.
+    if (
+      !this.#coordinator.deliverInventoryObservation({
         v: 1,
-        t: 'connector.inventory-role-observation',
+        t: 'browser.inventory-role-observation',
         transport_id: transportId,
         wire: issued.wire,
-      }),
+        context: issued.context,
+      })
     )
+      this.#inventoryRefuseCurrentSides(connection, transportId)
   }
   async #process(connection: Connection, wire: string): Promise<void> {
     if (!this.#owned(connection)) return

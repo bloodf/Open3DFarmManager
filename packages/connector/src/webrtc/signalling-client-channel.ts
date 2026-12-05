@@ -2,6 +2,7 @@ import { runSynchronous } from './readonly-session.ts'
 import {
   EXPANDED_INVENTORY_SIGNALLING_PROTOCOL,
   decodeNegotiatedSignallingServerFrame,
+  ExpandedInventoryClientControl,
   type ExpandedInventoryServerControl,
   type ExpandedInventoryNegotiationState,
 } from '../../../farm-protocol/src/expanded-inventory-negotiation.ts'
@@ -130,7 +131,8 @@ class ClientChannel<ClientFrame, ServerFrame> {
               control.t !== 'rtc.inventory-support' &&
               control.t !== 'rtc.inventory-unavailable' &&
               control.t !== 'connector.inventory-service-challenge' &&
-              control.t !== 'connector.inventory-role-observation'
+              control.t !== 'connector.inventory-role-observation' &&
+              control.t !== 'browser.inventory-role-observation'
             )
               throw error
             if (control.transport_id !== this.#options.inventory.transportId())
@@ -407,11 +409,30 @@ class ClientChannel<ClientFrame, ServerFrame> {
     this.close('disposed')
     return this.#disposal
   }
+  sendInventory(input: ExpandedInventoryClientControl) {
+    const frame = ExpandedInventoryClientControl.parse(structuredClone(input))
+    if (
+      !this.current() ||
+      !this.#inventorySelected ||
+      this.#inventoryState !== 'support-known' ||
+      frame.transport_id !== this.#options.inventory?.transportId()
+    )
+      throw Error('Inventory support required')
+    this.write(JSON.stringify(frame))
+  }
   send(frame: ClientFrame) {
     if (!this.current()) throw Error('Client terminal')
     try {
-      const wire = this.#codec.encode(frame),
-        charge = new TextEncoder().encode(wire).byteLength + 14
+      this.write(this.#codec.encode(frame))
+    } catch {
+      this.close('send-failed')
+      throw Error('Signalling send failed')
+    }
+  }
+  private write(wire: string) {
+    if (!this.current()) throw Error('Client terminal')
+    try {
+      const charge = new TextEncoder().encode(wire).byteLength + 14
       const buffered = this.#port?.bufferedBytes()
       if (
         !this.#port?.isOpen() ||

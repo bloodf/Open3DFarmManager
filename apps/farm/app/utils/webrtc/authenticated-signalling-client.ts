@@ -26,6 +26,30 @@ import {
   LEGACY_SIGNALLING_PROTOCOL,
 } from '../../../../../packages/connector/src/webrtc/signalling-client-channel.ts'
 import { ReadonlyBrowserPeer } from './readonly-peer.ts'
+import {
+  ExpandedInventoryClientControl,
+  type ExpandedInventoryServerControl,
+} from '../../../../../packages/farm-protocol/src/expanded-inventory-negotiation.ts'
+import {
+  decodeExpandedInventoryAttestation,
+  expandedInventoryBindingDigest,
+  type ExpandedInventoryAttestationClaims,
+} from '../../../../../packages/farm-protocol/src/expanded-inventory-attestation.ts'
+import {
+  SpoolInventoryReadRequest,
+  type SpoolInventoryReadReply,
+} from '../../../../../packages/farm-protocol/src/spool-inventory-read.ts'
+
+export type BrowserInventoryGrant = Readonly<{
+  wire: string
+  claims: Readonly<ExpandedInventoryAttestationClaims>
+  binding: VerifiedRtcAdmission['binding']
+  context: Extract<
+    ExpandedInventoryServerControl,
+    { t: 'browser.inventory-role-observation' }
+  >['context']
+}>
+
 import type { BrowserInventoryMount } from './readonly-peer.ts'
 import type { BrowserCameraHooks } from './camera-media.ts'
 
@@ -116,6 +140,21 @@ type CameraFactory = (
   onViolation: (reason: string) => void,
 ) => BrowserCameraHooks
 export class AuthenticatedBrowserSignallingClient {
+  #inventorySelection:
+    | Readonly<{ assignmentId: string; printerKey: string; serviceId: string }>
+    | undefined
+  #inventoryGrant: BrowserInventoryGrant | undefined
+  #inventoryAttempted = false
+  #inventoryObservation = false
+  #inventoryPending: SpoolInventoryReadRequest | undefined
+  #inventoryReadTimer: ReturnType<typeof setTimeout> | undefined
+  #inventoryEpoch = 0
+  #inventoryClosed = false
+  #inventoryRevoking = false
+  #inventoryDeadline = 0
+  #inventoryTimer: ReturnType<typeof setTimeout> | undefined
+  #inventoryListeners = new Set<() => void>()
+  #inventoryReplies = new Set<(reply: SpoolInventoryReadReply) => void>()
   #channel: SignallingClientChannel
   #scope: Readonly<Scope>
   #phase: 'open' | 'challenge' | 'ready' | 'offer' | 'binding' | 'active' =
@@ -141,6 +180,7 @@ export class AuthenticatedBrowserSignallingClient {
   })
   #defaultPeerFactory: boolean
   #peerFactory: (options: PeerOptions) => Peer
+  #inventoryEnabled: boolean
   #started = false
   #resolveStart: () => void = () => {}
   #rejectStart: (error: Error) => void = () => {}
@@ -199,20 +239,34 @@ export class AuthenticatedBrowserSignallingClient {
           }
         : {}),
     })
+    const inventoryAdapter = options.inventory
+      ? Object.freeze({ ...options.inventory })
+      : undefined
+    this.#inventoryEnabled = !!inventoryAdapter
     this.#defaultPeerFactory = options.peerFactory === undefined
     this.#peerFactory =
       options.peerFactory ?? ((input) => new ReadonlyBrowserPeer(input))
     this.#channel = new SignallingClientChannel({
-      ...(options.inventory
+      ...(inventoryAdapter
         ? {
             inventory: {
               adapter: {
                 onControl: (control) => {
-                  options.inventory?.onControl(control)
+                  if (control.t === 'browser.inventory-role-observation') {
+                    void this.acceptInventoryGrant(control).catch(() =>
+                      this.revokeInventory('inventory-observation'),
+                    )
+                  } else if (control.t !== 'rtc.inventory-support') {
+                    this.revokeInventory('inventory-unavailable')
+                  }
+                  inventoryAdapter.onControl(control)
                   if (!this.#channel.current()) return
                   // Withdrawal of mutual support closes expanded state only;
                   // the base read session and its proofs are untouched.
-                  if (control.t !== 'rtc.inventory-support')
+                  if (
+                    control.t !== 'rtc.inventory-support' &&
+                    control.t !== 'browser.inventory-role-observation'
+                  )
                     this.#peer?.closeInventory?.('inventory-unavailable')
                 },
               },
@@ -237,6 +291,8 @@ export class AuthenticatedBrowserSignallingClient {
       },
       onFrame: (frame) => this.frame(frame),
       onTerminal: (reason) => {
+        this.revokeInventory(reason)
+        this.#admission = undefined
         this.#rejectStart(Error(reason))
         try {
           this.#peer?.close(reason)
@@ -257,6 +313,246 @@ export class AuthenticatedBrowserSignallingClient {
       this.#channel.connect(factory)
     }
     return this.#startPromise
+  }
+  /** One selected intent on this exact authenticated transport; never authority. */
+  requestInventory(input: {
+    assignmentId: string
+    printerKey: string
+    serviceId: string
+  }): boolean {
+    const selection = Object.freeze(structuredClone(input))
+    const admission = this.#admission
+    if (
+      !this.#inventoryEnabled ||
+      this.#inventoryClosed ||
+      this.#inventoryAttempted ||
+      !admission ||
+      admission.binding.v !== 2 ||
+      !this.#peer ||
+      !this.#channel.current() ||
+      this.#phase !== 'active' ||
+      !this.#options.genuineStatus?.assignmentRefs.some(
+        (ref) =>
+          ref.assignmentId === selection.assignmentId &&
+          ref.printerKey === selection.printerKey,
+      )
+    )
+      return false
+    const control = ExpandedInventoryClientControl.safeParse({
+      v: 1,
+      t: 'browser.inventory-request',
+      transport_id: admission.binding.transport_id,
+      assignment_id: selection.assignmentId,
+      printer_key: selection.printerKey,
+      service_id: selection.serviceId,
+    })
+    if (!control.success) return false
+    this.#inventoryAttempted = true
+    this.#inventorySelection = selection
+    try {
+      this.#channel.sendInventory(control.data)
+      return true
+    } catch {
+      this.revokeInventory('inventory-request')
+      return false
+    }
+  }
+  /** Current peer-verified admission, never a decoded binding frame alone. */
+  admittedBinding(): VerifiedRtcAdmission | null {
+    return this.#channel.current() &&
+      this.#admission &&
+      performance.now() < this.#admission.deadlineMonoMs
+      ? this.#admission
+      : null
+  }
+  inventoryGrant(): BrowserInventoryGrant | null {
+    const grant = this.#inventoryGrant
+    if (!grant) return null
+    if (
+      !this.admittedBinding() ||
+      this.#admission?.binding !== grant.binding ||
+      this.#channel.wallNow() >=
+        Math.min(grant.claims.expires_at, grant.context.statement.expires_at) ||
+      performance.now() >= this.#inventoryDeadline
+    ) {
+      this.revokeInventory('inventory-expired')
+      return null
+    }
+    return grant
+  }
+  onInventoryChange(listener: () => void): () => void {
+    this.#inventoryListeners.add(listener)
+    return () => {
+      this.#inventoryListeners.delete(listener)
+    }
+  }
+  onInventoryReply(
+    listener: (reply: SpoolInventoryReadReply) => void,
+  ): () => void {
+    this.#inventoryReplies.add(listener)
+    return () => {
+      this.#inventoryReplies.delete(listener)
+    }
+  }
+  requestInventoryRead(input: unknown): boolean {
+    const request = SpoolInventoryReadRequest.safeParse(structuredClone(input)),
+      grant = this.inventoryGrant()
+    if (!request.success || !grant || this.#inventoryPending) return false
+    const q = request.data,
+      c = grant.claims
+    if (
+      q.farmId !== c.farm_id ||
+      q.agentId !== c.agent_id ||
+      q.assignmentId !== c.assignment_id ||
+      q.printerKey !== c.printer_key ||
+      q.serviceId !== c.service_id
+    ) {
+      this.revokeInventory('inventory-scope')
+      return false
+    }
+    this.#inventoryPending = q
+    const sent = this.#peer?.requestInventoryRead?.(q) === true
+    if (!sent) {
+      this.#inventoryPending = undefined
+      return false
+    }
+    this.#inventoryReadTimer = setTimeout(
+      () => this.revokeInventory('inventory-read-timeout'),
+      5000,
+    )
+    return true
+  }
+  private waitForInventoryGrant(): Promise<boolean> {
+    if (this.inventoryGrant()) return Promise.resolve(true)
+    const admission = this.admittedBinding(),
+      epoch = this.#inventoryEpoch
+    if (this.#inventoryClosed || !this.#inventorySelection || !admission)
+      return Promise.resolve(false)
+    return new Promise((resolve) => {
+      let timer: ReturnType<typeof setTimeout>
+      const done = (ready: boolean) => {
+        clearTimeout(timer)
+        this.#inventoryListeners.delete(changed)
+        resolve(ready)
+      }
+      const changed = () =>
+        done(
+          !this.#inventoryClosed &&
+            this.#inventoryEpoch === epoch &&
+            !!this.inventoryGrant(),
+        )
+      this.#inventoryListeners.add(changed)
+      timer = setTimeout(
+        () => done(false),
+        Math.max(
+          0,
+          Math.min(5000, admission.deadlineMonoMs - performance.now()),
+        ),
+      )
+    })
+  }
+  private revokeInventory(reason: string) {
+    if (this.#inventoryRevoking) return
+    this.#inventoryRevoking = true
+    this.#inventoryEpoch++
+    this.#inventoryClosed = true
+    try {
+      clearTimeout(this.#inventoryTimer)
+      clearTimeout(this.#inventoryReadTimer)
+      this.#inventoryPending = undefined
+      this.#inventoryGrant = undefined
+      this.#peer?.closeInventory?.(reason)
+      for (const listener of this.#inventoryListeners) runSynchronous(listener)
+    } finally {
+      this.#inventoryRevoking = false
+    }
+  }
+  private async acceptInventoryGrant(
+    input: Extract<
+      ExpandedInventoryServerControl,
+      { t: 'browser.inventory-role-observation' }
+    >,
+  ) {
+    const epoch = this.#inventoryEpoch
+    const control = structuredClone(input),
+      admission = this.#admission,
+      selection = this.#inventorySelection,
+      peer = this.#peer
+    if (
+      this.#inventoryClosed ||
+      this.#inventoryObservation ||
+      !admission ||
+      !selection ||
+      !peer ||
+      !this.admittedBinding()
+    )
+      throw Error('Unexpected inventory observation')
+    this.#inventoryObservation = true
+    const b = admission.binding,
+      statement = control.context.statement,
+      { claims } = decodeExpandedInventoryAttestation(control.wire)
+    if (b.v !== 2) throw Error('Inventory v2 binding required')
+    const digest = await expandedInventoryBindingDigest(b)
+    if (
+      this.#inventoryClosed ||
+      this.#inventoryEpoch !== epoch ||
+      !this.#channel.current() ||
+      this.#admission !== admission ||
+      this.#peer !== peer ||
+      this.#inventorySelection !== selection ||
+      !this.admittedBinding() ||
+      b.v !== 2 ||
+      control.transport_id !== b.transport_id ||
+      statement.transport_id !== b.transport_id ||
+      statement.binding_digest !== digest ||
+      statement.farm_id !== b.farm_id ||
+      statement.agent_id !== b.agent_id ||
+      statement.credential_jti !== b.credential_jti ||
+      statement.connector_fingerprint !== b.connector_fingerprint ||
+      statement.assignment_id !== selection.assignmentId ||
+      statement.printer_key !== selection.printerKey ||
+      statement.current_service_id !== selection.serviceId ||
+      claims.binding_digest !== digest ||
+      claims.transport_id !== b.transport_id ||
+      claims.account_id !== b.account_id ||
+      claims.browser_key_id !== b.key_id ||
+      claims.browser_thumbprint !== b.browser_thumbprint ||
+      claims.farm_id !== b.farm_id ||
+      claims.agent_id !== b.agent_id ||
+      claims.credential_jti !== b.credential_jti ||
+      claims.connector_fingerprint !== b.connector_fingerprint ||
+      claims.assignment_id !== selection.assignmentId ||
+      claims.printer_key !== selection.printerKey ||
+      claims.service_id !== selection.serviceId ||
+      claims.issued_at > this.#channel.wallNow() ||
+      statement.issued_at > claims.issued_at ||
+      this.#channel.wallNow() >= statement.expires_at ||
+      this.#channel.wallNow() >= claims.expires_at ||
+      claims.expires_at > b.expires_at
+    )
+      throw Error('Inventory observation mismatch')
+    // Authority comes from the authenticated server carrier after its final SQL
+    // read. Service context explicitly records the verified Connector assertion.
+    this.#inventoryGrant = Object.freeze({
+      wire: control.wire,
+      claims: Object.freeze(claims),
+      binding: b,
+      context: Object.freeze({
+        ...control.context,
+        statement: Object.freeze(statement),
+      }),
+    })
+    this.#inventoryDeadline = Math.min(
+      admission.deadlineMonoMs,
+      performance.now() +
+        Math.min(claims.expires_at, statement.expires_at) -
+        this.#channel.wallNow(),
+    )
+    this.#inventoryTimer = setTimeout(
+      () => this.revokeInventory('inventory-expired'),
+      Math.max(0, this.#inventoryDeadline - performance.now()),
+    )
+    for (const listener of this.#inventoryListeners) runSynchronous(listener)
   }
   private async frame(frame: SignallingServerFrame) {
     if (!this.#channel.current()) return
@@ -295,9 +591,39 @@ export class AuthenticatedBrowserSignallingClient {
       this.#channel.capLease(frame)
       if (!this.#channel.current()) return
       const deadlines = this.#channel.deadlines()
-      const inventory = this.#options.inventoryMount?.(() =>
-        this.#phase === 'active' ? this.#transport : undefined,
-      )
+      const inventory =
+        this.#options.inventoryMount?.(() =>
+          this.#phase === 'active' ? this.#transport : undefined,
+        ) ??
+        (this.#inventoryEnabled
+          ? {
+              eligible: () => this.inventoryGrant() !== null,
+              waitForGrant: () => this.waitForInventoryGrant(),
+              attestation: () => this.inventoryGrant()?.wire,
+              onReply: (reply: SpoolInventoryReadReply) => {
+                const pending = this.#inventoryPending,
+                  grant = this.inventoryGrant()
+                if (
+                  !pending ||
+                  !grant ||
+                  reply.requestId !== pending.requestId ||
+                  reply.farmId !== pending.farmId ||
+                  reply.agentId !== pending.agentId ||
+                  reply.assignmentId !== pending.assignmentId ||
+                  reply.printerKey !== pending.printerKey ||
+                  reply.serviceId !== pending.serviceId
+                ) {
+                  this.revokeInventory('inventory-reply')
+                  return
+                }
+                clearTimeout(this.#inventoryReadTimer)
+                this.#inventoryPending = undefined
+                for (const listener of this.#inventoryReplies)
+                  runSynchronous(() => listener(reply))
+              },
+              onClose: (reason: string) => this.revokeInventory(reason),
+            }
+          : undefined)
       this.#peer = this.#peerFactory({
         privateKey: this.#scope.privateKey,
         expectedAgentId: this.#scope.agentId,

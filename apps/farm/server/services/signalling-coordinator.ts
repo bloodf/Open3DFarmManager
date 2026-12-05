@@ -24,6 +24,7 @@ import {
   encodeExpandedInventoryServerFrame,
   expandedInventoryMutualSupport,
   type ExpandedInventoryEndpointSupport,
+  type ExpandedInventoryServerControl,
 } from '../../../../packages/farm-protocol/src/expanded-inventory-negotiation.ts'
 import {
   signallingClockSample,
@@ -596,6 +597,44 @@ export class SignallingCoordinator {
       }
     }
     return null
+  }
+  /** Trusted issuer output only. No received client control calls this method.
+   * Synchronous delivery pins both exact current endpoints after final SQL. */
+  deliverInventoryObservation(
+    input: Extract<
+      ExpandedInventoryServerControl,
+      { t: 'browser.inventory-role-observation' }
+    >,
+  ): boolean {
+    const control = structuredClone(input)
+    for (const c of this.contexts) {
+      if (c.id !== control.transport_id) continue
+      const connector = c.connector
+      if (
+        !c.binding ||
+        !c.admitted ||
+        !c.inventorySupport ||
+        !connector ||
+        !this.live(c)
+      )
+        return false
+      try {
+        const browserWire = encodeExpandedInventoryServerFrame(control)
+        const connectorWire = encodeExpandedInventoryServerFrame({
+          v: 1,
+          t: 'connector.inventory-role-observation',
+          transport_id: c.id,
+          wire: control.wire,
+        })
+        connector.endpoint.send(connectorWire)
+        if (!this.live(c) || c.connector !== connector) return false
+        c.browser.endpoint.send(browserWire)
+        return this.live(c)
+      } catch {
+        return false
+      }
+    }
+    return false
   }
   receive(handle: SignallingHandle, wire: unknown): boolean {
     return this.enqueue(handle, wire, null)

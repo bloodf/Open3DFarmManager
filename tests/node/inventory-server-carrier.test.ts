@@ -1,4 +1,8 @@
 import test from 'node:test'
+import { AuthenticatedBrowserSignallingClient } from '../../apps/farm/app/utils/webrtc/authenticated-signalling-client.ts'
+import { SpoolInventoryReadRequest } from '../../packages/farm-protocol/src/spool-inventory-read.ts'
+import { immutableAdmission } from '../../packages/connector/src/webrtc/readonly-session.ts'
+import type { SocketPort } from '../../packages/connector/src/webrtc/signalling-client-channel.ts'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -93,6 +97,7 @@ async function transport(options: {
   browser: ExpandedInventoryEndpointSupport
   connector: ExpandedInventoryEndpointSupport
   clock?: { wall: number; mono: number }
+  actualBrowser?: boolean
 }) {
   const wall = options.clock?.wall ?? 1_000_000,
     mono = options.clock?.mono ?? 5_000
@@ -229,8 +234,82 @@ async function transport(options: {
     { wall: () => wall, monotonic: () => mono },
     { after: () => () => {} },
   )
+  let browserClient: AuthenticatedBrowserSignallingClient | undefined
+  let socketHandlers: Parameters<SocketPort['bind']>[0] | undefined
+  let browserProof: string | undefined
+  let requestedInventory: Record<string, unknown> | undefined
+  const readQueries: unknown[] = []
+  let browserStart: Promise<void> | undefined
   const browserEndpoint = endpoint(options.browser),
     connectorEndpoint = endpoint(options.connector)
+  if (options.actualBrowser) {
+    const originalSend = browserEndpoint.send.bind(browserEndpoint)
+    browserEndpoint.send = (wire) => {
+      originalSend(wire)
+      socketHandlers?.message(wire)
+    }
+    const originalBind = browserEndpoint.bindReadOnly.bind(browserEndpoint)
+    browserEndpoint.bindReadOnly = (binding) => {
+      originalBind(binding)
+      socketHandlers?.message(
+        JSON.stringify({ v: 1, t: 'rtc.binding', binding }),
+      )
+    }
+    browserClient = new AuthenticatedBrowserSignallingClient(
+      {
+        farmId: farm,
+        agentId: agent,
+        keyId,
+        accountId: authority.account_id,
+        origin,
+        audience: authority.audience,
+        publicKey: browser.publicKey,
+        privateKey: browserKey.privateKey,
+      },
+      {
+        inventory: { onControl() {} },
+        genuineStatus: { assignmentRefs: refs },
+        peerFactory: (peerOptions) => {
+          void peerOptions.admittedBinding.then((binding) => {
+            peerOptions.onVerifiedAdmission?.(
+              immutableAdmission(binding, performance.now() + 20_000),
+            )
+            peerOptions.onVerified?.()
+          })
+          return {
+            answer: async () => sdp('CD'),
+            close() {},
+            closeInventory() {},
+            requestInventoryRead(request) {
+              readQueries.push(structuredClone(request))
+              return true
+            },
+          }
+        },
+      },
+    )
+    browserStart = browserClient.start(({ protocol }) => ({
+      selectedProtocol: () => protocol,
+      isOpen: () => true,
+      bufferedBytes: () => 0,
+      send(wire, done) {
+        const frame = JSON.parse(wire)
+        if (frame.t === 'browser.proof') browserProof = frame.signature
+        if (frame.t === 'browser.inventory-request') requestedInventory = frame
+        if (frame.t === 'rtc.answer')
+          void coordinator.receiveAndWait(opened!.handle, wire)
+        done()
+      },
+      bind(handlers) {
+        socketHandlers = handlers
+        queueMicrotask(() => handlers.open())
+        return () => {}
+      },
+      close() {},
+      waitClosed: async () => {},
+    }))
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
   const opened = await coordinator.open(
     {
       sessionRecordId: 'session_text',
@@ -241,10 +320,26 @@ async function transport(options: {
     browserEndpoint,
   )
   assert.ok(opened)
+  if (browserClient) {
+    socketHandlers!.message(
+      JSON.stringify({
+        v: 1,
+        t: 'browser.challenge',
+        challenge: opened.challenge,
+      }),
+    )
+    for (let i = 0; i < 50 && !browserProof; i++)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.ok(browserProof)
+  }
   assert.equal(
     await coordinator.prove(
       opened.handle,
-      await signBrowserTransportProof(opened.challenge, browserKey.privateKey),
+      browserProof ??
+        (await signBrowserTransportProof(
+          opened.challenge,
+          browserKey.privateKey,
+        )),
     ),
     true,
   )
@@ -273,6 +368,19 @@ async function transport(options: {
   const before = coordinator.describe(opened.handle)
   assert.ok(before)
   const transportId = before.transportId
+  if (browserClient) {
+    socketHandlers!.message(
+      JSON.stringify({
+        v: 1,
+        t: 'rtc.ready',
+        commands_enabled: false,
+        transport_id: transportId,
+        issued_at: wall,
+        expires_at: wall + 30_000,
+      }),
+    )
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
   assert.equal(
     await coordinator.receiveAndWait(
       attached.handle,
@@ -286,21 +394,28 @@ async function transport(options: {
     ),
     true,
   )
-  assert.equal(
-    await coordinator.receiveAndWait(
-      opened.handle,
-      JSON.stringify({
-        v: 1,
-        t: 'rtc.answer',
-        transport_id: transportId,
-        seq: 0,
-        p: { sdp: sdp('CD') },
-      }),
-    ),
-    true,
-  )
+  if (browserClient) {
+    await browserStart
+  } else {
+    assert.equal(
+      await coordinator.receiveAndWait(
+        opened.handle,
+        JSON.stringify({
+          v: 1,
+          t: 'rtc.answer',
+          transport_id: transportId,
+          seq: 0,
+          p: { sdp: sdp('CD') },
+        }),
+      ),
+      true,
+    )
+  }
   return {
     coordinator,
+    browserClient,
+    readQueries,
+    inventoryRequest: () => requestedInventory,
     browserEndpoint,
     connectorEndpoint,
     opened,
@@ -365,7 +480,7 @@ async function purposeKey(directory: string, wall: number) {
     issuer: 'issuer_text',
     key_id: 'kid_text',
     public_key_spki: spki,
-    not_before: 0,
+    not_before: Math.max(0, wall - 1000),
     not_after: wall + 100_000,
   }
   assert.ok(encodeExpandedInventoryKeyMetadata(metadata).length > 0)
@@ -801,4 +916,163 @@ test('the retained binding is the exact delivered canonical binding', async () =
     canonicalize(retained.binding),
     canonicalize(t.connectorEndpoint.bindings[0]),
   )
+})
+
+test('real coordinator and browser carrier deliver one final operator observation to both current sides and forward a two-row query', async () => {
+  const t = await transport({
+    browser: optIn(false),
+    connector: optIn(true),
+    actualBrowser: true,
+    clock: { wall: Date.now(), mono: performance.now() },
+  })
+  const directory = mkdtempSync(
+    join(process.env.ORQ_TMP ?? '.', 'browser-purpose-'),
+  )
+  try {
+    const client = t.browserClient!
+    const serviceId = randomUUID()
+    assert.equal(client.inventoryGrant(), null)
+    assert.equal(client.requestInventoryRead({}), false)
+    assert.equal(
+      client.requestInventory({
+        assignmentId: t.refs[0]!.assignmentId,
+        printerKey: t.refs[0]!.printerKey,
+        serviceId,
+      }),
+      true,
+    )
+    const request = t.inventoryRequest()!
+    assert.equal(request.t, 'browser.inventory-request')
+    assert.equal(request.transport_id, t.transportId)
+    const { purpose } = await purposeKey(directory, t.wall)
+    let reads = 0
+    const carrier = await createInventoryIssuanceCarrier({
+      purpose,
+      reader: reader(() => {
+        reads++
+        return observation(t)
+      }) as never,
+      clock: { sample: () => ({ wall: t.wall, monotonic: t.mono }) },
+      supportHint: SUPPORT_HINT,
+      transport: () => t.coordinator.inventoryTransport(t.transportId),
+      selectedAssignment: t.refs[0]!,
+      selectedServiceId: serviceId,
+    })
+    const challenge = await carrier.challenge()
+    assert.ok(challenge.status === 'challenge')
+    const result = await carrier.proof(
+      await statement(t, challenge.wire, { current_service_id: serviceId }),
+    )
+    assert.ok(result.status === 'observation')
+    assert.equal(
+      reads,
+      2,
+      'final authoritative observation follows verified proof',
+    )
+    assert.equal(
+      t.coordinator.deliverInventoryObservation({
+        v: 1,
+        t: 'browser.inventory-role-observation',
+        transport_id: t.transportId,
+        wire: result.wire,
+        context: result.context,
+      }),
+      true,
+    )
+    for (let i = 0; i < 50 && !client.inventoryGrant(); i++)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    const grant = client.inventoryGrant()
+    assert.ok(grant)
+    assert.equal(grant.claims.farm_role, 'operator')
+    assert.equal(grant.context.provenance, 'connector-assertion')
+    assert.equal(grant.context.statement.current_service_id, serviceId)
+    const connectorFrames = t.connectorEndpoint.wires.map((wire) =>
+      JSON.parse(wire),
+    )
+    const browserFrames = t.browserEndpoint.wires.map((wire) =>
+      JSON.parse(wire),
+    )
+    assert.equal(
+      connectorFrames.filter(
+        (frame) => frame.t === 'connector.inventory-role-observation',
+      ).length,
+      1,
+    )
+    assert.equal(
+      browserFrames.filter(
+        (frame) => frame.t === 'browser.inventory-role-observation',
+      ).length,
+      1,
+    )
+    assert.equal(
+      connectorFrames.find(
+        (frame) => frame.t === 'connector.inventory-role-observation',
+      ).wire,
+      grant.wire,
+    )
+    const query = {
+      v: 1,
+      t: 'spool.read',
+      requestId: randomUUID(),
+      farmId: t.authority.farm_id,
+      agentId: t.authority.agent_id,
+      assignmentId: t.refs[0]!.assignmentId,
+      printerKey: t.refs[0]!.printerKey,
+      serviceId,
+      kind: 'page',
+      search: '',
+      cursor: null,
+      limit: 2,
+    }
+    assert.equal(SpoolInventoryReadRequest.safeParse(query).success, true)
+    assert.equal(client.requestInventoryRead(query), true)
+    assert.deepEqual(t.readQueries, [query])
+    client.close()
+    assert.equal(client.inventoryGrant(), null)
+    assert.equal(client.requestInventoryRead(query), false)
+  } finally {
+    t.browserClient?.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('verified service identity mismatch refuses issuance before the final role read', async () => {
+  const t = await transport({ browser: optIn(false), connector: optIn(true) })
+  const directory = mkdtempSync(
+    join(process.env.ORQ_TMP ?? '.', 'service-mismatch-'),
+  )
+  try {
+    const { purpose } = await purposeKey(directory, t.wall)
+    let reads = 0
+    const carrier = await createInventoryIssuanceCarrier({
+      purpose,
+      reader: reader(() => {
+        reads++
+        return observation(t)
+      }) as never,
+      clock: { sample: () => ({ wall: t.wall, monotonic: t.mono }) },
+      supportHint: SUPPORT_HINT,
+      transport: () => t.coordinator.inventoryTransport(t.transportId),
+      selectedAssignment: t.refs[0]!,
+      selectedServiceId: randomUUID(),
+    })
+    const challenge = await carrier.challenge()
+    assert.ok(challenge.status === 'challenge')
+    assert.deepEqual(await carrier.proof(await statement(t, challenge.wire)), {
+      status: 'unavailable',
+    })
+    assert.equal(reads, 1)
+    assert.equal(
+      t.browserEndpoint.wires.some((wire) => wire.includes('role-observation')),
+      false,
+    )
+    assert.equal(
+      t.connectorEndpoint.wires.some((wire) =>
+        wire.includes('role-observation'),
+      ),
+      false,
+    )
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
 })

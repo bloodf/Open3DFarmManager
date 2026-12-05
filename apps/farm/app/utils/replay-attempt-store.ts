@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { canonicalize } from '../../../../packages/farm-protocol/src/canonical.ts'
+import { SignedCommandV2 } from '../../../../packages/farm-protocol/src/command-v2.ts'
+import { MAX_PAUSE_CHANNEL_SEQUENCE } from '../../../../packages/farm-protocol/src/pause-channel.ts'
 import {
   ReplayAttemptRef,
   ReplayOutcomeEvidence,
@@ -44,6 +46,26 @@ export const OriginalTransportResult = z.strictObject({
   recordedAt: time,
 })
 export type OriginalTransportResult = z.infer<typeof OriginalTransportResult>
+/**
+ * Exact terminal read for a pending handoff whose first transport result is
+ * still absent. It carries no authority: the caller must already have verified
+ * the authenticated peer and its current authorization. It binds the complete
+ * immutable original attempt, context and raw wire digest together with the
+ * identity and time of the fresh recovery response that produced it. Historical
+ * evidence and boolean authorization flags are never accepted as input.
+ */
+export const AuthorizedTerminalRecovery = z.strictObject({
+  outcome: z.enum(['not-sent', 'applied']),
+  attempt: ReplayAttemptRef,
+  context: ReplayContext,
+  request_id: SignedCommandV2.shape.cmd_id,
+  transport_id: SignedCommandV2.shape.transport_id,
+  seq: z.number().int().min(0).max(MAX_PAUSE_CHANNEL_SEQUENCE),
+  recovered_at: time,
+})
+export type AuthorizedTerminalRecovery = z.infer<
+  typeof AuthorizedTerminalRecovery
+>
 const rowFields = {
   prepared: ReplayAttempt,
   evidence: ReplayOutcomeEvidence.nullable(),
@@ -58,6 +80,14 @@ const rowSchema = z
       handoff_sha256: digest,
       unknownEvidence: z.boolean(),
       originalTransportResult: OriginalTransportResult.nullable(),
+    }),
+    z.strictObject({
+      ...rowFields,
+      version: z.literal(3),
+      handoff_sha256: digest,
+      unknownEvidence: z.boolean(),
+      originalTransportResult: OriginalTransportResult.nullable(),
+      authorizedTerminalRecovery: AuthorizedTerminalRecovery,
     }),
   ])
   .superRefine((row, ctx) => {
@@ -79,6 +109,23 @@ const rowSchema = z
       ctx.addIssue({
         code: 'custom',
         message: 'Invalid original handoff result',
+      })
+    if (
+      'authorizedTerminalRecovery' in row &&
+      (original.originalOutcome !== 'pending' ||
+        row.originalTransportResult !== null ||
+        row.receipt !== null ||
+        row.unknownEvidence ||
+        row.evidence?.outcome === 'outcome-unknown' ||
+        canonicalize(row.authorizedTerminalRecovery.attempt) !==
+          canonicalize(original.attempt) ||
+        canonicalize(row.authorizedTerminalRecovery.context) !==
+          canonicalize(original.context) ||
+        row.authorizedTerminalRecovery.recovered_at < original.createdAt)
+    )
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Invalid authorized terminal recovery',
       })
     if (
       row.receipt &&
@@ -134,6 +181,10 @@ function mismatchedContext(left: ReplayContext, right: ReplayContext): boolean {
 }
 function resolvedAt(row: Row): number | null {
   if (row.receipt) return row.receipt.inspected_at
+  // A separate authorized terminal read resolves only the pending handoff whose
+  // first transport result never arrived; the first result itself stays absent.
+  if ('authorizedTerminalRecovery' in row)
+    return row.authorizedTerminalRecovery.recovered_at
   const result = 'version' in row ? row.originalTransportResult : null
   if (
     ('version' in row && row.unknownEvidence) ||
@@ -337,6 +388,52 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
         input.context,
       )
     },
+    /**
+     * Record a fresh authorized exact terminal read for a pending handoff whose
+     * first transport result is still absent. It never writes, infers or repairs
+     * that first result, and it grants no send or retry permission. Only the
+     * complete original attempt and context of the stored handoff, together with
+     * the new response identity and time, are admitted.
+     */
+    async recordAuthorizedTerminalRecovery(
+      input: AuthorizedTerminalRecovery,
+      now: number,
+    ): Promise<void> {
+      const recovery = AuthorizedTerminalRecovery.parse(input)
+      time.parse(now)
+      if (now < recovery.recovered_at) throw failure()
+      await transact(
+        recovery.context,
+        (rows, store, capturedContext) => {
+          const row = rows.find(
+            (value) =>
+              same(value.prepared.attempt, recovery.attempt) &&
+              same(value.prepared.context, capturedContext),
+          )
+          if (
+            !row ||
+            !('version' in row) ||
+            row.prepared.originalOutcome !== 'pending' ||
+            row.originalTransportResult !== null ||
+            row.receipt !== null ||
+            recovery.recovered_at < row.prepared.createdAt
+          )
+            throw failure()
+          if ('authorizedTerminalRecovery' in row) {
+            if (!same(row.authorizedTerminalRecovery, recovery)) throw failure()
+            return
+          }
+          store.put(
+            parseRow({
+              ...row,
+              version: 3,
+              authorizedTerminalRecovery: recovery,
+            }),
+          )
+        },
+        input.context,
+      )
+    },
     async persistReplayAttempt(
       input: ReplayAttempt,
       now: number,
@@ -451,3 +548,5 @@ export const recordReplayInspection = inactiveStore.recordReplayInspection
 export const prepareReplayHandoff = inactiveStore.prepareReplayHandoff
 export const recordOriginalTransportResult =
   inactiveStore.recordOriginalTransportResult
+export const recordAuthorizedTerminalRecovery =
+  inactiveStore.recordAuthorizedTerminalRecovery

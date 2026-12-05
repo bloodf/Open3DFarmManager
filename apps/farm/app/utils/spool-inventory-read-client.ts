@@ -233,38 +233,26 @@ export class SpoolInventoryReadClient {
   }
 
   get state(): SpoolReadClientState {
-    this.synchronizeContext()
     return this.#state
   }
 
-  /** The parent must call this when its context changes, including revocation. */
-  synchronizeContext() {
-    if (this.#tuple && !this.#currentTupleMatches()) this.#reset('reset')
-  }
-
   requestPage(search: string): Promise<SpoolReadOutcome> {
-    this.synchronizeContext()
     if (!SpoolReadSearch.safeParse(search).success)
       return Promise.resolve('invalid')
     return this.#start({ kind: 'page', search, cursor: null })
   }
 
   requestNextPage(): Promise<SpoolReadOutcome> {
-    this.synchronizeContext()
     const { search } = this.#state
     if (this.#nextCursor === null || search === null)
       return Promise.resolve('invalid')
-    return this.#start(
-      { kind: 'page', search, cursor: this.#nextCursor },
-      this.#tuple,
-    )
+    return this.#start({ kind: 'page', search, cursor: this.#nextCursor })
   }
 
   requestCurrentRow(): Promise<SpoolReadOutcome> {
-    this.synchronizeContext()
     const selection = this.#state.selection
     if (!selection) return Promise.resolve('invalid')
-    return this.#start({ kind: 'row', spoolId: selection.spoolId }, this.#tuple)
+    return this.#start({ kind: 'row', spoolId: selection.spoolId })
   }
 
   /** Marks a listed row as review evidence. It authorizes no assignment. */
@@ -348,19 +336,15 @@ export class SpoolInventoryReadClient {
     this.#finish('ok')
   }
 
-  #start(
-    request: Request,
-    expected: Tuple | null = null,
-  ): Promise<SpoolReadOutcome> {
+  #start(request: Request): Promise<SpoolReadOutcome> {
     if (this.#disposed) return Promise.resolve('disposed')
+    if (this.#pending) return Promise.resolve('busy')
     const tuple = captureTuple(this.#options.context, this.#options.now())
     if (typeof tuple === 'string') {
       this.#reset(tuple)
       return Promise.resolve(tuple)
     }
     if (this.#tuple && !sameTuple(this.#tuple, tuple)) this.#reset('reset')
-    if (expected && !sameTuple(expected, tuple)) return Promise.resolve('reset')
-    if (this.#pending) return Promise.resolve('busy')
     this.#tuple = tuple
     const requestId = this.#options.newRequestId()
     if (!UUID.test(requestId) || this.#usedIds.has(requestId))
@@ -400,9 +384,7 @@ export class SpoolInventoryReadClient {
       }
       this.#pending = pending
       pending.timer = this.#options.setTimer(() => {
-        if (this.#pending !== pending) return
-        if (!this.#currentTupleMatches(pending.tuple)) this.#reset('reset')
-        else this.#finish('timeout')
+        if (this.#pending === pending) this.#finish('timeout')
       }, SPOOL_READ_CLIENT_DEADLINE_MS)
       this.#set({ status: 'pending', pendingKind: request.kind })
       let sent: Promise<void>
@@ -417,9 +399,7 @@ export class SpoolInventoryReadClient {
           if (!this.#currentTupleMatches(pending.tuple)) this.#reset('reset')
         },
         () => {
-          if (this.#pending !== pending) return
-          if (!this.#currentTupleMatches(pending.tuple)) this.#reset('reset')
-          else this.#finish('send-failed')
+          if (this.#pending === pending) this.#finish('send-failed')
         },
       )
     })

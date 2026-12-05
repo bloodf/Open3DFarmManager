@@ -23,7 +23,7 @@ The old browser's label branch ignores DCEP protocol and consumes ordinary statu
 After `ReadonlyRtcSession` is verified, the new browser checks the actual application channel's `protocol` for exact equality. Only on this token does it send the following exact string once on that same channel:
 
 ```json
-{"t":"rfid.offers.accept","v":1}
+{ "t": "rfid.offers.accept", "v": 1 }
 ```
 
 This is 32 ASCII/UTF-8 bytes including braces, with no newline. Proposed DTO `RfidOffersAccept = z.strictObject({ t: z.literal('rfid.offers.accept'), v: z.literal(1) })`; recognition additionally requires exact wire equality. No arbitrary JSON parsing or permissive field stripping. No acknowledgment is sent on empty, unknown or future protocol tokens, before proofs, or to an old Connector.
@@ -44,16 +44,16 @@ Accepted snapshots add only optional `SpoolInventory.rfidOffers: RfidDeliveryOff
 
 ## Literal compatibility and rollback
 
-| Connector | Browser | Result |
-| --- | --- | --- |
-| Old, empty protocol | Old | Existing status bytes and behavior. |
-| Old, empty protocol | New | Browser sends no acceptance; legacy bytes; offers off. |
-| New, token advertised | Old | Old label handler ignores protocol; no acceptance; legacy bytes; offers off. |
-| New, token advertised | New, acceptance omitted | Legacy bytes indefinitely; offers off. |
-| New, token advertised | New, exact acceptance after proofs | Offers permitted only for this verified session and assignment set. |
-| New, unknown protocol token | New | No acceptance; offers off. |
-| Connector rolled back | New | New connection has empty protocol; no acceptance; legacy bytes. |
-| Browser rolled back | New Connector | New connection receives token but sends no acceptance; legacy bytes. |
+| Connector                   | Browser                            | Result                                                                       |
+| --------------------------- | ---------------------------------- | ---------------------------------------------------------------------------- |
+| Old, empty protocol         | Old                                | Existing status bytes and behavior.                                          |
+| Old, empty protocol         | New                                | Browser sends no acceptance; legacy bytes; offers off.                       |
+| New, token advertised       | Old                                | Old label handler ignores protocol; no acceptance; legacy bytes; offers off. |
+| New, token advertised       | New, acceptance omitted            | Legacy bytes indefinitely; offers off.                                       |
+| New, token advertised       | New, exact acceptance after proofs | Offers permitted only for this verified session and assignment set.          |
+| New, unknown protocol token | New                                | No acceptance; offers off.                                                   |
+| Connector rolled back       | New                                | New connection has empty protocol; no acceptance; legacy bytes.              |
+| Browser rolled back         | New Connector                      | New connection receives token but sends no acceptance; legacy bytes.         |
 
 Rollback closes existing sessions before replacement. Never reuse acceptance across processes or channels. A live session does not downgrade by silently switching parsers; close it and join again. Closing a session is not retrying a printer command.
 

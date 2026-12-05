@@ -32,6 +32,7 @@ import {
   sameInstanceKey,
   copySelection,
   type SelectedFaceSelection,
+  type SelectedFaceBinding,
 } from './selected-face-protocol.ts'
 
 export const SELECTED_FACE_OPERATION_DEADLINE_MS = 5_000
@@ -316,7 +317,7 @@ export async function selectedFaceAnalysis(
                     else if (result.kind === 'refused')
                       response = selectedFaceAnalysisRefusal(result.code)
                     else {
-                      const binding = {
+                      const binding: SelectedFaceBinding = {
                         ...result.binding,
                         protocol: SELECTED_FACE_PROTOCOL,
                         contextGeneration: generation,

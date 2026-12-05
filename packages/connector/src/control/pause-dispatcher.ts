@@ -930,6 +930,7 @@ export function createPauseDispatcher(config: {
       }
 
       const closeBarrier = guard ? Promise.withResolvers<void>() : undefined
+      if (closeBarrier) void closeBarrier.promise.catch(() => {})
       let writer:
         | ReturnType<NonNullable<typeof guard>['registerCommandAttempt']>
         | undefined
@@ -972,10 +973,9 @@ export function createPauseDispatcher(config: {
         try {
           await driver.closeAttempt(printerBinding)
         } catch (error) {
-          guard?.poison(error)
-          if (guard) await new Promise<void>(() => {})
           closeFailed = true
           cleanupFailure ??= { error }
+          guard?.poison(error)
           throw error
         }
       }
@@ -1041,7 +1041,6 @@ export function createPauseDispatcher(config: {
             // The slot stays held: the waiting stop is refused as busy.
             probes.delete(mapping.assignment_id)
             slotFreed()
-            if (guard) await new Promise<void>(() => {})
             closeFailed = true
             cleanupFailure ??= { error }
             throw error
@@ -1490,7 +1489,7 @@ export function createPauseDispatcher(config: {
               try {
                 await closeDriverAttempt()
               } catch {
-                // No close proof: terminate the legacy result while retaining
+                // No close proof: terminate the result while retaining
                 // its assignment slot and the router's failed-close ownership.
                 terminal = {
                   kind: 'outcome-unknown',
@@ -1542,7 +1541,8 @@ export function createPauseDispatcher(config: {
           }
           clearTimeout(timer)
           if (terminal) resolveResult(terminal)
-          closeBarrier?.resolve()
+          if (closeFailed) closeBarrier?.reject(cleanupFailure?.error)
+          else closeBarrier?.resolve()
         }
       })()
         .then(async () => {

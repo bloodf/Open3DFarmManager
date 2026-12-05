@@ -157,12 +157,18 @@ export function createBambuControlTransport(
   >()
   const streams = new Map<ReturnType<typeof tlsConnect>, Promise<void>>()
   let settle: () => void = () => {}
-  let failClose: (error: unknown) => void = () => {}
+  let rejectClose: (error: unknown) => void = () => {}
   const done = new Promise<void>((resolve, reject) => {
     settle = resolve
-    failClose = reject
+    rejectClose = reject
   })
   void done.catch(() => {})
+  function failClose(error: unknown) {
+    // A rejected close is not socket quiescence. Settle command outcomes as
+    // unknown now, while the rejected close retains failed writer ownership.
+    for (const write of sent.values()) write.cancel()
+    rejectClose(error)
+  }
   const client = new MqttClient(
     () => {
       let remaining = 0

@@ -21,7 +21,11 @@
  *
  * None of this has been observed on hardware by this project.
  */
-import type { PrinterState } from '../../../farm-protocol/src/state.ts'
+import type {
+  PrinterState,
+  RfidEvidence,
+  RfidEvidenceIdentity,
+} from '../../../farm-protocol/src/state.ts'
 import { bambuReportNumber, bambuTrayTag } from './orca-rfid-observation.ts'
 
 export type BambuMaterial = NonNullable<PrinterState['materials']>[number]
@@ -149,6 +153,29 @@ const trayTagId = (value: unknown) =>
     ? value.toUpperCase()
     : undefined
 
+/**
+ * Both original identity fields, each kept separately with its spelling.
+ * Absent, empty or all-zero fields carry no identity. One malformed or
+ * oversized field makes the whole tray's evidence unavailable, so a remaining
+ * field never passes for a complete set.
+ */
+export function bambuTrayEvidence(
+  tray: Record<string, unknown>,
+): RfidEvidence | undefined {
+  const identities: RfidEvidenceIdentity[] = []
+  for (const field of ['tray_uuid', 'tag_uid'] as const) {
+    const value = tray[field]
+    if (value === undefined || value === null || value === '') continue
+    if (typeof value !== 'string' || !/^[0-9a-f]+$/i.test(value))
+      return { kind: 'unavailable', reason: 'malformed' }
+    if (/^0+$/.test(value)) continue
+    if (value.length > 64) return { kind: 'unavailable', reason: 'oversized' }
+    if (value.length < 8) return { kind: 'unavailable', reason: 'malformed' }
+    identities.push({ field, literal: value })
+  }
+  return identities.length ? { kind: 'observed', identities } : undefined
+}
+
 function material(raw: unknown, slot: string): BambuMaterial {
   const tray = object(raw)
   const item: BambuMaterial = { slot }
@@ -168,6 +195,8 @@ function material(raw: unknown, slot: string): BambuMaterial {
   if (remain !== undefined && remain >= 0) item.remainingPercent = remain
   const tag = bambuTrayTag(tray, trayTagId)
   if (tag) item.rfid = { tag }
+  const rfidEvidence = bambuTrayEvidence(tray)
+  if (rfidEvidence) item.rfidEvidence = rfidEvidence
   const diameter = bambuReportNumber(tray.tray_diameter, 0, 10)
   if (diameter !== undefined) item.filamentDiameterMm = diameter
   return item
@@ -322,7 +351,10 @@ export function applyBambuAmsReport(
     // A reported tag or diameter replaces the old one even when it is unusable,
     // so a swapped spool never keeps the previous spool's identity.
     const tray = object(print.vt_tray)
-    if ('tray_uuid' in tray || 'tag_uid' in tray) delete kept.rfid
+    if ('tray_uuid' in tray || 'tag_uid' in tray) {
+      delete kept.rfid
+      delete kept.rfidEvidence
+    }
     if ('tray_diameter' in tray) delete kept.filamentDiameterMm
     merged.set(item.slot, { ...kept, ...item })
   }

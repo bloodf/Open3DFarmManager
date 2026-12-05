@@ -14,7 +14,8 @@
 // untrusted `unknown` values; a head the printer did not report is marked
 // unreported instead of assumed; `feed_states` keeps a missing state, detection
 // or error as null instead of "" / None mixed defaults; `rfid_tags` keeps only
-// the identity fields (type, vendor, SKU, UID) and drops the rest.
+// the identity fields (type, vendor, SKU, UID) and drops the rest;
+// `u1CardUidLiterals` keeps each head's original CARD_UID beside that tag.
 //
 // Field names come from Snapmaker's U1 Klipper (klippy/extras/
 // print_task_config.py, filament_detect.py, filament_feed.py) as u1control
@@ -192,6 +193,59 @@ export function u1RfidTags(detect: unknown): (U1RfidTag | null)[] {
     })
   }
   return tags
+}
+
+/** Longest card UID kept: 32 bytes, or 64 characters of text. */
+export const U1_CARD_UID_MAX_BYTES = 32
+export const U1_CARD_UID_MAX_TEXT = 64
+
+export type U1CardUidLiteral =
+  | Readonly<{ kind: 'literal'; literal: string | number[] }>
+  | Readonly<{ kind: 'unavailable'; reason: 'malformed' | 'oversized' }>
+  | null
+
+/**
+ * Original `filament_detect.info[head].CARD_UID` per physical head, never
+ * rebuilt from the hex tag: the byte array as reported, or the text as
+ * reported. null when no UID was read (absent, empty, NONE, 0 or all zero);
+ * unavailable when it cannot be kept whole within the bounds.
+ */
+export function u1CardUidLiterals(detect: unknown): U1CardUidLiteral[] {
+  const infos = dict(detect).info
+  const found: U1CardUidLiteral[] = []
+  for (let i = 0; i < U1_PHYSICAL_TOOLHEADS; i++) {
+    const raw = dict(at(infos, i)).CARD_UID
+    found.push(cardUidLiteral(raw))
+  }
+  return found
+}
+
+function cardUidLiteral(raw: unknown): U1CardUidLiteral {
+  if (raw === undefined || raw === null) return null
+  if (Array.isArray(raw)) {
+    if (!raw.length) return null
+    if (raw.length > U1_CARD_UID_MAX_BYTES)
+      return { kind: 'unavailable', reason: 'oversized' }
+    if (
+      !raw.every(
+        (b) =>
+          typeof b === 'number' && Number.isInteger(b) && b >= 0 && b <= 255,
+      )
+    )
+      return { kind: 'unavailable', reason: 'malformed' }
+    return raw.some((b) => b !== 0)
+      ? { kind: 'literal', literal: [...(raw as number[])] }
+      : null
+  }
+  if (typeof raw === 'string') {
+    const text = noneText(raw)
+    if (!text || !text.replace(/^0+|0+$/g, '')) return null
+    if (raw.length > U1_CARD_UID_MAX_TEXT)
+      return { kind: 'unavailable', reason: 'oversized' }
+    return { kind: 'literal', literal: raw }
+  }
+  if (raw === 0) return null
+  return { kind: 'unavailable', reason: 'malformed' }
 }
 
 export type U1FeedState = Readonly<{

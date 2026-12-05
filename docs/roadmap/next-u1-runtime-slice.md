@@ -69,7 +69,3 @@ Use a literal `printer.objects.query`-shaped object, no hardware and no simulato
 - Whether real U1 firmware always reports `filament_detected` on the feeder channel is not established by this repository. Hardware reports cite only read-only U1 observations. The contract therefore fails closed: absent or non-boolean values show nothing.
 - Pt-BR copy needs confirmation against the UI glossary before implementation.
 - No open PR or issue was found that claims this gap. Issue cross-references in the U1 capability map (#1085, #1118, #1111) are not checked here and were not read.
-
-## Cleanup and baseline
-
-Disk before work: `/home/cortexos/Developer` 219 GiB free of 469 GiB (54% used). Memory: 19 GiB available. Load average 24.97 at start. The task created no containers, simulators, services or worktrees. The task ledger lives outside the repository in `$ORQ_TMP`.

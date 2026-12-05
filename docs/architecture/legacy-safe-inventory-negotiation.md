@@ -19,17 +19,17 @@ No carrier may mount until the literal matrix below passes with fake sockets.
 
 ## Source trace
 
-| Source | Current behavior and consequence |
-| --- | --- |
-| `apps/farm/app/utils/webrtc/authenticated-signalling-client.ts`, `browserSocket` and browser begin callback | Calls `new WebSocket(target, 'open3dfarm.signalling.v1')`; checks exact `socket.protocol`. Restricts same host, exact browser endpoint, no query/hash/credentials. Sends existing begin fields only. |
-| `apps/farm/server/services/signalling-websocket-boundary.ts`, `inspectSignallingUpgrade` | Inspects original Node upgrade request and raw headers; rejects duplicate headers and requires the entire `sec-websocket-protocol` value to equal the mode's token. A comma-separated legacy/new offer fails today. Origin, cookie/session, size, connection and authentication-carrier guards remain mandatory. |
-| `apps/farm/server/services/signalling-runtime.ts`, `upgrade`, `open`, message dispatch | Records socket-specific state, authenticates browser session, waits for begin/proof. Reads Connector support hints from that exact upgrade. Decode uses strict protocol unions; failures close the connection. No generic extension envelope exists. |
-| `packages/farm-protocol/src/signalling-socket.ts` | `SignallingClientControl` and `SignallingServerControl` use strict objects. Baseline flow is browser.begin, browser.challenge, browser.proof; Connector begin/inbox challenge/inbox proof/inbox ready, then context request/attach/challenge/proof, rtc.ready, SDP/ICE and rtc.binding. No inventory support field exists in these baseline controls. |
-| `packages/connector/src/cloud/authenticated-signalling-client.ts`, socket factory | Node `ws` constructor supplies API query, dispatch, spool and refusal-message support headers, each value `1`. Verifies selected protocol. This is a valid Connector seam, not a browser API. |
-| `packages/connector/src/webrtc/signalling-client-channel.ts` | Decodes server frames before dispatch. An old parser cannot safely receive new controls. |
-| `packages/connector/src/webrtc/readonly-peer.ts`, `ReadonlyConnectorPeer` | Creates readonly-proof-v1 and readonly-fixture-status-v1. Genuine status advertises open3dfarm.rfid-offers.v1 on the latter and inspects the channel's actual reported protocol. |
-| `apps/farm/app/utils/webrtc/readonly-peer.ts`, `ReadonlyBrowserPeer` | Allows proof/status and the existing camera channel with duplicate/terminal checks. Unknown channels close the channel and the session. Never send a new label to an old browser. |
-| `packages/farm-protocol/src/rfid-read-negotiation.ts` | Existing token open3dfarm.rfid-offers.v1 and literal {"t":"rfid.offers.accept","v":1} establish parser support only. Preserve both. |
+| Source                                                                                                      | Current behavior and consequence                                                                                                                                                                                                                                                                                                                      |
+| ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/farm/app/utils/webrtc/authenticated-signalling-client.ts`, `browserSocket` and browser begin callback | Calls `new WebSocket(target, 'open3dfarm.signalling.v1')`; checks exact `socket.protocol`. Restricts same host, exact browser endpoint, no query/hash/credentials. Sends existing begin fields only.                                                                                                                                                  |
+| `apps/farm/server/services/signalling-websocket-boundary.ts`, `inspectSignallingUpgrade`                    | Inspects original Node upgrade request and raw headers; rejects duplicate headers and requires the entire `sec-websocket-protocol` value to equal the mode's token. A comma-separated legacy/new offer fails today. Origin, cookie/session, size, connection and authentication-carrier guards remain mandatory.                                      |
+| `apps/farm/server/services/signalling-runtime.ts`, `upgrade`, `open`, message dispatch                      | Records socket-specific state, authenticates browser session, waits for begin/proof. Reads Connector support hints from that exact upgrade. Decode uses strict protocol unions; failures close the connection. No generic extension envelope exists.                                                                                                  |
+| `packages/farm-protocol/src/signalling-socket.ts`                                                           | `SignallingClientControl` and `SignallingServerControl` use strict objects. Baseline flow is browser.begin, browser.challenge, browser.proof; Connector begin/inbox challenge/inbox proof/inbox ready, then context request/attach/challenge/proof, rtc.ready, SDP/ICE and rtc.binding. No inventory support field exists in these baseline controls. |
+| `packages/connector/src/cloud/authenticated-signalling-client.ts`, socket factory                           | Node `ws` constructor supplies API query, dispatch, spool and refusal-message support headers, each value `1`. Verifies selected protocol. This is a valid Connector seam, not a browser API.                                                                                                                                                         |
+| `packages/connector/src/webrtc/signalling-client-channel.ts`                                                | Decodes server frames before dispatch. An old parser cannot safely receive new controls.                                                                                                                                                                                                                                                              |
+| `packages/connector/src/webrtc/readonly-peer.ts`, `ReadonlyConnectorPeer`                                   | Creates readonly-proof-v1 and readonly-fixture-status-v1. Genuine status advertises open3dfarm.rfid-offers.v1 on the latter and inspects the channel's actual reported protocol.                                                                                                                                                                      |
+| `apps/farm/app/utils/webrtc/readonly-peer.ts`, `ReadonlyBrowserPeer`                                        | Allows proof/status and the existing camera channel with duplicate/terminal checks. Unknown channels close the channel and the session. Never send a new label to an old browser.                                                                                                                                                                     |
+| `packages/farm-protocol/src/rfid-read-negotiation.ts`                                                       | Existing token open3dfarm.rfid-offers.v1 and literal {"t":"rfid.offers.accept","v":1} establish parser support only. Preserve both.                                                                                                                                                                                                                   |
 
 Existing strict RTC v1/v2 bindings and their signatures remain unchanged.
 The current allowlists must stay strict; compatibility comes from suppressing
@@ -41,15 +41,15 @@ These are selected future constants, not exports already present in source.
 Reuse the service header and frame names selected in
 [inventory-service-provenance-seam.md](inventory-service-provenance-seam.md).
 
-| Constant | Exact value |
-| --- | --- |
-| `EXPANDED_INVENTORY_SIGNALLING_PROTOCOL` | `open3dfarm.inventory-signalling.v1` |
-| Legacy signalling protocol | `open3dfarm.signalling.v1` |
-| `EXPANDED_INVENTORY_SERVICE_SUPPORT_HEADER` | `open3dfarm-expanded-inventory-service`, exact value `1` |
-| `EXPANDED_INVENTORY_CHANNEL_LABEL` | `readonly-inventory-v1` |
-| `EXPANDED_INVENTORY_CHANNEL_PROTOCOL` | `open3dfarm.inventory-read.v1` |
-| `EXPANDED_INVENTORY_ACCEPT_WIRE` | `{"t":"inventory.read.accept","v":1}` |
-| New strict server control | `rtc.inventory-support` with literal `{"v":1,"t":"rtc.inventory-support","transport_id":"<admitted UUID>"}` |
+| Constant                                    | Exact value                                                                                                 |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `EXPANDED_INVENTORY_SIGNALLING_PROTOCOL`    | `open3dfarm.inventory-signalling.v1`                                                                        |
+| Legacy signalling protocol                  | `open3dfarm.signalling.v1`                                                                                  |
+| `EXPANDED_INVENTORY_SERVICE_SUPPORT_HEADER` | `open3dfarm-expanded-inventory-service`, exact value `1`                                                    |
+| `EXPANDED_INVENTORY_CHANNEL_LABEL`          | `readonly-inventory-v1`                                                                                     |
+| `EXPANDED_INVENTORY_CHANNEL_PROTOCOL`       | `open3dfarm.inventory-read.v1`                                                                              |
+| `EXPANDED_INVENTORY_ACCEPT_WIRE`            | `{"t":"inventory.read.accept","v":1}`                                                                       |
+| New strict server control                   | `rtc.inventory-support` with literal `{"v":1,"t":"rtc.inventory-support","transport_id":"<admitted UUID>"}` |
 
 Use a single offered protocol per attempt. The new server accepts exactly either
 legacy or opt-in for read-only endpoints, selects/echoes that same token, and
@@ -135,23 +135,23 @@ N means the next implementation; O means current source. Every row asserts
 commands_enabled false and zero command fallback grants. Count frames and channel
 creation calls, not merely successful parser results.
 
-| Browser / server / Connector | Literal stimulus | Required result |
-| --- | --- | --- |
-| O / N / N | browser offers open3dfarm.signalling.v1; Connector offers opt-in plus header 1 | Baseline browser.challenge/rtc.ready/rtc.binding only; zero rtc.inventory-support, service frames or readonly-inventory-v1 creation on either context. Ordinary read succeeds. |
-| N / O / O | opt-in upgrade rejected by exact old header guard; one fresh legacy offer | Ordinary read succeeds; unchanged browser.begin bytes; zero extensions. |
-| N / N / O | browser selects opt-in; Connector selects legacy | No mutual support control or new channel; ordinary read succeeds. |
-| O / O / N | Connector opt-in fails; fresh legacy plus header 1 | Header cannot cause old server support inference; zero new frames; ordinary read succeeds. |
-| N / O / N | both opt-in attempts fail and both reconnect legacy | Ordinary read succeeds; zero new frames/channels. |
-| N / N / N | both selected opt-in, header absent or value 0 | Ordinary read succeeds; zero mutual support/new service frames/channel creation. |
-| N / N / N | both selected opt-in, header 1, same admitted transport | Exactly one strict support control per peer; no channel before authenticated purpose observation. |
-| N / N / N | valid support, viewer/missing/forged/wrong-purpose/expired observation | Zero channel creation, no expanded rows/RFID; ordinary read continues. |
-| N / N / N | valid observation for different binding or service | Same bounded expanded refusal, no foreign lookup or channel; ordinary read continues. |
-| N / N / N | valid exact observation, exact label/protocol and literal ACK | One channel; bounded projected reads only while authority remains current. |
-| N / N / N | ACK with extra role field, duplicate ACK, wrong protocol or pre-proof ACK | Never grants; close expanded state; no rows. Preserve base session for recognized expanded refusal. |
-| N / N / N | revoke/expire during async projection, then late response | Abort/discard, close channel, clear browser rows immediately; no late delivery. |
-| any | unsolicited unknown frame or unknown DCEP label | Existing fatal policy may close base session; never grants. |
-| N / N / N, rolling backend | metadata GET says new, actual WS selects legacy | Actual socket wins; zero extension frames/channel. |
-| N / N / N, replacement | new socket/transport after prior success | Empty support/ACK/observation/cache state; no inherited permission. |
+| Browser / server / Connector | Literal stimulus                                                               | Required result                                                                                                                                                                |
+| ---------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| O / N / N                    | browser offers open3dfarm.signalling.v1; Connector offers opt-in plus header 1 | Baseline browser.challenge/rtc.ready/rtc.binding only; zero rtc.inventory-support, service frames or readonly-inventory-v1 creation on either context. Ordinary read succeeds. |
+| N / O / O                    | opt-in upgrade rejected by exact old header guard; one fresh legacy offer      | Ordinary read succeeds; unchanged browser.begin bytes; zero extensions.                                                                                                        |
+| N / N / O                    | browser selects opt-in; Connector selects legacy                               | No mutual support control or new channel; ordinary read succeeds.                                                                                                              |
+| O / O / N                    | Connector opt-in fails; fresh legacy plus header 1                             | Header cannot cause old server support inference; zero new frames; ordinary read succeeds.                                                                                     |
+| N / O / N                    | both opt-in attempts fail and both reconnect legacy                            | Ordinary read succeeds; zero new frames/channels.                                                                                                                              |
+| N / N / N                    | both selected opt-in, header absent or value 0                                 | Ordinary read succeeds; zero mutual support/new service frames/channel creation.                                                                                               |
+| N / N / N                    | both selected opt-in, header 1, same admitted transport                        | Exactly one strict support control per peer; no channel before authenticated purpose observation.                                                                              |
+| N / N / N                    | valid support, viewer/missing/forged/wrong-purpose/expired observation         | Zero channel creation, no expanded rows/RFID; ordinary read continues.                                                                                                         |
+| N / N / N                    | valid observation for different binding or service                             | Same bounded expanded refusal, no foreign lookup or channel; ordinary read continues.                                                                                          |
+| N / N / N                    | valid exact observation, exact label/protocol and literal ACK                  | One channel; bounded projected reads only while authority remains current.                                                                                                     |
+| N / N / N                    | ACK with extra role field, duplicate ACK, wrong protocol or pre-proof ACK      | Never grants; close expanded state; no rows. Preserve base session for recognized expanded refusal.                                                                            |
+| N / N / N                    | revoke/expire during async projection, then late response                      | Abort/discard, close channel, clear browser rows immediately; no late delivery.                                                                                                |
+| any                          | unsolicited unknown frame or unknown DCEP label                                | Existing fatal policy may close base session; never grants.                                                                                                                    |
+| N / N / N, rolling backend   | metadata GET says new, actual WS selects legacy                                | Actual socket wins; zero extension frames/channel.                                                                                                                             |
+| N / N / N, replacement       | new socket/transport after prior success                                       | Empty support/ACK/observation/cache state; no inherited permission.                                                                                                            |
 
 ## Minimum implementation ownership
 

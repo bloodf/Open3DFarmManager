@@ -23,6 +23,11 @@ const MAX_ACKNOWLEDGED = 50
 export function jobKey(filename: string): string {
   if (filename.length > MAX_INPUT)
     throw new RangeError('filename exceeds limit')
+  return normalizeJobPath(filename)
+}
+
+/** Source normalization without the U1 input size limit. */
+export function normalizeJobPath(filename: string): string {
   const path = filename
     .replaceAll('\\', '/')
     .trim()

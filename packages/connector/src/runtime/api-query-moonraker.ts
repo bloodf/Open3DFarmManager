@@ -22,6 +22,9 @@ export function moonrakerQueryClient(
         (typeof directory === 'string' &&
           directory.startsWith('gcodes/') &&
           PrinterGcodePath.safeParse(directory.slice('gcodes/'.length)).success)
+      const filename = PrinterGcodePath.safeParse(
+        params && 'filename' in params ? params.filename : undefined,
+      )
       const path =
         method === 'server.files.list'
           ? '/server/files/list?root=gcodes'
@@ -32,7 +35,10 @@ export function moonrakerQueryClient(
               : method === 'server.files.get_directory' && validDirectory
                 ? '/server/files/directory?' +
                   new URLSearchParams({ path: String(directory) })
-                : undefined
+                : method === 'server.files.metadata' && filename.success
+                  ? '/server/files/metadata?' +
+                    new URLSearchParams({ filename: filename.data })
+                  : undefined
       if (!path) throw Error('Unsupported Moonraker query')
       const deadline = AbortSignal.any([
         ...(signal ? [signal] : []),

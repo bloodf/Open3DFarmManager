@@ -52,6 +52,9 @@ const stock = (amount: number): FarmSpoolObservation => ({
     spools: [
       {
         spoolId: 11,
+        name: null,
+        location: null,
+        archived: false,
         material: 'PLA',
         colorHex: '0000ff',
         remainingGrams: amount,

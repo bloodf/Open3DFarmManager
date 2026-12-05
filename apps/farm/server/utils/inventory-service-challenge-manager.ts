@@ -233,7 +233,7 @@ export function createInventoryServiceChallengeManager(input: {
         let live = true
         const isCurrent = () =>
           (live = live && !!proofCurrent() && verified.isCurrent())
-        const token: VerifiedInventoryServiceProof = Object.freeze({
+        const token = Object.freeze<VerifiedInventoryServiceProof>({
           [proofBrand]: true,
           statement: verified.statement,
           isCurrent,

@@ -39,7 +39,11 @@ import {
   liveControlActionAvailability,
 } from '../../utils/farm-control.ts'
 import { printableFile } from '../../utils/files-view.ts'
-import { kobraXInputs, kobraXMapping } from '../../utils/kobra-x-inputs.ts'
+import {
+  kobraXCandidates,
+  kobraXInputs,
+  kobraXMapping,
+} from '../../utils/kobra-x-inputs.ts'
 import { activeSlotSpools, farmSlotViews } from '../../utils/slot-spools.ts'
 import { filamentLoadArgs } from '../../utils/filament-load.ts'
 import { extendedLabel } from '../../utils/farm-control-extended.ts'
@@ -86,6 +90,22 @@ const kobraInputs = ref(['', '', '', '', '', '', ''])
 const availableKobraInputs = computed(() =>
   kobraXInputs(state.value?.materials),
 )
+const kobraCandidates = computed(() =>
+  kobraXCandidates(
+    state.value?.materials,
+    !!row.value?.observation &&
+      !row.value.observation.historical &&
+      !!age.value &&
+      !age.value.stale,
+  ),
+)
+const usableKobraInputs = computed(() =>
+  availableKobraInputs.value.filter((input) =>
+    kobraCandidates.value
+      .filter((candidate) => candidate.id === input.id)
+      .every((candidate) => candidate.availability === 'usable'),
+  ),
+)
 const selectedKobraInputs = computed(() =>
   kobraInputs.value.map((selection) =>
     availableKobraInputs.value.find((input) => String(input.id) === selection),
@@ -114,7 +134,7 @@ const selectedKobraMapping = computed(() =>
   kobraXMapping(
     kobraInputs.value,
     kobraInputCount.value,
-    availableKobraInputs.value,
+    usableKobraInputs.value,
   ),
 )
 const canStartStoredFile = computed(
@@ -295,15 +315,14 @@ const bindings = computed(() =>
     ? slotBindings(row.value.assignment.assignmentId, displayedMaterials.value)
     : undefined,
 )
-const selectedKobraSpools = computed(() => {
-  if (row.value?.observation?.historical || age.value?.stale) return []
-  const materials = selectedKobraInputs.value.flatMap((input) =>
-    input ? [input.material] : [],
-  )
-  const spools = farmSlotViews(materials, bindings.value, activeSpools.value)
-  const bySlot = new Map(spools?.map((spool) => [spool.key, spool]))
-  return selectedKobraInputs.value.map((input) =>
-    input ? bySlot.get(input.material.slot) : undefined,
+const candidateSpools = computed(() => {
+  const materials = kobraCandidates.value
+    .filter((candidate) => candidate.availability === 'usable')
+    .map((candidate) => candidate.material)
+  return new Map(
+    farmSlotViews(materials, bindings.value, activeSpools.value)?.map(
+      (spool) => [spool.key, spool],
+    ),
   )
 })
 const heaters = computed(() => {
@@ -1196,37 +1215,50 @@ watch(
             </option>
           </select>
           <template v-for="index in kobraInputCount" :key="index">
-            <label :for="`detail-kobra-input-${index}`"
-              >Entrada do filamento {{ index }}</label
+            <fieldset
+              class="kobra-candidates"
+              :aria-label="`Entrada do filamento ${index}`"
             >
-            <select
-              :id="`detail-kobra-input-${index}`"
-              v-model="kobraInputs[index - 1]"
-              required
-            >
-              <option value="">Selecione uma entrada</option>
-              <option
-                v-for="input in availableKobraInputs"
-                :key="input.id"
-                :value="String(input.id)"
+              <legend>Entrada do filamento {{ index }}</legend>
+              <label
+                v-for="candidate in kobraCandidates"
+                :key="candidate.material.slot"
+                class="kobra-candidate"
               >
-                {{ input.label }}
-              </option>
-            </select>
-            <template
-              v-for="spool in [selectedKobraSpools[index - 1]]"
-              :key="index"
-            >
-              <FarmSpool
-                announce-level
-                v-if="spool"
-                :color="spool.color"
-                :fraction="
-                  spool.level.kind === 'known' ? spool.level.fraction : null
-                "
-                :size="32"
-              />
-            </template>
+                <input
+                  v-model="kobraInputs[index - 1]"
+                  type="radio"
+                  :name="`detail-kobra-input-${index}`"
+                  :value="String(candidate.id)"
+                  :disabled="candidate.availability !== 'usable'"
+                />
+                <FarmSpool
+                  :color="
+                    candidate.availability === 'usable'
+                      ? candidateSpools.get(candidate.material.slot)?.color
+                      : null
+                  "
+                  :fraction="
+                    candidate.availability === 'empty'
+                      ? 0
+                      : candidate.availability === 'usable' &&
+                          candidate.material.remainingPercent !== undefined
+                        ? candidate.material.remainingPercent / 100
+                        : null
+                  "
+                  :size="32"
+                />
+                <span
+                  >{{ candidate.label }}<br />{{
+                    candidate.availability === 'usable'
+                      ? `Disponível — ${candidate.material.materialType || 'Material desconhecido'} (${candidate.material.remainingPercent}%)`
+                      : candidate.availability === 'empty'
+                        ? 'Vazia'
+                        : 'Disponibilidade desconhecida'
+                  }}</span
+                >
+              </label>
+            </fieldset>
           </template>
           <span
             >Selecione um arquivo .3mf ou .gcode já armazenado na
@@ -1623,6 +1655,19 @@ watch(
 }
 .vendor-detail > h2:not(:first-child) {
   margin-top: var(--space-4);
+}
+.kobra-candidates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ops-space-2);
+  min-width: 0;
+}
+.kobra-candidate {
+  display: flex;
+  align-items: center;
+  gap: var(--ops-space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .print-form {
   display: grid;

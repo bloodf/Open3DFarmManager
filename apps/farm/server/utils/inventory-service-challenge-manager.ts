@@ -108,9 +108,13 @@ export function createInventoryServiceChallengeManager(input: {
         b.key_id !== s.keyId ||
         b.issued_at > c.budget.observedAt ||
         c.budget.observedAt > now.wall ||
+        canonicalize(a.browser_public_key) !==
+          canonicalize(b.browser_public_key) ||
         Object.entries(a).some(
           ([key, value]) =>
-            key !== 'validUntil' && Reflect.get(b, key) !== value,
+            key !== 'validUntil' &&
+            key !== 'browser_public_key' &&
+            Reflect.get(b, key) !== value,
         ) ||
         !c.assignments.some(
           (ref) =>

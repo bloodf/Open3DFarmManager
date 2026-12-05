@@ -12,11 +12,25 @@ export interface SliceFilament {
   wp?: number
 }
 
+export interface SliceXmlElement {
+  readonly tagName: string
+  getAttribute(name: string): string | null
+}
+
+export interface SliceXmlPlate {
+  readonly children: Iterable<SliceXmlElement>
+}
+
+export interface SliceXmlDocument {
+  querySelector(selector: string): unknown
+  getElementsByTagName(name: string): Iterable<SliceXmlPlate>
+}
+
 /** The caller supplies an XML parser, so the same API works in browsers and Node. */
 export function parseSlice(
   data: string,
   file: string,
-  parseXml: (data: string) => Document,
+  parseXml: (data: string) => SliceXmlDocument,
 ): SliceFilament[] | null {
   if (data.length > 4 * 1024 * 1024)
     throw new RangeError('Slice metadata is too large')

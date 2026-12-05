@@ -231,3 +231,64 @@ test('a cancelled job that ran for zero seconds still has its end', () => {
   assert.notEqual(row.ended, 'Não informada')
   assert.equal(row.source, 'both')
 })
+
+test('filament belongs to the reported OpenFarm record for each history source', () => {
+  for (const outcome of ['failed', 'cancelled']) {
+    const reported = openfarmJob({
+      outcome,
+      filamentUsage: [
+        { tool: 'unknown', millimetres: 1234.5 },
+        { tool: 't1', grams: 3.5 },
+      ],
+    })
+    assert.equal(
+      only(mergeHistory([printerJob()], [reported])).filament,
+      'Filamento registrado: 1,2 m · 3,5 g',
+    )
+    assert.equal(
+      only(mergeHistory([], [reported])).filament,
+      'Filamento registrado: 1,2 m · 3,5 g',
+    )
+  }
+  assert.equal(
+    only(mergeHistory([printerJob()], [])).filament,
+    'Sem registro no OpenFarm',
+  )
+  assert.equal(
+    only(
+      mergeHistory(
+        [],
+        [
+          openfarmJob({
+            filamentUsage: [{ tool: 'unknown', millimetres: 0, grams: 0 }],
+          }),
+        ],
+      ),
+    ).filament,
+    'Filamento registrado: 0 m · 0 g',
+  )
+  assert.equal(
+    only(
+      mergeHistory(
+        [],
+        [openfarmJob({ filamentUsage: [{ tool: 'unknown', grams: 3.5 }] })],
+      ),
+    ).filament,
+    'Filamento registrado: 3,5 g',
+  )
+  assert.equal(
+    only(
+      mergeHistory(
+        [],
+        [
+          openfarmJob({
+            filamentUsage: [
+              { tool: 'unknown', grams: -1, millimetres: Infinity },
+            ],
+          }),
+        ],
+      ),
+    ).filament,
+    'Não informado',
+  )
+})

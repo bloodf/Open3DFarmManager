@@ -1,5 +1,39 @@
-import { formatDateTime } from './ui-format.ts'
+import { formatDateTime, formatNumber } from './ui-format.ts'
 import { formatJobTime } from './farm-job-view.ts'
+
+export interface RecordedFilamentUsage {
+  tool: string
+  millimetres?: number
+  grams?: number
+}
+
+export function recordedFilamentText(
+  usage: readonly RecordedFilamentUsage[] | undefined,
+): string {
+  const totals: { millimetres?: number; grams?: number } = {}
+  if (Array.isArray(usage)) {
+    for (const record of usage) {
+      if (!record || typeof record !== 'object') continue
+      for (const unit of ['millimetres', 'grams'] as const) {
+        const value = record[unit]
+        if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+          const sum = (totals[unit] ?? 0) + value
+          if (Number.isFinite(sum)) totals[unit] = sum
+        }
+      }
+    }
+  }
+  const parts: string[] = []
+  if (totals.millimetres !== undefined)
+    parts.push(
+      `${formatNumber(totals.millimetres / 1000, { maximumFractionDigits: 1 })} m`,
+    )
+  if (totals.grams !== undefined)
+    parts.push(`${formatNumber(totals.grams, { maximumFractionDigits: 1 })} g`)
+  return parts.length
+    ? `Filamento registrado: ${parts.join(' · ')}`
+    : 'Não informado'
+}
 
 export interface JobHistoryItem {
   id: string
@@ -8,6 +42,7 @@ export interface JobHistoryItem {
   filename?: string
   printDurationSeconds?: number
   totalDurationSeconds?: number
+  filamentUsage?: RecordedFilamentUsage[]
   /** Library version that was printed; absent for unlinked jobs. */
   librarySha256?: string
   plate?: number
@@ -51,6 +86,7 @@ export function jobHistoryRow(job: JobHistoryItem) {
     duration:
       formatJobTime(job.printDurationSeconds ?? job.totalDurationSeconds) ??
       'Não informada',
+    filament: recordedFilamentText(job.filamentUsage),
     library: jobLibraryLabel(job) ?? 'Fora da biblioteca',
   }
 }

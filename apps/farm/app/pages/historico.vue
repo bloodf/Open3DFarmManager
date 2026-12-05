@@ -382,7 +382,11 @@ onBeforeUnmount(cancel)
               </td>
               <td class="wrap">{{ row.filename }}</td>
               <td class="nowrap">{{ row.endedAt }}</td>
-              <td class="nowrap">{{ row.duration }}</td>
+              <td>
+                {{ row.duration }}<br /><span :aria-label="row.filament">{{
+                  row.filament
+                }}</span>
+              </td>
               <td>
                 <div class="library">
                   <span class="wrap">{{ row.library }}</span>

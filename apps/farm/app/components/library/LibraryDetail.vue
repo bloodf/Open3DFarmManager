@@ -18,6 +18,7 @@ import {
 } from '../../utils/library-view.ts'
 import LibraryItemEditor from './LibraryItemEditor.vue'
 import LibraryMetadata from './LibraryMetadata.vue'
+import LibraryMeshSelection from './LibraryMeshSelection.vue'
 import LibraryUpload from './LibraryUpload.vue'
 import ReplayDialog from './ReplayDialog.vue'
 import type { LibraryPrintArgs } from '../../../../../packages/farm-protocol/src/control-actions.ts'
@@ -62,6 +63,7 @@ const error = ref('')
 const status = ref('')
 const selectedVersion = ref('')
 const plate = ref('1')
+const inspecting = ref(false)
 const pendingDelete = ref('')
 type DeleteOperation = { state: 'pending' } | { state: 'unknown' }
 const deleteOperations = ref(new Map<string, DeleteOperation>())
@@ -123,10 +125,70 @@ async function sendReplay(
   return props.replaySend(printerKey, args, stillSelected, versionId)
 }
 
-const current = computed(
+const current = computed(() =>
+  versions.value.find((v) => v.id === selectedVersion.value),
+)
+const meshUnavailable = computed(() => {
+  const version = current.value
+  if (
+    !version ||
+    version.itemId !== props.item?.id ||
+    version.deletedAt !== null ||
+    version.purgedAt !== null
+  )
+    return 'Esta versão não está disponível para inspeção.'
+  if (version.kind !== '3mf')
+    return 'A inspeção está disponível apenas para arquivos 3MF.'
+  if (version.storageLocation !== 'server')
+    return 'A inspeção exige um arquivo armazenado no servidor.'
+  const selectedPlate = Number(plate.value)
+  if (
+    !Number.isSafeInteger(selectedPlate) ||
+    selectedPlate < 1 ||
+    selectedPlate > version.plateCount ||
+    selectedPlate > 256
+  )
+    return 'Selecione uma placa disponível para inspecionar.'
+  return ''
+})
+const meshContext = computed(() => {
+  const version = current.value
+  if (!open.value || !props.item || !version || meshUnavailable.value)
+    return null
+  return {
+    farmId: props.farmId,
+    itemId: props.item.id,
+    versionId: version.id,
+    sourceSHA: version.sha256,
+    plate: Number(plate.value),
+  }
+})
+watch(
+  selectedVersion,
+  () => {
+    plate.value = '1'
+  },
+  { flush: 'sync' },
+)
+watch(
   () =>
-    versions.value.find((v) => v.id === selectedVersion.value) ??
-    versions.value[0],
+    [
+      open.value,
+      props.farmId,
+      props.item?.id,
+      current.value?.id,
+      current.value?.sha256,
+      current.value?.storageLocation,
+      current.value?.kind,
+      current.value?.deletedAt,
+      current.value?.purgedAt,
+      current.value?.plateCount,
+      plate.value,
+    ] as const,
+  () => {
+    inspecting.value = false
+  },
+  { flush: 'sync' },
 )
 const columns = [
   { id: 'number', label: 'Versão' },
@@ -354,6 +416,18 @@ async function uploaded() {
     <template v-else-if="current">
       <h3>Placa e metadados</h3>
       <div class="field">
+        <label for="library-version">Versão</label>
+        <select id="library-version" v-model="selectedVersion">
+          <option
+            v-for="version in versions"
+            :key="version.id"
+            :value="version.id"
+          >
+            v{{ version.versionNumber }} — {{ version.originalName }}
+          </option>
+        </select>
+      </div>
+      <div class="field">
         <label for="library-plate">Placa</label>
         <select id="library-plate" v-model="plate">
           <option v-for="n in current.plateCount" :key="n" :value="String(n)">
@@ -378,6 +452,22 @@ async function uploaded() {
         (registro original, não muda ao editar o item): {{ current.notes }}
       </p>
       <LibraryMetadata :metadata="current.metadata" />
+      <p v-if="meshUnavailable" role="status" class="note">
+        {{ meshUnavailable }}
+      </p>
+      <template v-else>
+        <Button v-if="!inspecting" @click="inspecting = true"
+          >Inspecionar geometria</Button
+        >
+        <template v-else>
+          <Button @click="inspecting = false">Fechar inspeção</Button>
+          <LibraryMeshSelection
+            v-if="meshContext"
+            :context="meshContext"
+            :file-supported="true"
+          />
+        </template>
+      </template>
       <DataTable
         class="versions"
         caption="Histórico de versões"

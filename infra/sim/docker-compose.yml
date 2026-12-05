@@ -66,7 +66,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
   rtsp:
-    image: bluenviron/mediamtx:1.21.4-ffmpeg@sha256:1fa0abbefb6f181bf0da075c65a75505ee43bb9996e4a4b5fd30a4ab7dea01e6
+    image: bluenviron/mediamtx:1.22.1-ffmpeg@sha256:60dfca38d79bdf40b608011396ef4f0ed8435c8d5419d99776dee0d0964d180e
     profiles: [rtsp]
     user: '10001:10001'
     command: ['/mediamtx.yml']

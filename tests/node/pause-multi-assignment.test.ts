@@ -11,7 +11,14 @@ import {
   randomUUID,
 } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readAgentRuntimeConfig } from '../../packages/connector/src/config/runtime.ts'
@@ -25,6 +32,12 @@ import {
   createOfflineAuthority,
   type CachedAuthorityFreshness,
 } from '../../packages/connector/src/auth/offline-authority.ts'
+import {
+  closeCommandJournal,
+  openCommandJournal,
+  openGuardedJournal,
+} from '../../packages/connector/src/control/command-journal.ts'
+import { readPrinterBinding } from '../../packages/connector/src/control/printer-binding.ts'
 import { pauseFixture } from '../../packages/connector/test/moonraker-pause-fixture.ts'
 import {
   encodeCommandV2,
@@ -370,6 +383,9 @@ async function fixture(
       fresh?: boolean
       freshness?: CachedAuthorityFreshness
       config?: typeof config
+      guardedDriverFor?: Parameters<
+        typeof runPauseControl
+      >[0]['guardedDriverFor']
       clientFor?: NonNullable<
         Parameters<typeof runPauseControl>[0]['createClient']
       >
@@ -393,6 +409,9 @@ async function fixture(
       freshness: options.freshness ?? offline.freshness,
       onDiagnostic: (value) => diagnostics.push(value),
       createClient: options.clientFor ?? createClient,
+      ...(options.guardedDriverFor
+        ? { guardedDriverFor: options.guardedDriverFor }
+        : {}),
     })
   }
   /** Drives proofs, both admission halves and one command through the session. */
@@ -612,5 +631,176 @@ test(
     assert.equal(b.moonraker.counts().pauses, 0)
     assert.equal(a.moonraker.counts().connections, 0)
     assert.equal(b.moonraker.counts().connections, 0)
+  },
+)
+
+test(
+  'guarded runtime shares one SQLite owner across real assignment relays and drains the actual driver close',
+  { timeout: 15000 },
+  async (t) => {
+    const { a, b, read } = await multiFixture(t)
+    const sends: string[] = []
+    const pendingClose = Promise.withResolvers<void>()
+    let closing = false
+    const running = a.start({
+      config: read(),
+      clientFor(scope, options) {
+        return (scope.assignmentId === a.assignmentId ? a : b).createClient(
+          scope,
+          options,
+        )
+      },
+      guardedDriverFor(assignmentId, observe) {
+        function observation(
+          binding: Parameters<typeof observe>[0],
+          paused: boolean,
+        ) {
+          const mapping = readPrinterBinding(binding)
+          assert.ok(mapping)
+          const now = performance.now()
+          return {
+            assignmentId: mapping.assignment_id,
+            printerKey: mapping.printer_key,
+            connectionGeneration: 1,
+            sequence: paused ? 2 : 1,
+            ready: true,
+            printState: paused ? ('paused' as const) : ('printing' as const),
+            readyObservedMono: now,
+            printStateObservedMono: now,
+            receivedMono: now,
+          }
+        }
+        return {
+          async prepare({ binding }) {
+            assert.equal(observe(binding, observation(binding, false)), true)
+            return { connectionGeneration: 1 }
+          },
+          async pauseOnce() {
+            assert.fail('guarded runtime called legacy driver')
+          },
+          async guardedPauseOnce() {
+            return {
+              send() {
+                sends.push(assignmentId)
+                return undefined
+              },
+              async waitForAcknowledgement() {
+                return { acknowledged: true }
+              },
+            }
+          },
+          async waitForPaused({ binding }) {
+            await new Promise((resolve) => setImmediate(resolve))
+            return observation(binding, true)
+          },
+          async closeAttempt() {
+            if (assignmentId === b.assignmentId) {
+              closing = true
+              await pendingClose.promise
+            }
+          },
+        }
+      },
+    })
+    t.after(async () => {
+      pendingClose.resolve()
+      a.controller.abort()
+      await running
+    })
+    const first = await a.admitAndCommand()
+    await waitFor(t.signal, () => first.session.results.length === 1)
+    assert.equal(first.session.results[0]?.outcome, 'applied')
+    const second = await b.admitAndCommand()
+    await waitFor(t.signal, () => closing)
+    const path = join(a.journalDirectory, 'pause-commands.sqlite')
+    const descriptorCount = () =>
+      readdirSync('/proc/self/fd').filter((fd) => {
+        try {
+          return readlinkSync(join('/proc/self/fd', fd)) === path
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          return false
+        }
+      }).length
+    assert.equal(descriptorCount(), 1)
+    const journalInput = { directory: a.journalDirectory, clock: Date.now }
+    assert.throws(() => openCommandJournal(journalInput), /already owned/)
+    assert.throws(() => openGuardedJournal(journalInput), /already owned/)
+    assert.deepEqual(sends, [a.assignmentId, b.assignmentId])
+    assert.equal(second.session.results.length, 0)
+    a.controller.abort()
+    await waitFor(t.signal, () => second.session.closed)
+    assert.equal(descriptorCount(), 1)
+    pendingClose.resolve()
+    await running
+    assert.equal(descriptorCount(), 0)
+    closeCommandJournal(openCommandJournal(journalInput))
+    const db = new DatabaseSync(path, { readOnly: true })
+    try {
+      assert.deepEqual(
+        db
+          .prepare(
+            'SELECT assignment_id FROM pause_commands ORDER BY assignment_id',
+          )
+          .all()
+          .map((row) => row.assignment_id),
+        [a.assignmentId, b.assignmentId].sort(),
+      )
+    } finally {
+      db.close()
+    }
+  },
+)
+
+test(
+  'guarded runtime retains ownership through delayed admission verification',
+  { timeout: 15000 },
+  async (t) => {
+    const a = await fixture(t)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const verify = crypto.subtle.verify.bind(crypto.subtle)
+    const stalled = t.mock.method(
+      crypto.subtle,
+      'verify',
+      async (...args: Parameters<typeof verify>) => {
+        entered.resolve()
+        await release.promise
+        return verify(...args)
+      },
+    )
+    const running = a.start({
+      guardedDriverFor() {
+        return {
+          async prepare() {
+            assert.fail('aborted admission reached the driver')
+          },
+          async pauseOnce() {
+            assert.fail('aborted admission called the legacy driver')
+          },
+          async waitForPaused() {
+            assert.fail('aborted admission waited for evidence')
+          },
+          async closeAttempt() {
+            assert.fail('aborted admission opened a driver attempt')
+          },
+        }
+      },
+    })
+    t.after(async () => {
+      a.controller.abort()
+      release.resolve()
+      await running
+      stalled.mock.restore()
+    })
+    const { session } = await a.admitAndCommand()
+    await entered.promise
+    a.controller.abort()
+    await waitFor(t.signal, () => session.closed)
+    const input = { directory: a.journalDirectory, clock: Date.now }
+    assert.throws(() => openCommandJournal(input), /already owned/)
+    release.resolve()
+    await running
+    closeCommandJournal(openCommandJournal(input))
   },
 )

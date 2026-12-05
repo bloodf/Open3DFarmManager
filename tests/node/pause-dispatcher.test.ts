@@ -7,10 +7,14 @@ import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import {
   openCommandJournal,
+  openGuardedJournal,
   closeCommandJournal,
   readCommandOutcome,
 } from '../../packages/connector/src/control/command-journal.ts'
-import { createPauseDispatcher } from '../../packages/connector/src/control/pause-dispatcher.ts'
+import {
+  createPauseDispatcher,
+  type PreparedPauseDriver,
+} from '../../packages/connector/src/control/pause-dispatcher.ts'
 import { createOfflineAuthority } from '../../packages/connector/src/auth/offline-authority.ts'
 import {
   createPrinterBindingRegistry,
@@ -209,6 +213,7 @@ async function fixture(
   shortCapability = false,
   resultTimeoutMs = 1000,
   offline?: ReturnType<typeof createOfflineAuthority>,
+  guarded?: Pick<PreparedPauseDriver, 'controls' | 'guardedPauseOnce'>,
 ) {
   const f = await authorityFixture(),
     directory = mkdtempSync(join(tmpdir(), 'open3dfarm-pause-dispatch-'))
@@ -219,13 +224,15 @@ async function fixture(
   let onMonotonicSample: (() => void) | undefined
   let onJournalClock: (() => void) | undefined
   let onDriverAbort: (() => void) | undefined
-  const journal = openCommandJournal({
+  const journalInput = {
     directory,
     clock: () => {
       onJournalClock?.()
       return wall
     },
-  })
+  }
+  const guard = guarded && openGuardedJournal(journalInput)
+  const journal = guard?.journal ?? openCommandJournal(journalInput)
   const bindings = createPrinterBindingRegistry({
     allowedOrigins: ['http://127.0.0.1:7125'],
   })
@@ -252,6 +259,7 @@ async function fixture(
     | 'normal'
     | 'hang-preparation'
     | 'hang-close'
+    | 'fail-close'
     | 'unconfirmed'
     | 'hang-after-send'
     | 'hang-before-send'
@@ -302,6 +310,7 @@ async function fixture(
     closeAttempt: async () => {
       closeCount++
       releaseDriverWaiters(closeWaiters, closeCount)
+      if (mode === 'fail-close') throw new Error('synthetic close failure')
       if (mode === 'hang-close')
         await new Promise<void>((resolve) => {
           unblocks.push(resolve)
@@ -417,7 +426,8 @@ async function fixture(
       },
     },
     journal,
-    driver,
+    guard,
+    driver: { ...driver, ...guarded },
     resultTimeoutMs,
   })
   dispatcher.observe(printerBinding, state)
@@ -570,6 +580,7 @@ async function fixture(
     driver,
     additional,
     preparationCount: () => preparationCount,
+    closeCount: () => closeCount,
     waitForPreparation: () =>
       waitForDriverCount(
         preparationWaiters,
@@ -603,6 +614,8 @@ async function fixture(
     handle: result.handle,
     peer,
     journal,
+    guard,
+    journalInput,
     directory,
     setJournalClock: (action: () => void) => {
       onJournalClock = action
@@ -647,6 +660,12 @@ async function fixture(
     },
     revoke: () => {
       dispatcher.revoke(result.handle)
+    },
+    async closeGuarded() {
+      dispatcher.close()
+      await dispatcher.settled
+      await guard?.revokeAndDrain()
+      rmSync(directory, { recursive: true, force: true })
     },
     cleanup: () => {
       dispatcher.close()
@@ -1584,4 +1603,159 @@ test('dispatcher continues refusing a backward clock after confirmation', async 
       }
     })
   }
+})
+
+test('guarded dispatcher refuses an unqualified driver before claim or driver entry', async (t) => {
+  const f = await fixture(false, 1000, undefined, {
+    controls() {
+      assert.fail('unqualified driver asked for capabilities')
+    },
+  })
+  t.after(() => f.closeGuarded())
+  assert.deepEqual(
+    await f.dispatcher.dispatch({
+      wire: f.wire,
+      capability: f.handle,
+      printerBinding: f.printerBinding,
+    }),
+    { kind: 'rejected', reason: 'unsupported-action' },
+  )
+  assert.equal(readCommandOutcome(f.journal, f.f.command.cmd_id), null)
+  assert.equal(f.preparationCount(), 0)
+  assert.equal(f.closeCount(), 0)
+  assert.equal(f.driverEntryCount(), 0)
+  assert.equal(f.getWrites(), 0)
+  assert.throws(() => closeCommandJournal(f.journal), /revoke and drain/)
+  assert.throws(() => openCommandJournal(f.journalInput), /already owned/)
+})
+
+test('guarded dispatcher retains a delayed refusal through close and never hands off after revocation', async (t) => {
+  const entered = Promise.withResolvers<void>()
+  const preSend =
+    Promise.withResolvers<
+      Awaited<ReturnType<NonNullable<PreparedPauseDriver['guardedPauseOnce']>>>
+    >()
+  let sends = 0
+  const f = await fixture(false, 1000, undefined, {
+    guardedPauseOnce() {
+      entered.resolve()
+      return preSend.promise
+    },
+  })
+  t.after(() => {
+    preSend.resolve(null)
+    f.setMode('normal')
+    f.unblock()
+    return f.closeGuarded()
+  })
+  const result = f.dispatcher.dispatch({
+    wire: f.wire,
+    capability: f.handle,
+    printerBinding: f.printerBinding,
+  })
+  await entered.promise
+  f.setMode('hang-close')
+  const drain = f.guard!.revokeAndDrain()
+  assert.equal((await result).kind, 'not-sent')
+  assert.throws(() => openCommandJournal(f.journalInput), /already owned/)
+  preSend.resolve({
+    send() {
+      sends++
+      return undefined
+    },
+    async waitForAcknowledgement() {
+      assert.fail('revoked command waited for acknowledgement')
+    },
+  })
+  await f.waitForClose()
+  assert.throws(() => openCommandJournal(f.journalInput), /already owned/)
+  f.unblock()
+  await drain
+  assert.equal(sends, 0)
+  assert.equal(f.driverEntryCount(), 0)
+  closeCommandJournal(openCommandJournal(f.journalInput))
+})
+
+test('guarded driver rejection is settled without poisoning a sibling attempt', async (t) => {
+  let prepareCalls = 0
+  let sends = 0
+  const f = await fixture(false, 1000, undefined, {
+    async guardedPauseOnce() {
+      if (++prepareCalls === 1) throw new Error('synthetic preparation refusal')
+      return {
+        send() {
+          assert.throws(() => f.guard?.inspect(), /stack active/)
+          sends++
+          return undefined
+        },
+        async waitForAcknowledgement() {
+          return { acknowledged: true }
+        },
+      }
+    },
+  })
+  t.after(() => f.closeGuarded())
+  assert.equal(
+    (
+      await f.dispatcher.dispatch({
+        wire: f.wire,
+        capability: f.handle,
+        printerBinding: f.printerBinding,
+      })
+    ).kind,
+    'not-sent',
+  )
+  assert.equal(f.guard?.inspect().state, 'active')
+  const next = await signCommandV2(
+    {
+      ...f.f.command,
+      cmd_id: randomUUID(),
+      nonce: randomBytes(16).toString('base64url'),
+    },
+    f.f.pair.privateKey,
+  )
+  const result = await f.dispatcher.dispatch({
+    wire: encodeCommandV2(next),
+    capability: f.handle,
+    printerBinding: f.printerBinding,
+  })
+  assert.equal(result.kind, 'applied', JSON.stringify(result))
+  assert.equal(sends, 1)
+  assert.equal(f.driverEntryCount(), 0)
+})
+
+test('a rejected guarded driver close keeps ownership and seals every assignment', async (t) => {
+  const f = await fixture(false, 1000, undefined, {
+    async guardedPauseOnce() {
+      return null
+    },
+  })
+  t.after(() => f.dispatcher.close())
+  const sibling = await f.additional()
+  f.setMode('fail-close')
+  let resultSettled = false
+  void f.dispatcher
+    .dispatch({
+      wire: f.wire,
+      capability: f.handle,
+      printerBinding: f.printerBinding,
+    })
+    .then(() => {
+      resultSettled = true
+    })
+  await f.waitForClose()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(f.guard?.inspect().state, 'poisoned')
+  assert.deepEqual(await f.dispatcher.dispatch(sibling), {
+    kind: 'rejected',
+    reason: 'storage',
+  })
+  f.dispatcher.close()
+  assert.equal(resultSettled, false)
+  assert.equal(f.preparationCount(), 1)
+  assert.equal(f.closeCount(), 1)
+  assert.equal(f.driverEntryCount(), 0)
+  assert.throws(() => openCommandJournal(f.journalInput), /already owned/)
+  assert.throws(() => openGuardedJournal(f.journalInput), /already owned/)
+  // The owner and directory must remain intact until this test process exits.
 })

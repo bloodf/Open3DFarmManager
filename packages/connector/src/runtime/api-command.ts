@@ -49,6 +49,7 @@ import {
   markWriteStarted,
   type CommandClaimHandle,
   type CommandJournalHandle,
+  type openGuardedJournal,
 } from '../control/command-journal.ts'
 import type { PlateStartGuard } from '../control/queue-collection-hold.ts'
 import type { PreparedPauseDriver } from '../control/pause-dispatcher.ts'
@@ -210,6 +211,7 @@ export function createApiCommandRunner(config: {
     freshness: CachedAuthorityFreshness
   }
   journal: CommandJournalHandle
+  guard?: ReturnType<typeof openGuardedJournal>
   printer(assignmentId: string): PrinterBinding | undefined
   /** Returns the latest fresh local observation, or null when unavailable or stale. */
   observe(binding: PrinterBinding): ApiPrinterObservation | null
@@ -502,6 +504,12 @@ export function createApiCommandRunner(config: {
         )
       }
       const envelope = verdict.envelope
+      if (config.guard)
+        return refuse(
+          envelope,
+          'unsupported',
+          'guarded API dispatch unavailable',
+        )
       const denied = authorityRefusal(envelope, sample())
       if (denied) return refuse(envelope, ...denied)
       const binding = config.printer(envelope.assignment_id)

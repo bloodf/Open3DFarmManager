@@ -50,6 +50,7 @@ import {
   type CommandJournalHandle,
   type CommandClaimHandle,
   type CommandJournalReason,
+  type openGuardedJournal,
 } from './command-journal.ts'
 
 const RpcAcknowledgement = z.strictObject({ acknowledged: z.boolean() })
@@ -256,7 +257,32 @@ export type PauseRpcResult = { acknowledged: boolean }
  * must be followed by exactly one pause send on that same synchronous stack: no await,
  * reconnect, queue or retry. A false/throwing guard forbids every send for this attempt.
  */
+type GuardedDriverInput = {
+  binding: PrinterBinding
+  signal: AbortSignal
+}
+
+type GuardedSend = {
+  /** The prepared transport handoff runs synchronously and starts no detached work. */
+  send(): undefined
+  waitForAcknowledgement(): Promise<PauseRpcResult>
+}
+
 export interface PauseDriver {
+  guardedExecute?(
+    action: ExtendedControlAction,
+    args: Record<string, unknown>,
+    input: GuardedDriverInput & {
+      transportId?: string
+    },
+  ): Promise<GuardedSend | null>
+  guardedPauseOnce?(
+    input: GuardedDriverInput & {
+      args?: Record<string, unknown>
+      action?: ControlAction
+    },
+  ): Promise<GuardedSend | null>
+
   execute?(
     action: ExtendedControlAction,
     args: Record<string, unknown>,
@@ -356,6 +382,7 @@ export function createPauseDispatcher(config: {
   authority: Omit<Parameters<typeof createPauseCapabilityVerifier>[0], 'clock'>
   clock: PauseAuthorityClock
   journal: CommandJournalHandle
+  guard?: ReturnType<typeof openGuardedJournal> | undefined
   driver: PreparedPauseDriver
   controlLimits?: ControlLimits
   resultTimeoutMs?: number
@@ -376,9 +403,13 @@ export function createPauseDispatcher(config: {
   const wallNow = config.clock.wallNow.bind(config.clock),
     monotonicNow = config.clock.monotonicNow.bind(config.clock)
   const freshness = config.authority.freshness
-  const journal = config.journal
+  const { journal, guard } = config
+  if (guard && guard.journal !== journal)
+    throw new Error('Pause dispatcher journal does not belong to its guard')
   const driver = Object.freeze({
     execute: config.driver.execute?.bind(config.driver),
+    guardedExecute: config.driver.guardedExecute?.bind(config.driver),
+    guardedPauseOnce: config.driver.guardedPauseOnce?.bind(config.driver),
     controls: config.driver.controls?.bind(config.driver),
     startUnavailableMessage: config.driver.startUnavailableMessage?.bind(
       config.driver,
@@ -543,7 +574,9 @@ export function createPauseDispatcher(config: {
       // Fail closed: a gate that throws counts as degraded storage.
       let degraded = true
       try {
-        degraded = config.storageDegraded?.() ?? false
+        degraded =
+          (guard !== undefined && guard.inspect().state !== 'active') ||
+          (config.storageDegraded?.() ?? false)
       } catch {
         // Keeps the refusal.
       }
@@ -560,6 +593,22 @@ export function createPauseDispatcher(config: {
         !controlWithinLimits(command.action, command.args, config.controlLimits)
       )
         return Promise.resolve({ kind: 'rejected', reason: 'invalid-command' })
+      const guardedPause = ['pause', 'resume', 'cancel'].includes(
+        command.action,
+      )
+        ? driver.guardedPauseOnce
+        : undefined
+      if (
+        guard &&
+        command.action !== 'clear_hold' &&
+        !driver.guardedExecute &&
+        !guardedPause
+      ) {
+        return Promise.resolve({
+          kind: 'rejected',
+          reason: 'unsupported-action',
+        })
+      }
       const toolArgs =
         command.action === 'set_tool_temperature'
           ? ToolTemperatureArgs.parse(command.args)
@@ -815,24 +864,12 @@ export function createPauseDispatcher(config: {
           return null
         return current
       }
-      function beforeSend(): boolean {
-        if (guardCalled) {
-          contractBroken = true
-          return false
-        }
-        guardCalled = true
-        if (boundaryClosed || !receipt) return false
-        let marked = false
-        try {
-          marked = markWriteStarted(journal, receipt)
-        } catch {
-          /* zero writes */
-        }
-        if (!marked) return false
+      function finalSendSample(): Sample | null {
         // Clock callbacks are the final external calls. Every mutable authority/state check follows them.
+        if (guard && config.storageDegraded?.()) return null
         const now = sample()
         if (liveAt(now) || !now || !capability || now.mono >= resultDeadline)
-          return false
+          return null
         const finalObservation = readObservation(
           printerBinding,
           capability,
@@ -846,23 +883,92 @@ export function createPauseDispatcher(config: {
           !finalObservation.ready ||
           !controlSourceState(command.action, finalObservation.printState) ||
           finalObservation.connectionGeneration !== connectionGeneration ||
-          terminal
+          terminal ||
+          (guard && !verifier.inspectLifecycle(authorityHandle))
         )
-          return false
+          return null
         cursor = Object.freeze({
           connectionGeneration: finalObservation.connectionGeneration,
           sequence: finalObservation.sequence,
           sentMono: now.mono,
         })
-        // Extend only the result wait, after every signed write check passed.
-        if (extendedResultMs !== undefined) {
-          resultDeadline = now.mono + extendedResultMs
-          clearTimeout(timer)
-          timer = setTimeout(() => interrupted('deadline'), extendedResultMs)
-        }
-        permitted = true
-        return true // The driver must send immediately on this stack, with no intervening await.
+        return now
       }
+
+      function extendResultWait(now: Sample): void {
+        if (extendedResultMs === undefined) return
+        resultDeadline = now.mono + extendedResultMs
+        clearTimeout(timer)
+        timer = setTimeout(() => interrupted('deadline'), extendedResultMs)
+      }
+
+      function legacyBeforeSend(): boolean {
+        if (guardCalled) {
+          contractBroken = true
+          return false
+        }
+        guardCalled = true
+        if (boundaryClosed || !receipt) return false
+        try {
+          if (!markWriteStarted(journal, receipt)) return false
+        } catch {
+          return false
+        }
+        const now = finalSendSample()
+        if (!now) return false
+        extendResultWait(now)
+        permitted = true
+        return true // The driver sends immediately on this stack.
+      }
+
+      const closeBarrier = guard ? Promise.withResolvers<void>() : undefined
+      let writer:
+        | ReturnType<NonNullable<typeof guard>['registerCommandAttempt']>
+        | undefined
+      if (guard && closeBarrier) {
+        try {
+          writer = guard.registerCommandAttempt(
+            command.cmd_id,
+            mapping.printer_key,
+            {
+              cancel: () => {
+                if (!boundaryClosed) onClose()
+              },
+              close: () => closeBarrier.promise,
+            },
+          )
+        } catch {
+          releaseSlot()
+          settleWork()
+          return Promise.resolve({ kind: 'rejected', reason: 'replay' })
+        }
+      }
+
+      function retain<T>(start: () => PromiseLike<T>): PromiseLike<T> {
+        if (!guard || !writer) return start()
+        return guard
+          .retain(writer, async () => {
+            try {
+              return { ok: true as const, value: await start() }
+            } catch (error) {
+              return { ok: false as const, error }
+            }
+          })
+          .then((outcome) => {
+            if (!outcome.ok) throw outcome.error
+            return outcome.value
+          })
+      }
+
+      async function closeDriverAttempt(): Promise<void> {
+        try {
+          await driver.closeAttempt(printerBinding)
+        } catch (error) {
+          guard?.poison(error)
+          await new Promise<void>(() => {})
+        }
+      }
+
       stopAttempts.add(onClose)
       signal?.addEventListener('abort', onAbort, { once: true })
       const timerSample = sample()
@@ -919,7 +1025,8 @@ export function createPauseDispatcher(config: {
         } finally {
           try {
             await driver.closeAttempt(printerBinding)
-          } catch {
+          } catch (error) {
+            guard?.poison(error)
             // The slot stays held: the waiting stop is refused as busy.
             probes.delete(mapping.assignment_id)
             slotFreed()
@@ -967,9 +1074,8 @@ export function createPauseDispatcher(config: {
             finalize('rejected', denial ?? 'invalid-authority', 'guard-denied')
             return
           }
-          if (
-            !(await verifyCommandV2(command, capability.browser_public_key))
-          ) {
+          const browserKey = capability.browser_public_key
+          if (!(await retain(() => verifyCommandV2(command, browserKey)))) {
             finalize('rejected', 'signature', 'guard-denied')
             return
           }
@@ -983,7 +1089,7 @@ export function createPauseDispatcher(config: {
             // A readiness probe only reads the printer: the stop takes its slot.
             const probe = probes.get(assignmentId)
             if (probe) {
-              await waitForProbe(probe)
+              await retain(() => waitForProbe(probe))
               if (terminal) return
               denial = live()
             }
@@ -1031,7 +1137,7 @@ export function createPauseDispatcher(config: {
             command.action !== 'emergency_stop' &&
             command.action !== 'clear_hold'
           ) {
-            await releaseOnReadyEvidence()
+            await retain(releaseOnReadyEvidence)
             if (terminal) return
             denial = live()
             if (denial) {
@@ -1122,10 +1228,12 @@ export function createPauseDispatcher(config: {
           }
           observations.delete(printerBinding)
           observationVersions.set(printerBinding, Object.freeze({}))
-          const prepared = await driver.prepare({
-            binding: printerBinding,
-            signal: controller.signal,
-          })
+          const prepared = await retain(() =>
+            driver.prepare({
+              binding: printerBinding,
+              signal: controller.signal,
+            }),
+          )
           if (terminal) return
           connectionGeneration = prepared.connectionGeneration
           const current = eligible()
@@ -1148,24 +1256,67 @@ export function createPauseDispatcher(config: {
             interrupted('deadline')
             return
           }
-          driverCalled = true
-          const rpc = await (driver.execute
-            ? driver.execute(command.action, command.args, {
-                binding: printerBinding,
-                beforeSend,
-                transportId: command.transport_id,
-                stillAuthorized: () =>
-                  !live() &&
-                  (command.action !== 'start_library_print' || !!eligible()),
-                signal: controller.signal,
-              })
-            : driver.pauseOnce({
-                action: command.action as ControlAction,
-                args: command.args,
-                binding: printerBinding,
-                beforeSend,
-                signal: controller.signal,
-              }))
+          let rpc: PauseRpcResult
+          if (guard && writer) {
+            const request = {
+              binding: printerBinding,
+              signal: controller.signal,
+            }
+            const preparedSend = await retain(() =>
+              driver.guardedExecute
+                ? driver.guardedExecute(command.action, command.args, {
+                    ...request,
+                    transportId: command.transport_id,
+                  })
+                : guardedPause!({
+                    ...request,
+                    action: command.action as ControlAction,
+                    args: command.args,
+                  }),
+            )
+            if (terminal) return
+            if (!preparedSend) {
+              finalize('not-sent', 'guard-denied', 'guard-denied')
+              return
+            }
+            const send = preparedSend.send.bind(preparedSend)
+            const waitForAcknowledgement =
+              preparedSend.waitForAcknowledgement.bind(preparedSend)
+            guardCalled = true
+            const finalSample = finalSendSample()
+            if (
+              !finalSample ||
+              !receipt ||
+              !markWriteStarted(journal, receipt, finalSample.wall)
+            ) {
+              finalize('not-sent', 'guard-denied', 'guard-denied')
+              return
+            }
+            const permit = guard.issuePermit(writer)
+            permitted = true
+            guard.handoff(writer, permit, send)
+            if (!terminal) extendResultWait(finalSample)
+            rpc = await retain(waitForAcknowledgement)
+          } else {
+            driverCalled = true
+            rpc = await (driver.execute
+              ? driver.execute(command.action, command.args, {
+                  binding: printerBinding,
+                  beforeSend: legacyBeforeSend,
+                  transportId: command.transport_id,
+                  stillAuthorized: () =>
+                    !live() &&
+                    (command.action !== 'start_library_print' || !!eligible()),
+                  signal: controller.signal,
+                })
+              : driver.pauseOnce({
+                  action: command.action as ControlAction,
+                  args: command.args,
+                  binding: printerBinding,
+                  beforeSend: legacyBeforeSend,
+                  signal: controller.signal,
+                }))
+          }
           if (terminal) return
           if (!guardCalled || contractBroken) {
             finalize('outcome-unknown', 'driver-contract', 'driver-contract')
@@ -1225,13 +1376,16 @@ export function createPauseDispatcher(config: {
             finalize('applied', 'applied', 'applied', completedAt.wall)
             return
           }
-          const paused = await driver.waitForPaused({
-            action: command.action as ControlAction,
-            args: command.args,
-            binding: printerBinding,
-            after: cursor,
-            signal: controller.signal,
-          })
+          const observationCursor = cursor
+          const paused = await retain(() =>
+            driver.waitForPaused({
+              action: command.action as ControlAction,
+              args: command.args,
+              binding: printerBinding,
+              after: observationCursor,
+              signal: controller.signal,
+            }),
+          )
           if (terminal) return
           // Copy untrusted driver properties and run abort listeners before the final clock sample.
           const parsed = Observation.safeParse(paused)
@@ -1318,11 +1472,8 @@ export function createPauseDispatcher(config: {
         } finally {
           boundaryClosed = true
           if (receipt) {
-            try {
-              await driver.closeAttempt(printerBinding)
-            } catch {
-              await new Promise<void>(() => {})
-            }
+            if (!guard || command.action !== 'clear_hold')
+              await closeDriverAttempt()
             const details = finishDetails
             if (terminal && details) {
               const outcome =
@@ -1363,8 +1514,16 @@ export function createPauseDispatcher(config: {
           slotFreed()
           clearTimeout(timer)
           if (terminal) resolveResult(terminal)
+          closeBarrier?.resolve()
         }
-      })().then(settleWork, settleWork)
+      })()
+        .then(async () => {
+          if (guard && writer) await guard.completeAttempt(writer)
+        })
+        .then(settleWork, (error: unknown) => {
+          guard?.poison(error)
+          settleWork()
+        })
       return result
     },
     get settled(): Promise<void> {

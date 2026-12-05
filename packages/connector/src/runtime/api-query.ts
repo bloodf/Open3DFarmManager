@@ -235,30 +235,35 @@ export async function answerApiQuery(
         nextOffset: null,
       } satisfies ApiQueryResult)
     } else if (query.kind === 'files' && 'files' in source) {
+      // Moonraker estimates cost one request per file, so the page window is
+      // fixed before any metadata request and never widened afterwards.
+      let windowEnd: number | undefined
       const entries = await readPrinterFiles(source.files, {
         signal,
         authorized: () => !signal.aborted,
         previews: false,
+        estimates: (listed) => {
+          const files = apiFiles(listed)
+          windowEnd = pageEnd(
+            'files',
+            files.map(({ file }) => file),
+            query,
+            ESTIMATE_RESERVE_BYTES,
+          )
+          return files.slice(query.offset, windowEnd).map(({ index }) => index)
+        },
       })
-      const files = entries.flatMap((entry) => {
-        const file = PrinterFile.safeParse(entry)
-        if (!file.success) return []
-        const data = ApiQueryFile.safeParse({
-          name: file.data.name,
-          sizeBytes: file.data.size,
-          modifiedAt: Math.round(file.data.modified * 1000),
-          ...(file.data.estimatedTime !== undefined
-            ? { estimatedSeconds: file.data.estimatedTime }
-            : {}),
-        })
-        return data.success ? [data.data] : []
-      })
+      const files = apiFiles(entries).map(({ file }) => file)
       if (
         source.files.backend === 'kobralink' &&
         new Set(files.map(({ name }) => name)).size !== files.length
       )
         throw Error('Ambiguous library filenames')
-      wire = pageWire({ kind: 'files', data: files, nextOffset: null }, query)
+      wire = pageWire(
+        { kind: 'files', data: files, nextOffset: null },
+        query,
+        windowEnd,
+      )
     } else if (query.kind === 'macros' && 'macros' in source) {
       const macros = source.macros.flatMap((name) => {
         const macro = ApiQueryMacro.safeParse({ name })
@@ -283,21 +288,68 @@ export async function answerApiQuery(
   }
 }
 
-function pageWire(
-  page: Extract<ApiQueryResult, { kind: 'files' | 'macros' }>,
-  query: Extract<ApiQueryRequest, { assignment_id: string }>,
-) {
-  const total = Math.min(page.data.length, MAX_API_QUERY_ITEMS)
-  let end = Math.min(query.offset + query.limit, total)
-  while (true) {
-    const wire = JSON.stringify({
-      kind: page.kind,
-      data: page.data.slice(query.offset, end),
-      nextOffset: end < total ? end : null,
+/**
+ * Bytes `,"estimatedSeconds":<n>` may add to one entry. A finite non-negative
+ * JSON number serializes to at most 24 characters (e.g. 0.0000012345678901234567).
+ */
+const ESTIMATE_RESERVE_BYTES = Buffer.byteLength(',"estimatedSeconds":') + 24
+
+function apiFiles(entries: readonly unknown[]) {
+  return entries.flatMap((entry, index) => {
+    const file = PrinterFile.safeParse(entry)
+    if (!file.success) return []
+    const data = ApiQueryFile.safeParse({
+      name: file.data.name,
+      sizeBytes: file.data.size,
+      modifiedAt: Math.round(file.data.modified * 1000),
+      ...(file.data.estimatedTime !== undefined
+        ? { estimatedSeconds: file.data.estimatedTime }
+        : {}),
     })
-    if (Buffer.byteLength(wire) <= MAX_API_QUERY_RESULT_BYTES) return wire
+    return data.success ? [{ index, file: data.data }] : []
+  })
+}
+
+function pageEnd(
+  kind: 'files' | 'macros',
+  data: ReadonlyArray<object>,
+  query: Extract<ApiQueryRequest, { assignment_id: string }>,
+  reservePerItem = 0,
+  cap = Infinity,
+): number {
+  const total = Math.min(data.length, MAX_API_QUERY_ITEMS)
+  let end = Math.min(query.offset + query.limit, total, cap)
+  while (true) {
+    const wire = pageJson(kind, data, query.offset, end, total)
+    const reserve = reservePerItem * Math.max(0, end - query.offset)
+    if (Buffer.byteLength(wire) + reserve <= MAX_API_QUERY_RESULT_BYTES)
+      return end
     if (end <= query.offset + 1)
       throw Error('Query entry exceeds transfer budget')
     end--
   }
+}
+
+function pageJson(
+  kind: 'files' | 'macros',
+  data: ReadonlyArray<object>,
+  offset: number,
+  end: number,
+  total: number,
+) {
+  return JSON.stringify({
+    kind,
+    data: data.slice(offset, end),
+    nextOffset: end < total ? end : null,
+  })
+}
+
+function pageWire(
+  page: Extract<ApiQueryResult, { kind: 'files' | 'macros' }>,
+  query: Extract<ApiQueryRequest, { assignment_id: string }>,
+  cap?: number,
+) {
+  const total = Math.min(page.data.length, MAX_API_QUERY_ITEMS)
+  const end = pageEnd(page.kind, page.data, query, 0, cap)
+  return pageJson(page.kind, page.data, query.offset, end, total)
 }

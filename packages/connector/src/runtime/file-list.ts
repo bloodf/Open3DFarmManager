@@ -15,6 +15,7 @@ import { awaitAdmittedHandle } from '../files/admission-grace.ts'
 import {
   listMoonrakerFiles,
   createThumbnailDownload,
+  type MoonrakerEstimateSelector,
   type MoonrakerFilesClient,
 } from '../moonraker/files.ts'
 import type {
@@ -415,6 +416,8 @@ export async function readPrinterFiles(
     authorized(): boolean
     previews: boolean
     directory?: string | undefined
+    /** Moonraker only: per-entry estimates when previews are off. */
+    estimates?: MoonrakerEstimateSelector | undefined
   },
 ) {
   if (input.directory !== undefined && target.backend !== 'moonraker')
@@ -459,7 +462,12 @@ export async function readPrinterFiles(
                 }
               : {}),
         },
-        { limit: 200, metadata: input.previews, directory: input.directory },
+        {
+          limit: 200,
+          metadata: input.previews,
+          directory: input.directory,
+          estimates: input.previews ? undefined : input.estimates,
+        },
       )
     case 'bambu':
       return (await listBambuFiles({ ...target, signal: input.signal })).map(

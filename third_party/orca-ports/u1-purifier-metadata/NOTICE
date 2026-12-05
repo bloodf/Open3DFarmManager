@@ -1,0 +1,4 @@
+Ported from bloodf/u1control, src/u1control/gcode.py and src/u1control/u1.py,
+revision 9a3e3e0f612c34488e9dee7792e705d7a7335bee.
+https://github.com/bloodf/u1control/tree/9a3e3e0f612c34488e9dee7792e705d7a7335bee
+Licensed under GPL-3.0-only; see LICENSE.

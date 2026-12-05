@@ -8,16 +8,16 @@ The inspected head is `4adb365dc45640855bc5e8da3e78db1310fcd5bf`. The prerequisi
 
 Evidence at that head:
 
-| Source | Constraint on this decision |
-| --- | --- |
-| `packages/shared/src/orca-embedder/face-centre.ts` | `face_centre(pos, idx, tri, normal, dist = 1e-3, cos_tol = 1 - 1e-4)` is synchronous and has no cancellation argument. It rounds edge endpoints to four decimals, groups by undirected coordinate keys, and repeatedly scans incident triangles. A surrounding AbortSignal cannot interrupt it. |
-| `packages/shared/src/orca-embedder/surface-tilt.ts` | `triangle_normal` and `tilt` already supply winding normal and tilt classification. Use their actual semantics, including inclusive five-degree thresholds. |
-| `packages/shared/src/orca-embedder/embedder-frames.ts` | Shared vector normalization underlies both helpers. Retain its degeneracy cutoff and finite-value preconditions. |
-| `apps/farm/server/utils/library/organizer-source.ts` | `VerifiedSource`, `verifiedSourceFacts`, `rehashVerifiedSource` and `disposeVerifiedSource` keep source authority in the parent. A worker must never receive this capability, a path or archive bytes. |
-| `apps/farm/nuxt.config.ts` | Nitro preset is explicitly `node-server`. No worker entry or worker asset packaging is configured. |
-| `apps/farm/package.json` | Build currently runs `nuxt build` and copies LICENSE and THIRD_PARTY.md to `.output`. It does not produce a selected-face worker. |
-| `package.json`, `packages/connector/build.mjs` | Node 22/24 is supported; esbuild 0.28.2 is already a root development dependency. Connector build demonstrates Node-targeted ESM bundling through its API. Reuse the tool, not Connector code or native imports. |
-| `scripts/test-pairing-http.ts`, `scripts/test-browser-device-http.ts` | Existing packaged-server launches use `node apps/farm/.output/server/index.mjs`. Do not assume a server chunk's `import.meta.url` is the server entry directory. |
+| Source                                                                | Constraint on this decision                                                                                                                                                                                                                                                                     |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/shared/src/orca-embedder/face-centre.ts`                    | `face_centre(pos, idx, tri, normal, dist = 1e-3, cos_tol = 1 - 1e-4)` is synchronous and has no cancellation argument. It rounds edge endpoints to four decimals, groups by undirected coordinate keys, and repeatedly scans incident triangles. A surrounding AbortSignal cannot interrupt it. |
+| `packages/shared/src/orca-embedder/surface-tilt.ts`                   | `triangle_normal` and `tilt` already supply winding normal and tilt classification. Use their actual semantics, including inclusive five-degree thresholds.                                                                                                                                     |
+| `packages/shared/src/orca-embedder/embedder-frames.ts`                | Shared vector normalization underlies both helpers. Retain its degeneracy cutoff and finite-value preconditions.                                                                                                                                                                                |
+| `apps/farm/server/utils/library/organizer-source.ts`                  | `VerifiedSource`, `verifiedSourceFacts`, `rehashVerifiedSource` and `disposeVerifiedSource` keep source authority in the parent. A worker must never receive this capability, a path or archive bytes.                                                                                          |
+| `apps/farm/nuxt.config.ts`                                            | Nitro preset is explicitly `node-server`. No worker entry or worker asset packaging is configured.                                                                                                                                                                                              |
+| `apps/farm/package.json`                                              | Build currently runs `nuxt build` and copies LICENSE and THIRD_PARTY.md to `.output`. It does not produce a selected-face worker.                                                                                                                                                               |
+| `package.json`, `packages/connector/build.mjs`                        | Node 22/24 is supported; esbuild 0.28.2 is already a root development dependency. Connector build demonstrates Node-targeted ESM bundling through its API. Reuse the tool, not Connector code or native imports.                                                                                |
+| `scripts/test-pairing-http.ts`, `scripts/test-browser-device-http.ts` | Existing packaged-server launches use `node apps/farm/.output/server/index.mjs`. Do not assume a server chunk's `import.meta.url` is the server entry directory.                                                                                                                                |
 
 Bounded searches for `worker_threads` and `new Worker` under apps, packages and scripts found no reusable executor. Gortex symbol navigation returned `search_symbols context deadline exceeded`; bounded `rg` and direct file reads supplied the evidence. No index or daemon configuration was changed. This is a packaging design supported by the existing Node/esbuild toolchain, not a claim that a packaged worker was built or run here.
 
@@ -43,7 +43,12 @@ type InstanceKey = {
   rootPartKey: RootKey
   component:
     | { kind: 'direct' }
-    | { kind: 'component'; componentIndex: number; partKey: string; objectId: number }
+    | {
+        kind: 'component'
+        componentIndex: number
+        partKey: string
+        objectId: number
+      }
 }
 type Selection = {
   sourceSHA: string
@@ -63,15 +68,35 @@ type Execute = Binding & {
   positions: Float64Array
   indices: Uint32Array
 }
-type WorkerReply = Binding & (
-  | { kind: 'ok'; normal: [number, number, number]; tilt: 'flat' | 'side' | 'tilted'; centre: [number, number, number] | null }
-  | { kind: 'refused'; code: 'degenerate-geometry' | 'non-finite-number' | 'limit-exceeded' }
-)
-type RefusalCode = 'stale-selection' | 'cancelled' | 'limit-exceeded'
-  | 'degenerate-geometry' | 'non-finite-number' | 'analysis-unavailable'
+type WorkerReply = Binding &
+  (
+    | {
+        kind: 'ok'
+        normal: [number, number, number]
+        tilt: 'flat' | 'side' | 'tilted'
+        centre: [number, number, number] | null
+      }
+    | {
+        kind: 'refused'
+        code: 'degenerate-geometry' | 'non-finite-number' | 'limit-exceeded'
+      }
+  )
+type RefusalCode =
+  | 'stale-selection'
+  | 'cancelled'
+  | 'limit-exceeded'
+  | 'degenerate-geometry'
+  | 'non-finite-number'
+  | 'analysis-unavailable'
   | 'source-changed'
 type AnalysisResult =
-  | { kind: 'ok'; binding: Binding; normal: [number, number, number]; tilt: 'flat' | 'side' | 'tilted'; centre: [number, number, number] | null }
+  | {
+      kind: 'ok'
+      binding: Binding
+      normal: [number, number, number]
+      tilt: 'flat' | 'side' | 'tilted'
+      centre: [number, number, number] | null
+    }
   | { kind: 'refused'; code: RefusalCode; reason: string }
 ```
 
@@ -116,18 +141,18 @@ Public refusals carry stable codes and accessible pt-BR text, for example `stale
 
 These are future unit expectations, not measurements or tests run for this document. Construct fixtures from the literals; do not derive expected values by calling the implementation under test.
 
-| Synthetic input | Literal expected observation |
-| --- | --- |
-| Positions `[0,0,0, 3,0,0, 0,3,0]`, indices `[0,1,2]`, direct identity instance, triangle 0 | Normal `[0,0,1]`, tilt `flat`, centre `[1,1,0]`; three single-incidence edges cost 3. Binding is echoed exactly. |
-| Same triangle twice, indices `[0,1,2,0,1,2]` | Three edges each have incidence 2, cost 12. This detects accidentally charging unique edges only. |
-| 10,000 disjoint right triangles: for integer `k` from 0 to 9,999, corners `(4k,0,0)`, `(4k+1,0,0)`, `(4k,1,0)` | Exactly 10,000 triangles, 30,000 singleton edges, edge cost 30,000; face-count preflight accepts. Adding the literal next triangle at k=10,000 refuses before buffer allocation. |
-| 577 copies of the literal first triangle | Three incidences of 577 give cost 998,787, accepted by the edge limit. 578 copies give 1,002,252, refused despite only 578 triangles. |
-| Budget-only incidence multiset `[1000]` versus `[1001]` | Cost exactly 1,000,000 accepts; 1,002,001 refuses. This tests the counter directly, independent of geometry filtering. |
-| Budget ledger reserve at 16,777,216 versus 16,777,217 bytes | First accepts, second refuses before the allocation callback. Include array/record overhead and two copies explicitly in separate fixtures. |
-| Positions `[0,0,0, 1,0,0, 2,0,0]` | `degenerate-geometry`, no helper invocation or worker launch. NaN coordinate instead yields `non-finite-number`. |
-| Same object ID in another part, another root occurrence or component index | `stale-selection`, no launch. A changed digest, version, plate or original triangle produces the same refusal. Unauthorized foreign version is rejected earlier through the access boundary without membership lookup. |
-| Already aborted signal; abort while a fixture worker loops; fixture worker never replies; throws; exits 0 without reply | Respectively no launch; terminated/cancelled; terminated/limit-exceeded; analysis-unavailable; analysis-unavailable. Each leaves no live worker or listener and admits a subsequent job only after exit. |
-| Reply just after deadline; wrong job or generation; context changes while worker runs; rehash fails | No success: limit-exceeded; analysis-unavailable; stale-selection; source-changed. No retry or saved result. |
+| Synthetic input                                                                                                         | Literal expected observation                                                                                                                                                                                           |
+| ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Positions `[0,0,0, 3,0,0, 0,3,0]`, indices `[0,1,2]`, direct identity instance, triangle 0                              | Normal `[0,0,1]`, tilt `flat`, centre `[1,1,0]`; three single-incidence edges cost 3. Binding is echoed exactly.                                                                                                       |
+| Same triangle twice, indices `[0,1,2,0,1,2]`                                                                            | Three edges each have incidence 2, cost 12. This detects accidentally charging unique edges only.                                                                                                                      |
+| 10,000 disjoint right triangles: for integer `k` from 0 to 9,999, corners `(4k,0,0)`, `(4k+1,0,0)`, `(4k,1,0)`          | Exactly 10,000 triangles, 30,000 singleton edges, edge cost 30,000; face-count preflight accepts. Adding the literal next triangle at k=10,000 refuses before buffer allocation.                                       |
+| 577 copies of the literal first triangle                                                                                | Three incidences of 577 give cost 998,787, accepted by the edge limit. 578 copies give 1,002,252, refused despite only 578 triangles.                                                                                  |
+| Budget-only incidence multiset `[1000]` versus `[1001]`                                                                 | Cost exactly 1,000,000 accepts; 1,002,001 refuses. This tests the counter directly, independent of geometry filtering.                                                                                                 |
+| Budget ledger reserve at 16,777,216 versus 16,777,217 bytes                                                             | First accepts, second refuses before the allocation callback. Include array/record overhead and two copies explicitly in separate fixtures.                                                                            |
+| Positions `[0,0,0, 1,0,0, 2,0,0]`                                                                                       | `degenerate-geometry`, no helper invocation or worker launch. NaN coordinate instead yields `non-finite-number`.                                                                                                       |
+| Same object ID in another part, another root occurrence or component index                                              | `stale-selection`, no launch. A changed digest, version, plate or original triangle produces the same refusal. Unauthorized foreign version is rejected earlier through the access boundary without membership lookup. |
+| Already aborted signal; abort while a fixture worker loops; fixture worker never replies; throws; exits 0 without reply | Respectively no launch; terminated/cancelled; terminated/limit-exceeded; analysis-unavailable; analysis-unavailable. Each leaves no live worker or listener and admits a subsequent job only after exit.               |
+| Reply just after deadline; wrong job or generation; context changes while worker runs; rehash fails                     | No success: limit-exceeded; analysis-unavailable; stale-selection; source-changed. No retry or saved result.                                                                                                           |
 
 Also prove transferred arrays detach only the parent's task-owned copies; the original immutable model is byte-identical afterwards. A second run while the first is terminating must refuse immediately. Test a synthetic mesh whose connected face centre is outside every member triangle and expect `centre: null`, preserving helper semantics. Use independent expected literals in the eventual fixture; do not replace this with a snapshot generated from `face_centre`.
 

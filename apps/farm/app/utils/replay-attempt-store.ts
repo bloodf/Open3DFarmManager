@@ -76,9 +76,20 @@ function parseRow(value: unknown): Row {
     throw failure()
   return row
 }
+function samePartition(left: ReplayContext, right: ReplayContext): boolean {
+  return (
+    left.account_id === right.account_id &&
+    left.origin === right.origin &&
+    left.browser_thumbprint === right.browser_thumbprint
+  )
+}
 function resolvedAt(row: Row): number | null {
   if (row.receipt) return row.receipt.inspected_at
-  if (row.prepared.originalOutcome === 'outcome-unknown') return null
+  if (
+    row.prepared.originalOutcome === 'outcome-unknown' ||
+    row.prepared.originalOutcome === 'pending'
+  )
+    return null
   return row.evidence?.outcome !== 'outcome-unknown'
     ? (row.evidence?.finished_at ?? null)
     : null
@@ -136,14 +147,12 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
             const values: unknown = request.result
             if (!Array.isArray(values) || values.length > 1000) throw failure()
             const rows = values.map(parseRow)
-            // Same principal partition only. Stale epochs or changed selection fail closed.
+            // Only unresolved attempts can block another context in this partition.
             if (
               rows.some(
                 (row) =>
-                  row.prepared.context.account_id === context.account_id &&
-                  row.prepared.context.origin === context.origin &&
-                  row.prepared.context.browser_thumbprint ===
-                    context.browser_thumbprint &&
+                  samePartition(row.prepared.context, context) &&
+                  resolvedAt(row) === null &&
                   !same(row.prepared.context, context),
               )
             )
@@ -170,18 +179,21 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
         const existing = rows.find(
           (value) => value.prepared.attempt.cmd_id === prepared.attempt.cmd_id,
         )
-        if (existing) {
-          if (!same(existing.prepared, prepared)) throw failure()
-          return
-        }
+        if (existing && !same(existing.prepared, prepared)) throw failure()
         let count = rows.length
         for (const old of rows) {
           const resolved = resolvedAt(old)
-          if (resolved !== null && now >= resolved + 600_000) {
+          if (
+            samePartition(old.prepared.context, prepared.context) &&
+            resolved !== null &&
+            now >= resolved + 600_000
+          ) {
             store.delete(old.prepared.attempt.cmd_id)
             count--
           }
         }
+        // An expired idempotent write must not recreate its historical attempt.
+        if (existing) return
         if (count >= 1000) throw failure()
         store.add(row)
       })
@@ -213,7 +225,18 @@ export function createReplayAttemptStore(factory?: IDBFactory) {
             same(value.prepared.attempt, capturedAttempt) &&
             same(value.prepared.context, capturedContext),
         )
-        if (!row || (row.evidence && !same(row.evidence, evidence)))
+        if (!row) throw failure()
+        const previous = row.evidence
+        if (
+          previous &&
+          !same(previous, evidence) &&
+          !(
+            previous.outcome === 'outcome-unknown' &&
+            previous.finished_at === null &&
+            evidence.finished_at !== null &&
+            previous.claimed_at === evidence.claimed_at
+          )
+        )
           throw failure()
         store.put(parseRow({ ...row, evidence }))
       })

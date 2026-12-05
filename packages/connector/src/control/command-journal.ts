@@ -29,7 +29,13 @@ import {
   ApiRunAction,
   ApiEnvelopeV1,
 } from '../../../farm-protocol/src/api-envelope.ts'
-import { ReplayAttemptRef } from '../../../farm-protocol/src/replay-recovery.ts'
+import {
+  ReplayAttemptRef,
+  ReplayInspectionReceipt,
+  ReplayRecoveryRequest,
+  ReplayRecoveryReply,
+} from '../../../farm-protocol/src/replay-recovery.ts'
+import type { QuiescentWriter } from './attempt-writer-registry.ts'
 import { appendPrivateAudit } from './private-audit.ts'
 
 const originalEmitWarning = process.emitWarning.bind(process)
@@ -68,7 +74,7 @@ if (
 const RETENTION_MS = 600_000
 const MAX_CAPACITY = 10_000
 const APPLICATION_ID = 0x4f334450
-const SCHEMA_VERSION = 21
+const SCHEMA_VERSION = 22
 const MAX_CLOCK_STEP_MS = RETENTION_MS + 1_000
 const reasons = [
   'guard-denied',
@@ -297,6 +303,7 @@ type State = {
   guarded: boolean
   sealed: boolean
   poison?: (error: unknown) => void
+  consumeProof?: ReturnType<typeof createJournalLifetime>['consumeProof']
   identity: string
   directoryIdentity: string
 }
@@ -453,7 +460,15 @@ const provenanceSchema = `CREATE TABLE original_browser_provenance (
     cmd_id TEXT PRIMARY KEY REFERENCES pause_commands(cmd_id) ON DELETE CASCADE,
     provenance TEXT NOT NULL CHECK(length(provenance)<=4096)
   ) STRICT`
+const inspectionSchema = `CREATE TABLE replay_inspections (
+    cmd_id TEXT PRIMARY KEY REFERENCES pause_commands(cmd_id),
+    inspection_id TEXT NOT NULL UNIQUE,
+    writer_id TEXT NOT NULL,
+    finished_at INTEGER NOT NULL,
+    receipt TEXT NOT NULL CHECK(length(receipt)<=4096)
+  ) STRICT`
 const schema = [
+  inspectionSchema,
   provenanceSchema,
   actionSchema,
   toolArgsSchema,
@@ -481,7 +496,11 @@ const schema = [
   `CREATE INDEX pause_recent_printer ON pause_commands(farm_id,printer_key,claimed_at)`,
   `CREATE INDEX pause_terminal_retention ON pause_commands(retain_until) WHERE status IN ('not-sent','applied')`,
 ]
-const v20Schema = schema.filter((sql) => sql !== provenanceSchema)
+const v21Schema = schema.filter((sql) => sql !== inspectionSchema)
+const v20Schema = v21Schema.filter((sql) => sql !== provenanceSchema)
+// The receipt releases this row's exclusion only; the original result stays unknown.
+const NOT_INSPECTED =
+  'NOT EXISTS (SELECT 1 FROM replay_inspections i WHERE i.cmd_id=pause_commands.cmd_id)'
 const v19Schema = v20Schema.map((sql) =>
   sql === actionSchema ? v19ActionSchema : sql,
 )
@@ -589,7 +608,7 @@ function clockStep(state: State, observedWall = sample(state)): number | null {
  * The form every released row takes: kept for replay protection and the restart
  * cap, read back as an unknown outcome, and no longer excluding other commands.
  */
-const SETTLE_UNCONFIRMED = `UPDATE pause_commands SET status='applied',reason='state-unconfirmed',write_started_at=COALESCE(write_started_at,finished_at),retain_until=finished_at+${RETENTION_MS} WHERE status='outcome-unknown'`
+const SETTLE_UNCONFIRMED = `UPDATE pause_commands SET status='applied',reason='state-unconfirmed',write_started_at=COALESCE(write_started_at,finished_at),retain_until=finished_at+${RETENTION_MS} WHERE status='outcome-unknown' AND ${NOT_INSPECTED}`
 /** Settles the restart holds whose outcome was recorded by `finishedBy`. */
 function releaseRestartHolds(
   database: DatabaseSyncType,
@@ -746,6 +765,7 @@ function openJournal(
         18,
         19,
         20,
+        21,
         SCHEMA_VERSION,
       ].includes(Number(initialVersion)) ||
         initialApplication !== APPLICATION_ID)
@@ -892,14 +912,14 @@ function openJournal(
           )!,
         )
         database.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
-      } else if (version === 20 && app === APPLICATION_ID) {
+      } else if ((version === 20 || version === 21) && app === APPLICATION_ID) {
         const definitions = database
           .prepare(
             "SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY sql",
           )
           .all()
           .map((row) => row.sql)
-        const expected = [...v20Schema].sort()
+        const expected = [...(version === 20 ? v20Schema : v21Schema)].sort()
         if (
           definitions.length !== expected.length ||
           definitions.some((sql, index) => sql !== expected[index])
@@ -915,6 +935,7 @@ function openJournal(
         !created &&
         version !== 19 &&
         version !== 20 &&
+        version !== 21 &&
         version !== SCHEMA_VERSION
       ) {
         database.exec(restartSchema)
@@ -922,8 +943,10 @@ function openJournal(
           "INSERT INTO control_command_restarts(cmd_id) SELECT cmd_id FROM control_command_actions WHERE action IN ('firmware_restart','service')",
         )
       }
-      if (!created && version !== SCHEMA_VERSION)
+      if (!created && version !== 21 && version !== SCHEMA_VERSION)
         database.exec(provenanceSchema)
+      if (!created && version !== SCHEMA_VERSION)
+        database.exec(inspectionSchema)
       const definitions = database
         .prepare(
           "SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY sql",
@@ -1150,7 +1173,7 @@ function claimRow(
           command.action !== 'emergency_stop' &&
           state.database
             .prepare(
-              `SELECT 1 FROM pause_commands WHERE status IN (${excluding}) AND ${SAME_PRINTER} LIMIT 1`,
+              `SELECT 1 FROM pause_commands WHERE status IN (${excluding}) AND ${NOT_INSPECTED} AND ${SAME_PRINTER} LIMIT 1`,
             )
             .get(command.assignment_id, command.farm_id, printerKey)
         )
@@ -1457,7 +1480,7 @@ export function hasUncertainHold(
     const held = () =>
       !!state.database
         .prepare(
-          `SELECT 1 FROM pause_commands WHERE status='outcome-unknown' AND ${SAME_PRINTER} LIMIT 1`,
+          `SELECT 1 FROM pause_commands WHERE status='outcome-unknown' AND ${NOT_INSPECTED} AND ${SAME_PRINTER} LIMIT 1`,
         )
         .get(...scopeParams(scope))
     if (!held()) return false
@@ -1502,7 +1525,7 @@ export function clearUncertainHolds(
       ] as const
       const cleared = state.database
         .prepare(
-          `SELECT p.cmd_id,a.action,p.reason,p.claimed_at,p.finished_at FROM pause_commands p LEFT JOIN control_command_actions a ON a.cmd_id=p.cmd_id WHERE p.status='outcome-unknown' AND ${SAME_PRINTER}`,
+          `SELECT p.cmd_id,a.action,p.reason,p.claimed_at,p.finished_at FROM pause_commands p LEFT JOIN control_command_actions a ON a.cmd_id=p.cmd_id WHERE p.status='outcome-unknown' AND p.cmd_id NOT IN (SELECT cmd_id FROM replay_inspections) AND ${SAME_PRINTER}`,
         )
         .all(...printer)
       appendPrivateAudit(
@@ -1601,7 +1624,28 @@ export function openGuardedJournal(
     },
   )
   state.poison = lifetime.poison
-  return lifetime
+  state.consumeProof = lifetime.consumeProof
+  return Object.freeze({
+    ...lifetime,
+    /** Register before claim/preparation; retain all descendants on this handle. */
+    registerCommandAttempt(
+      cmdId: string,
+      printer: string,
+      cleanup: Parameters<typeof lifetime.register>[1],
+    ) {
+      BrowserDeviceUuid.parse(cmdId)
+      printerKey.parse(printer)
+      return lifetime.register(
+        {
+          journal: state.identity,
+          epoch: state.writerId,
+          attempt: cmdId,
+          printer,
+        },
+        cleanup,
+      )
+    },
+  })
 }
 
 export function readCommandAction(
@@ -1648,6 +1692,7 @@ export function readOriginalBrowserProvenance(
     )
       return null
     const attempt = parsed.data.attempt
+    if (attempt.command_wire_sha256 !== row.wire_sha256) return null
     for (const field of [
       'cmd_id',
       'account_id',
@@ -1661,6 +1706,234 @@ export function readOriginalBrowserProvenance(
       if (attempt[field] !== row[field]) return null
     }
     return parsed.data
+  } catch {
+    return null
+  }
+}
+
+/** Trusted current verifier output, never request assertions or historical rows. */
+export type ReplayInspectionAuthority = Readonly<
+  Pick<
+    ReplayAttemptRef,
+    | 'account_id'
+    | 'key_id'
+    | 'browser_thumbprint'
+    | 'origin'
+    | 'farm_id'
+    | 'agent_id'
+    | 'assignment_id'
+    | 'printer_key'
+  > & {
+    transport_id: string
+    role: 'owner' | 'admin' | 'operator'
+    clear_hold: boolean
+    issued_at: number
+    expires_at: number
+  }
+>
+type InspectionRequest = Extract<
+  ReplayRecoveryRequest,
+  { t: 'control.recovery-inspect' }
+>
+function inspectionReplyFits(
+  request: InspectionRequest,
+  receipt: ReplayInspectionReceipt,
+): boolean {
+  return ReplayRecoveryReply.safeParse({
+    v: request.v,
+    t: 'control.recovery-inspection-result',
+    request_id: request.request_id,
+    transport_id: request.transport_id,
+    seq: request.seq,
+    attempt: request.attempt,
+    inspection_id: request.inspection_id,
+    result: { status: 'recorded', receipt },
+  }).success
+}
+
+function inspectionAuthorityMatches(
+  authority: ReplayInspectionAuthority | null,
+  request: InspectionRequest,
+  now: number,
+): boolean {
+  return (
+    authority !== null &&
+    (authority.role === 'owner' || authority.role === 'admin') &&
+    authority.clear_hold === true &&
+    Number.isSafeInteger(authority.issued_at) &&
+    Number.isSafeInteger(authority.expires_at) &&
+    authority.issued_at >= 0 &&
+    authority.issued_at <= now &&
+    authority.expires_at > now &&
+    authority.transport_id === request.transport_id &&
+    (
+      [
+        'account_id',
+        'key_id',
+        'browser_thumbprint',
+        'origin',
+        'farm_id',
+        'agent_id',
+        'assignment_id',
+        'printer_key',
+      ] as const
+    ).every((field) => authority[field] === request.attempt[field])
+  )
+}
+
+/** Inactive, guarded-owner-only operation. It creates no claim or send authority.
+ * A consumed proof cannot retry a write, even after failure. An exact durable
+ * receipt may be read back under fresh matching authority without another proof.
+ */
+export function recordReplayInspection(input: {
+  journal: CommandJournalHandle
+  request: InspectionRequest
+  proof?: QuiescentWriter | undefined
+  currentAuthority: () => ReplayInspectionAuthority | null
+}): ReplayInspectionReceipt | null {
+  const state = stateOf(input.journal)
+  const parsed = ReplayRecoveryRequest.safeParse(input.request)
+  if (
+    !state?.guarded ||
+    !state.consumeProof ||
+    !parsed.success ||
+    parsed.data.t !== 'control.recovery-inspect'
+  )
+    return null
+  const request = parsed.data
+  try {
+    return transaction(state, () => {
+      const now = clockStep(state)
+      if (
+        now === null ||
+        !inspectionAuthorityMatches(input.currentAuthority(), request, now)
+      )
+        return null
+      const provenance = readOriginalBrowserProvenance(
+        input.journal,
+        request.attempt.cmd_id,
+      )
+      if (
+        !provenance ||
+        canonicalize(provenance.attempt) !== canonicalize(request.attempt)
+      )
+        return null
+      const row = state.database
+        .prepare('SELECT * FROM pause_commands WHERE cmd_id=?')
+        .get(request.attempt.cmd_id)
+      // Startup's synthetic unknown rows cannot qualify: the exact current
+      // writer epoch must own a real finished row and its drained handle.
+      if (
+        !row ||
+        row.status !== 'outcome-unknown' ||
+        typeof row.finished_at !== 'number' ||
+        typeof row.write_started_at !== 'number' ||
+        row.finished_at < Number(row.claimed_at) ||
+        row.finished_at > now ||
+        row.retain_until !== null ||
+        row.wire_sha256 !== request.attempt.command_wire_sha256
+      )
+        return null
+      const existing = state.database
+        .prepare(
+          'SELECT * FROM replay_inspections WHERE cmd_id=? OR inspection_id=?',
+        )
+        .get(request.attempt.cmd_id, request.inspection_id)
+      if (existing) {
+        if (
+          existing.cmd_id !== request.attempt.cmd_id ||
+          existing.inspection_id !== request.inspection_id ||
+          existing.writer_id !== row.writer_id ||
+          existing.finished_at !== row.finished_at ||
+          typeof existing.receipt !== 'string'
+        )
+          return null
+        const receipt = ReplayInspectionReceipt.parse(
+          JSON.parse(existing.receipt),
+        )
+        return canonicalize(receipt.attempt) ===
+          canonicalize(request.attempt) &&
+          receipt.inspection_id === request.inspection_id &&
+          receipt.declaration === request.declaration &&
+          receipt.inspected_at >= row.finished_at &&
+          inspectionReplyFits(request, receipt) &&
+          inspectionAuthorityMatches(
+            input.currentAuthority(),
+            request,
+            sample(state),
+          ) &&
+          stateOf(input.journal) === state
+          ? receipt
+          : null
+      }
+      if (row.writer_id !== state.writerId || !input.proof) return null
+      const finishedAt = row.finished_at
+      const consume = state.consumeProof
+      if (!consume) return null
+      return consume(
+        input.proof,
+        {
+          journal: state.identity,
+          epoch: state.writerId,
+          attempt: request.attempt.cmd_id,
+          printer: request.attempt.printer_key,
+        },
+        (valid) => {
+          const inspectedAt = sample(state)
+          const receipt = ReplayInspectionReceipt.parse({
+            inspection_id: request.inspection_id,
+            attempt: request.attempt,
+            inspected_at: inspectedAt,
+            declaration: request.declaration,
+            original_outcome: 'outcome-unknown',
+            hold: 'released',
+          })
+          if (
+            inspectedAt < now ||
+            !inspectionReplyFits(request, receipt) ||
+            !inspectionAuthorityMatches(
+              input.currentAuthority(),
+              request,
+              inspectedAt,
+            ) ||
+            stateOf(input.journal) !== state ||
+            !valid()
+          )
+            return null
+          state.database
+            .prepare('INSERT INTO replay_inspections VALUES(?,?,?,?,?)')
+            .run(
+              request.attempt.cmd_id,
+              request.inspection_id,
+              state.writerId,
+              finishedAt,
+              canonicalize(receipt),
+            )
+          return receipt
+        },
+      )
+    })
+  } catch {
+    return null
+  }
+}
+
+/** Evidence only. The recovery reader must still verify its current authority. */
+export function readReplayInspection(
+  handle: CommandJournalHandle,
+  attempt: ReplayAttemptRef,
+): ReplayInspectionReceipt | null {
+  const state = stateOf(handle)
+  if (!state) return null
+  try {
+    const row = state.database
+      .prepare('SELECT receipt FROM replay_inspections WHERE cmd_id=?')
+      .get(attempt.cmd_id)
+    if (typeof row?.receipt !== 'string') return null
+    const receipt = ReplayInspectionReceipt.parse(JSON.parse(row.receipt))
+    return canonicalize(receipt.attempt) === canonicalize(attempt)
+      ? receipt
+      : null
   } catch {
     return null
   }

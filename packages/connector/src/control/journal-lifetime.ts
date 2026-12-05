@@ -111,6 +111,17 @@ export function createJournalLifetime<Journal>(
     completeAttempt(handle: AttemptWriterHandle): Promise<QuiescentWriter> {
       return complete(handle)
     },
+    consumeProof<T>(
+      proof: QuiescentWriter,
+      identity: AttemptWriterIdentity,
+      run: (valid: () => boolean) => T,
+    ): T {
+      active()
+      lifetime.inspect()
+      return registry.consumeProof(proof, identity, (valid) =>
+        run(() => state === 'active' && valid()),
+      )
+    },
     handoff(
       handle: AttemptWriterHandle,
       permit: HandoffPermit,

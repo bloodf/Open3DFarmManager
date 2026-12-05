@@ -8,6 +8,7 @@ import {
 import {
   readCommandOutcome,
   readOriginalBrowserProvenance,
+  readReplayInspection,
   type CommandJournalHandle,
 } from './command-journal.ts'
 
@@ -100,7 +101,9 @@ export function readReplayRecovery(input: {
       claimed_at: outcome.claimedAt,
       finished_at: outcome.finishedAt,
     })
-    return reply({ status: 'evidence', evidence, inspection: null })
+    const inspection = readReplayInspection(input.journal, attempt)
+    if (!authorized()) return unavailable()
+    return reply({ status: 'evidence', evidence, inspection })
   } catch {
     return unavailable()
   }

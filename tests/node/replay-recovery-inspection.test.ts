@@ -11,6 +11,8 @@ import {
   claimCommand,
   finishCommand,
   hasUncertainHold,
+  hasReadyReleasableHold,
+  releaseHoldsOnReady,
   markWriteStarted,
   openCommandJournal,
   closeCommandJournal,
@@ -30,8 +32,10 @@ import { encodeReplayRecoveryRequest } from '../../packages/farm-protocol/src/re
 function fixture(
   directory = mkdtempSync(join(tmpdir(), 'exact-inspection-')),
   failClose = false,
+  authorityExpiresAt = 2000,
 ) {
-  const guard = openGuardedJournal({ directory, clock: () => 1000 })
+  let now = 1000
+  const guard = openGuardedJournal({ directory, clock: () => now })
   const command = {
     v: 2 as const,
     purpose: 'printer-control' as const,
@@ -83,7 +87,7 @@ function fixture(
     role: 'admin',
     clear_hold: true,
     issued_at: 900,
-    expires_at: 2000,
+    expires_at: authorityExpiresAt,
   }
   const request = {
     v: 1 as const,
@@ -114,6 +118,9 @@ function fixture(
   return {
     directory,
     guard,
+    advance() {
+      now += 5000
+    },
     command,
     writer,
     claim: claim.receipt,
@@ -437,6 +444,62 @@ if (process.argv[2]) {
         child.resolve()
         await f.cleanup()
       }
+    }
+  })
+
+  test('ready hold availability preserves unrelated restart after inspection', async () => {
+    const f = fixture(undefined, false, 20_000)
+    try {
+      const proof = await f.terminalUnknown()
+      const before = readCommandOutcome(f.guard.journal, f.command.cmd_id)
+      f.advance()
+      assert.equal(hasReadyReleasableHold(f.guard.journal, f.scope), false)
+      assert.equal(hasUncertainHold(f.guard.journal, f.scope), true)
+      assert.equal(f.run(proof)?.result.status, 'recorded')
+      assert.equal(hasReadyReleasableHold(f.guard.journal, f.scope), false)
+      assert.equal(hasUncertainHold(f.guard.journal, f.scope), false)
+      assert.deepEqual(
+        readCommandOutcome(f.guard.journal, f.command.cmd_id),
+        before,
+      )
+
+      const other = {
+        ...f.command,
+        cmd_id: randomUUID(),
+        assignment_id: randomUUID(),
+        action: 'firmware_restart' as const,
+        args: {},
+        issued_at: 6000,
+        expires_at: 10_000,
+        nonce: randomBytes(16).toString('base64url'),
+      }
+      const claim = claimCommand(f.guard.journal, {
+        command: other,
+        printerKey: f.scope.printerKey,
+        wireSha256: 'd'.repeat(64),
+      })
+      assert.ok(claim.ok)
+      assert.ok(markWriteStarted(f.guard.journal, claim.receipt))
+      assert.ok(
+        finishCommand(
+          f.guard.journal,
+          claim.receipt,
+          'outcome-unknown',
+          'rpc-unknown',
+        ),
+      )
+      f.advance()
+      assert.equal(hasReadyReleasableHold(f.guard.journal, f.scope), true)
+      assert.equal(hasUncertainHold(f.guard.journal, f.scope), true)
+      releaseHoldsOnReady(f.guard.journal, f.scope)
+      assert.equal(hasReadyReleasableHold(f.guard.journal, f.scope), false)
+      assert.equal(hasUncertainHold(f.guard.journal, f.scope), false)
+      assert.deepEqual(
+        readCommandOutcome(f.guard.journal, f.command.cmd_id),
+        before,
+      )
+    } finally {
+      await f.cleanup()
     }
   })
 

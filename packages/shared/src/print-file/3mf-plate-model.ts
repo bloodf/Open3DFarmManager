@@ -74,6 +74,7 @@ export type PlateModelRefusalCode =
   | 'unsupported-attribute'
   | 'unsupported-object'
   | 'unsupported-component'
+  | 'unsupported-part-subtype'
   | 'duplicate-identity'
   | 'missing-reference'
   | 'non-finite-number'
@@ -101,6 +102,8 @@ const REASONS: Readonly<Record<PlateModelRefusalCode, string>> = {
   'unsupported-attribute': 'O 3MF usa um atributo que não é suportado.',
   'unsupported-object': 'O 3MF contém um objeto que não é suportado.',
   'unsupported-component': 'O 3MF contém um componente que não é suportado.',
+  'unsupported-part-subtype':
+    'O 3MF contém um tipo de parte que não é suportado.',
   'duplicate-identity': 'O 3MF repete um identificador.',
   'missing-reference': 'O 3MF referencia um objeto que não existe.',
   'non-finite-number': 'O 3MF contém um número inválido ou não finito.',
@@ -907,6 +910,7 @@ function finishObject(builder: ObjectBuilder, isRoot: boolean): ObjectDef {
 interface Settings {
   readonly plates: ReadonlyMap<number, ReadonlyMap<string, string>>
   readonly names: ReadonlyMap<string, string>
+  readonly subtypes: ReadonlyMap<string, ReadonlyMap<string, string>>
   readonly assemble: boolean
 }
 
@@ -915,10 +919,16 @@ async function readModelSettings(
   run: Run,
 ): Promise<Settings> {
   if (!archive.has(MODEL_SETTINGS))
-    return { plates: new Map(), names: new Map(), assemble: false }
+    return {
+      plates: new Map(),
+      names: new Map(),
+      subtypes: new Map(),
+      assemble: false,
+    }
   const bytes = await readPart(archive, MODEL_SETTINGS, run)
   const plates: Map<string, string>[] = []
   const names = new Map<string, string>()
+  const subtypes = new Map<string, Map<string, string>>()
   let assemble = false
   let plate: Map<string, string> | null = null
   let objectId: string | null = null
@@ -961,6 +971,20 @@ async function readModelSettings(
         }
         return
       }
+      if (depth === 3 && name.local === 'part' && objectId !== null) {
+        const id = attribute(attributes, 'id')?.value
+        if (id === undefined) stop('invalid-config', 'part without id')
+        const partId = resourceId(id)
+        const parts = subtypes.get(objectId) ?? new Map<string, string>()
+        if (parts.has(partId))
+          stop('duplicate-identity', 'part listed twice in settings')
+        parts.set(
+          partId,
+          attribute(attributes, 'subtype')?.value ?? 'normal_part',
+        )
+        subtypes.set(objectId, parts)
+        return
+      }
       if (depth !== 3 || name.local !== 'metadata') return
       const key = attribute(attributes, 'key')?.value
       const value = attribute(attributes, 'value')?.value
@@ -987,7 +1011,7 @@ async function readModelSettings(
       stop('invalid-plates', 'plater_id must be exactly 1..n')
     byId.set(number, meta)
   }
-  return { plates: byId, names, assemble }
+  return { plates: byId, names, subtypes, assemble }
 }
 
 interface Project {
@@ -1117,11 +1141,15 @@ function printSequence(
     }
   const radius = project.config['extruder_clearance_radius']
   const maxRadius = project.config['extruder_clearance_max_radius']
+  // The source treats numeric 0 as false when a fallback is present; string "0"
+  // and [0] are truthy. Without a fallback, explicit numeric 0 remains valid.
   const chosen = truthy(radius)
     ? radius
     : truthy(maxRadius)
       ? maxRadius
-      : undefined
+      : radius === 0
+        ? 0
+        : undefined
   if (chosen === undefined || !strictRadius(chosen))
     stop('unknown-clearance', 'missing or invalid clearance radius')
   const value = clearance({
@@ -1179,13 +1207,26 @@ function expand(
   parts: ReadonlyMap<string, PartData>,
   rootKey: string,
   item: BuildItemDef,
+  subtypes: Settings['subtypes'],
 ): { name: string | null; meshes: [readonly number[], Matrix4][] } {
   const object = meshOf(parts, rootKey, item.objectId)
-  if (object.kind === 'mesh')
+  const partSubtypes = subtypes.get(item.objectId)
+  const checkSubtype = (id: string): void => {
+    const subtype = partSubtypes?.get(id)
+    if (subtype !== undefined && subtype !== 'normal_part')
+      stop(
+        'unsupported-part-subtype',
+        `object ${item.objectId}, part ${id}: ${subtype}`,
+      )
+  }
+  if (object.kind === 'mesh') {
+    checkSubtype(item.objectId)
     return { name: object.name, meshes: [[object.vertices, item.transform]] }
+  }
   return {
     name: object.name,
     meshes: object.components.map((component) => {
+      checkSubtype(component.objectId)
       const target = meshOf(parts, component.part, component.objectId)
       if (target.kind !== 'mesh')
         stop('unsupported-component', 'component must reference a mesh')
@@ -1198,10 +1239,11 @@ async function placeItems(
   parts: ReadonlyMap<string, PartData>,
   rootKey: string,
   names: ReadonlyMap<string, string>,
+  subtypes: Settings['subtypes'],
   run: Run,
 ): Promise<Placed[]> {
   const items = parts.get(rootKey)?.items ?? []
-  const expanded = items.map((item) => expand(parts, rootKey, item))
+  const expanded = items.map((item) => expand(parts, rootKey, item, subtypes))
   let total = 0
   for (const { meshes } of expanded)
     for (const [vertices] of meshes) total += vertices.length / 3
@@ -1324,6 +1366,7 @@ async function read(
     parts,
     root.toLowerCase(),
     settings.names,
+    settings.subtypes,
     run,
   )
   const selected: Placed[] = []

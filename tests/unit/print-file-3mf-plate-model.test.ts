@@ -717,6 +717,95 @@ describe('readPlateModel: refusals', () => {
     )
   })
 
+  it('refuses modifier parts in mixed and modifier-only component objects', async () => {
+    const wrapper = `<object id="2" type="model"><components><component p:path="/3D/Objects/object_1.model" objectid="1"/><component objectid="3"/></components></object>`
+    const mixed = root(wrapper + cube, item(2, null, 0))
+    const settings = (parts: string): string =>
+      `<config><object id="2">${parts}</object>${plate(1)}${plate(2)}</config>`
+    expect(
+      await refusal(
+        withFile(
+          mixed,
+          'Metadata/model_settings.config',
+          settings(
+            '<part id="1" subtype="normal_part"/><part id="3" subtype="modifier"/>',
+          ),
+        ),
+      ),
+    ).toBe('unsupported-part-subtype')
+    const modifierOnly = root(
+      wrapper.replace('<component objectid="3"/>', ''),
+      item(2, null, 0),
+    )
+    expect(
+      await refusal(
+        withFile(
+          modifierOnly,
+          'Metadata/model_settings.config',
+          settings('<part id="1" subtype="modifier"/>'),
+        ),
+      ),
+    ).toBe('unsupported-part-subtype')
+    // A matching part ID under a different top object must not affect object 2.
+    const unrelated = `<config><object id="3"><part id="1" subtype="modifier"/></object>${plate(1)}${plate(2)}</config>`
+    const result = await read(
+      withFile(modifierOnly, 'Metadata/model_settings.config', unrelated),
+      1,
+    )
+    if (!result.ok) throw new Error(result.code)
+    expect(result.model.items[0]?.worldBoundsMm).toEqual({
+      minX: 0,
+      minY: 0,
+      maxX: 10,
+      maxY: 20,
+    })
+  })
+
+  it('accepts explicit zero clearance and preserves the numeric-zero fallback rule', async () => {
+    for (const radius of [0, '0', [0]]) {
+      const files = withFile(
+        base(),
+        'Metadata/project_settings.config',
+        project({
+          extruder_clearance_radius: radius,
+          extruder_clearance_max_radius: undefined,
+        }),
+      )
+      const result = await read(files, 2)
+      if (!result.ok) throw new Error(result.code)
+      expect(result.model.clearanceMm).toBe(0)
+    }
+    for (const [radius, expected] of [
+      [0, 9],
+      ['0', 0],
+      [[0], 0],
+      [[4, 9], 9],
+    ] as const) {
+      const files = withFile(
+        base(),
+        'Metadata/project_settings.config',
+        project({
+          extruder_clearance_radius: radius,
+          extruder_clearance_max_radius: 9,
+        }),
+      )
+      const result = await read(files, 2)
+      if (!result.ok) throw new Error(result.code)
+      expect(result.model.clearanceMm).toBe(expected)
+    }
+    for (const radius of [null, -1, 'bad', 'Infinity', [1, -1], []]) {
+      const files = withFile(
+        base(),
+        'Metadata/project_settings.config',
+        project({
+          extruder_clearance_radius: radius,
+          extruder_clearance_max_radius: undefined,
+        }),
+      )
+      expect(await refusal(files, 2)).toBe('unknown-clearance')
+    }
+  })
+
   it('refuses an item crossing a plate edge', async () => {
     expect(
       await refusal(root(cube, item(3, '1 0 0 0 1 0 0 0 1 198 20 0', 0))),

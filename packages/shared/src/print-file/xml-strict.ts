@@ -363,19 +363,38 @@ export class StrictXmlReader {
   }
 
   /** Validates a reference at `at` ('&'), appends its text when out is given. */
-  private reference(at: number, out: string[] | null): number {
+  private reference(
+    at: number,
+    out: string[] | null,
+    valueStart?: number,
+  ): number {
+    const checkLimit = (position: number) => {
+      if (
+        valueStart !== undefined &&
+        position - valueStart >= this.limits.maxAttributeValueBytes
+      )
+        this.fail(
+          'limit-exceeded',
+          'Attribute value exceeds the limit',
+          valueStart,
+        )
+    }
     const bytes = this.bytes
     let i = at + 1
+    checkLimit(i)
     if (bytes[i] === 0x23) {
       i++
+      checkLimit(i)
       let hex = false
       if (bytes[i] === 0x78) {
         hex = true
         i++
+        checkLimit(i)
       }
       const digitsStart = i
       let code = 0
       for (;;) {
+        checkLimit(i)
         const byte = bytes[i]
         if (byte === undefined) break
         let digit = -1
@@ -394,7 +413,11 @@ export class StrictXmlReader {
       return i + 1
     }
     const nameStart = i
-    while (isNameChar(bytes[i]) && i - nameStart < MAX_NAME_BYTES) i++
+    while (isNameChar(bytes[i]) && i - nameStart < MAX_NAME_BYTES) {
+      checkLimit(i)
+      i++
+    }
+    checkLimit(i)
     if (bytes[i] !== 0x3b)
       this.fail('malformed-xml', 'Invalid entity reference', at)
     const name = String.fromCharCode(...bytes.subarray(nameStart, i))
@@ -476,18 +499,21 @@ export class StrictXmlReader {
       const byte = bytes[i]
       if (byte === undefined)
         this.fail('malformed-xml', 'Unterminated attribute value', valueStart)
-      if (byte === quote) break
-      if (i - valueStart >= limit)
+      if (
+        i - valueStart > limit ||
+        (i - valueStart === limit && byte !== quote)
+      )
         this.fail(
           'limit-exceeded',
           'Attribute value exceeds the limit',
           valueStart,
         )
+      if (byte === quote) break
       if (byte === LT)
         this.fail('malformed-xml', "'<' is not allowed in attribute values", i)
       if (byte === AMP) {
         plain = false
-        i = this.reference(i, null)
+        i = this.reference(i, null, valueStart)
         continue
       }
       if (byte === 0x09 || byte === 0x0a || byte === 0x0d) plain = false

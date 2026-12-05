@@ -211,6 +211,65 @@ describe('U1 projection', () => {
     })
   })
 
+  test('feeder inlet presence follows each physical head, booleans only', () => {
+    const materials = snapmakerU1Materials({
+      'filament_feed left': {
+        extruder0: { filament_detected: true, channel_state: 'wait_insert' },
+        extruder1: { filament_detected: false, channel_state: 'idle' },
+      },
+      'filament_feed right': {
+        extruder2: { filament_detected: false },
+        extruder3: { filament_detected: true },
+      },
+    })
+    expect(materials).toEqual([
+      { slot: 'T0', filamentInlet: true },
+      { slot: 'T1', filamentInlet: false },
+      { slot: 'T2', filamentInlet: false },
+      { slot: 'T3', filamentInlet: true },
+    ])
+  })
+
+  test('absent or malformed feeder channels emit no inlet observation', () => {
+    const materials = snapmakerU1Materials({
+      'filament_feed left': {
+        extruder0: { filament_detected: 'yes' },
+        extruder1: { filament_detected: null },
+      },
+      'filament_feed right': { extruder2: 'garbage' },
+    })
+    expect(materials).toEqual([
+      { slot: 'T0' },
+      { slot: 'T1' },
+      { slot: 'T2' },
+      { slot: 'T3' },
+    ])
+    expect(snapmakerU1Materials({ 'filament_feed left': 'garbage' })).toEqual([
+      { slot: 'T0' },
+      { slot: 'T1' },
+      { slot: 'T2' },
+      { slot: 'T3' },
+    ])
+  })
+
+  test('a generic sensor alone proves no feeder inlet presence', () => {
+    const status = {
+      'filament_switch_sensor e0_filament': { filament_detected: true },
+      'filament_switch_sensor e1_filament': { filament_detected: true },
+      'filament_feed left': { extruder1: { filament_detected: false } },
+    }
+    // The tool projection keeps its generic fallback unchanged.
+    expect(
+      mapSnapmakerU1Tools(status).tools.map((t) => t.filamentDetected),
+    ).toEqual([true, false, null, null])
+    expect(snapmakerU1Materials(status)).toEqual([
+      { slot: 'T0' },
+      { slot: 'T1', filamentInlet: false },
+      { slot: 'T2' },
+      { slot: 'T3' },
+    ])
+  })
+
   test('the U1 subscription requests the exact reference objects', () => {
     expect(SNAPMAKER_U1_STATUS_OBJECTS).toMatchObject({
       extruder3: [

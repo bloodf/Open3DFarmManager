@@ -28,6 +28,8 @@ export function u1MaterialViews(
       linked,
       rfid: observation?.rfid?.tag || null,
       sku: observation?.rfid?.sku || null,
+      // Only a reported `true` is shown; false or unknown proves nothing.
+      filamentInlet: observation?.filamentInlet === true,
     }
   })
 }

@@ -226,6 +226,9 @@ function printerStateSchema(legacy: boolean) {
                 sku: text(64).optional(),
               })
               .optional(),
+            // Filament seen at the tray's feeder inlet, as the printer reports
+            // it. An observation only: it proves no loaded or unloaded state.
+            filamentInlet: z.boolean().optional(),
             filamentDiameterMm: z.number().finite().positive().optional(),
             filamentDensityGramsPerCm3: z
               .number()

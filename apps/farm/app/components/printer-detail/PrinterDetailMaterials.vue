@@ -59,6 +59,7 @@ const trays = computed(() =>
           </p>
           <p>{{ tray.rfid ? `RFID: ${tray.rfid}` : 'RFID desconhecido' }}</p>
           <p v-if="tray.sku">SKU: {{ tray.sku }}</p>
+          <p v-if="tray.filamentInlet">Filamento na entrada da bandeja</p>
         </li>
       </ul>
     </section>

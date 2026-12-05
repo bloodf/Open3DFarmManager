@@ -227,9 +227,13 @@ export function snapmakerU1Materials(
   const tools = mapSnapmakerU1Tools(status).tools
   const heads = describeU1Toolheads(status.print_task_config)
   const tags = u1RfidTags(status[U1_FILAMENT_DETECT_OBJECT])
+  // Only the feeder's own channel observes the inlet. The tool projection's
+  // `filamentDetected` falls back to generic sensors, which prove no inlet.
+  const feed = u1FeedStates(status)
   return tools.map((tool, index): Material => {
     const head = heads[index]
     const tag = tags[index]
+    const filamentInlet = feed[index]?.detected
     const materialType = head?.loaded ? wireText(head.type, 64) : undefined
     const colorHex =
       head?.loaded && head.colour ? `${head.colour.slice(1)}FF` : undefined
@@ -240,6 +244,7 @@ export function snapmakerU1Materials(
       ...(materialType ? { materialType } : {}),
       ...(colorHex ? { colorHex } : {}),
       ...(tool.active === null ? {} : { active: tool.active }),
+      ...(typeof filamentInlet === 'boolean' ? { filamentInlet } : {}),
       ...(rfidTag || sku
         ? {
             rfid: {

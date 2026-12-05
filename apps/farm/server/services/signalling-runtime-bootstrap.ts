@@ -64,6 +64,12 @@ export function createSignallingRuntimeLifecycle() {
     start(
       input: SignallingRuntimeConfig,
       cookie: SessionConfig,
+      /**
+       * Explicit dedicated expanded-inventory purpose configuration. Omitted
+       * keeps the whole carrier unmounted: no key I/O, no challenge, no role
+       * wire, and the ordinary read-only session is unaffected.
+       */
+      inventoryPurpose?: unknown,
     ): Promise<void> {
       if (pending || runtime || closed || active)
         throw new Error('Signalling lifecycle unavailable')
@@ -121,6 +127,15 @@ export function createSignallingRuntimeLifecycle() {
             credentials,
             origin: config.origin,
             cookie,
+            ...(inventoryPurpose === undefined
+              ? {}
+              : {
+                  inventoryPurpose: {
+                    config: inventoryPurpose,
+                    // Same dedicated reader pool and role as every other read.
+                    reader,
+                  },
+                }),
             pause: {
               current: currentPauseNegotiationRuntime,
               databaseIdentity: readerIdentity,

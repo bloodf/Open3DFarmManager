@@ -76,6 +76,7 @@ function reportedEffect(
 /** One signed attempt on one fixed, pinned LAN connection. */
 export function openFixedKobraXControl(input: {
   binding: PrinterBinding
+  guarded?: boolean
   connectionGeneration: number
   clock: { monotonicNow(): number }
   publish(observation: ControlObservation | null): void
@@ -90,6 +91,7 @@ export function openFixedKobraXControl(input: {
   let adapter: Awaited<ReturnType<typeof connectKobraX>> | undefined
   let closing: Promise<void> | undefined
   let stopped = false
+  let guarded = input.guarded === true
   let attempted = false
   let commandSent = false
   let latest: ControlObservation | undefined
@@ -145,7 +147,7 @@ export function openFixedKobraXControl(input: {
     unsent = undefined
     cancel?.()
     owner.abort()
-    if (adapter) closing = adapter.close()
+    if (adapter) closing = adapter.close(guarded)
   }
   input.signal.addEventListener('abort', stop, { once: true })
 
@@ -400,6 +402,7 @@ export function openFixedKobraXControl(input: {
     args: Record<string, unknown>,
     request: { binding: PrinterBinding; signal: AbortSignal },
   ) {
+    guarded = true
     if (
       !adapter ||
       stopped ||
@@ -497,6 +500,7 @@ export function openFixedKobraXControl(input: {
         if (!identity.ok) throw failure()
         adapter = await (input.connect ?? connectKobraX)({
           address: local.host,
+          requireDrainedWrites: input.guarded === true,
           printerKey,
           pinSha256: local.pinSha256,
           expectedIdentity: local,
@@ -555,7 +559,7 @@ export function openFixedKobraXControl(input: {
           },
         })
         if (stopped || input.signal.aborted) {
-          await adapter.close()
+          await adapter.close(guarded)
           throw failure()
         }
         await waitFor(() => !!latest)

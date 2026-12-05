@@ -487,7 +487,7 @@ export function createPauseDriverRouter(config: {
       }
       return controls(binding)
     },
-    async prepare({ binding, signal, observeRun }: PrepareInput) {
+    async prepare({ binding, signal, observeRun, guarded }: PrepareInput) {
       if (
         !readPrinterBinding(binding) ||
         (readBambuPrinterBinding(binding) !== null &&
@@ -538,6 +538,7 @@ export function createPauseDriverRouter(config: {
                               : openFixedMoonrakerPause
         )({
           binding,
+          guarded: guarded === true,
           fetch: config.kobraLinkFetch,
           ...(config.connectKobraX ? { connect: config.connectKobraX } : {}),
           allowedOrigins: config.allowedOrigins,

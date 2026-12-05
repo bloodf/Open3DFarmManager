@@ -329,6 +329,8 @@ export interface PauseDriver {
 export interface PreparedPauseDriver extends PauseDriver {
   prepare(input: {
     binding: PrinterBinding
+    /** Own callback drain proof from the first setup write. */
+    guarded?: boolean
     signal: AbortSignal
   }): Promise<{ connectionGeneration: number }>
   closeAttempt(binding: PrinterBinding): Promise<void>
@@ -1016,6 +1018,7 @@ export function createPauseDispatcher(config: {
         try {
           const prepared = await driver.prepare({
             binding: printerBinding,
+            guarded: guard !== undefined,
             signal: AbortSignal.any([controller.signal, preempted.signal]),
           })
           const now = sample()
@@ -1244,6 +1247,7 @@ export function createPauseDispatcher(config: {
           const prepared = await retain(() =>
             driver.prepare({
               binding: printerBinding,
+              guarded: guard !== undefined && writer !== undefined,
               signal: controller.signal,
             }),
           )

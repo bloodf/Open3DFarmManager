@@ -30,6 +30,8 @@ export type { KobraXControl } from './control.ts'
 export type { KobraXJobUsage } from './usage.ts'
 
 export async function connectKobraX(options: {
+  /** Guarded owners require actual callback drain proof, including setup. */
+  requireDrainedWrites?: boolean
   address: string
   printerKey: string
   clientIdentity?: { cert: Buffer | string; key: Buffer | string }
@@ -150,8 +152,9 @@ export async function connectKobraX(options: {
   /**
    * Write callbacks this connection is still waiting on: command publishes,
    * state queries and the status subscription. A callback that has not fired
-   * may still be writing, so closing waits for all of them instead of treating
-   * a forced end as proof that the write drained.
+   * may still be writing, so guarded closing waits for all of them.
+   * A forced end is not proof that the write drained. Ordinary transport cleanup
+   * does not own that guarded lifecycle and must still force the socket closed.
    */
   const pendingWrites = new Set<Promise<void>>()
   /**
@@ -222,7 +225,7 @@ export async function connectKobraX(options: {
       : {}),
   })
   let closing: Promise<void> | undefined
-  const close = () => {
+  const close = (drainWrites = false) => {
     if (closing) return closing
     closed = true
     setupStopped = true
@@ -234,10 +237,14 @@ export async function connectKobraX(options: {
     // `query` returns once `closed` is set.
     for (const end of [...setupSettles]) end()
     closing = (async () => {
-      // A forced end is not evidence that a delayed write drained, so the
-      // drain waits for every write callback first.
-      await Promise.allSettled([...pendingWrites])
-      await client.endAsync(true)
+      // End may cancel transport work, so never put callback drain before it.
+      // Its completion alone is not guarded proof that those writers ceased.
+      await Promise.all([
+        client.endAsync(true),
+        ...(options.requireDrainedWrites || drainWrites
+          ? [Promise.allSettled([...pendingWrites])]
+          : []),
+      ])
       state.disconnect()
     })()
     return closing

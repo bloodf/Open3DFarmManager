@@ -75,7 +75,64 @@ function tags(spool: Spool): Set<string> {
       ])
 }
 
+/** Build once per complete observation, never from a clipped display inventory.
+ * Reject the entire preparation on budget failure, including unseen conflicts.
+ */
+export function prepareRfidInventory(inventory: readonly Spool[]) {
+  const byTag = new Map<string, Spool[]>()
+  const byId = new Map<number, Spool>()
+  let valid = inventory.length <= 10_000
+  let entries = 0
+  let bytes = 0
+  if (valid)
+    for (const spool of inventory) {
+      bytes += Buffer.byteLength(JSON.stringify(spool), 'utf8')
+      if (
+        !positive(spool.id) ||
+        byId.has(spool.id) ||
+        bytes > 4 * 1024 * 1024
+      ) {
+        valid = false
+        break
+      }
+      byId.set(spool.id, spool)
+      for (const tag of tags(spool)) {
+        if (++entries > 100_000) {
+          valid = false
+          break
+        }
+        const rows = byTag.get(tag) ?? []
+        // Two active rows prove ambiguity; one archived row proves presence.
+        // Keeping more would turn each slot lookup into another inventory scan.
+        if (
+          rows.filter((row) => row.archived === spool.archived).length <
+          (spool.archived ? 1 : 2)
+        )
+          rows.push(spool)
+        byTag.set(tag, rows)
+      }
+      if (!valid) break
+    }
+  if (!valid) {
+    byTag.clear()
+    byId.clear()
+  }
+  return {
+    row: (id: number) => byId.get(id),
+    offer: (input: Omit<OfferInput, 'inventory'>): OfferResult =>
+      matchRfidSpool(input, valid, byTag),
+  }
+}
+
 export function offerRfidSpool(input: OfferInput): OfferResult {
+  return prepareRfidInventory(input.inventory).offer(input)
+}
+
+function matchRfidSpool(
+  input: Omit<OfferInput, 'inventory'>,
+  valid: boolean,
+  byTag: ReadonlyMap<string, readonly Spool[]>,
+): OfferResult {
   const { scope } = input
   const ref = RtcAssignmentRef.safeParse({
     assignmentId: scope.assignmentId,
@@ -96,8 +153,7 @@ export function offerRfidSpool(input: OfferInput): OfferResult {
     input.inventoryState !== 'observed-exhaustive' ||
     !BrowserDeviceUuid.safeParse(input.serviceId).success ||
     !nonnegative(input.inventoryObservedAt) ||
-    input.inventory.some((s) => !positive(s.id)) ||
-    new Set(input.inventory.map((s) => s.id)).size !== input.inventory.length
+    !valid
   )
     return unresolved('inventory')
   if (
@@ -151,15 +207,12 @@ export function offerRfidSpool(input: OfferInput): OfferResult {
       })
   }
   if (!evidence.length) return unresolved('unknown')
-  const rows = input.inventory.map((spool) => ({ spool, tags: tags(spool) }))
-  const matches = evidence.map((item) =>
-    rows.filter((row) => item.canonical.some((tag) => row.tags.has(tag))),
-  )
-  const active = matches.map((rows) =>
-    rows.filter((row) => !row.spool.archived),
-  )
+  const matches = evidence.map((item) => [
+    ...new Set(item.canonical.flatMap((tag) => byTag.get(tag) ?? [])),
+  ])
+  const active = matches.map((rows) => rows.filter((spool) => !spool.archived))
   if (active.some((rows) => rows.length > 1)) return unresolved('ambiguous')
-  const found = active.flatMap((rows) => rows.map((row) => row.spool.id))
+  const found = active.flatMap((rows) => rows.map((row) => row.id))
   if (
     found.length &&
     (found.length !== evidence.length ||

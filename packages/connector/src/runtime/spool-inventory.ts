@@ -23,23 +23,7 @@ export function summarizeSpoolman(snapshot: SpoolmanSnapshot) {
     (a, b) => Number(a.archived) - Number(b.archived) || a.id - b.id,
   )
   const spools = items.slice(0, MAX_INVENTORY_SPOOLS).map((item) => {
-    const percent = spoolmanRemainingPercent(item)
-    return SpoolSummary.parse({
-      spoolId: item.id,
-      name: clip(item.filament.name, 32),
-      material: clip(item.filament.material, 16),
-      colorHex: item.filament.color_hex?.slice(0, 6).toLowerCase() ?? null,
-      remainingGrams:
-        item.remaining_weight === null
-          ? null
-          : Math.max(
-              -1_000_000,
-              Math.min(1_000_000, Math.round(item.remaining_weight)),
-            ),
-      ...(percent !== undefined ? { remainingPercent: percent } : {}),
-      location: clip(item.location, 32),
-      archived: item.archived,
-    })
+    return projectSpoolSummary(item)
   })
   return Object.freeze({
     serviceId: snapshot.inventory.serviceId,
@@ -67,5 +51,28 @@ export function inventoryAt(
     total: state.total,
     serviceId: state.serviceId,
     spools: state.spools.slice(0, count),
+  })
+}
+
+/** Shared display projection; exporting it does not expand inventory delivery. */
+export function projectSpoolSummary(
+  item: NonNullable<SpoolmanSnapshot['inventory']>['items'][number],
+) {
+  const percent = spoolmanRemainingPercent(item)
+  return SpoolSummary.parse({
+    spoolId: item.id,
+    name: clip(item.filament.name, 32),
+    material: clip(item.filament.material, 16),
+    colorHex: item.filament.color_hex?.slice(0, 6).toLowerCase() ?? null,
+    remainingGrams:
+      item.remaining_weight === null
+        ? null
+        : Math.max(
+            -1_000_000,
+            Math.min(1_000_000, Math.round(item.remaining_weight)),
+          ),
+    ...(percent !== undefined ? { remainingPercent: percent } : {}),
+    location: clip(item.location, 32),
+    archived: item.archived,
   })
 }

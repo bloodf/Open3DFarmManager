@@ -493,7 +493,7 @@ export async function rewriteZipEntry(
     checkSignal(signal)
     if (entry.directory) continue
     try {
-      await archive.scan(entry.name, 0, 0, { signal })
+      await archive.scan(entry.name, 0, 0, signal ? { signal } : {})
     } catch (error) {
       if (error instanceof ZipError && error.code === 'cancelled')
         refuse('cancelled', 'A regravação do arquivo ZIP foi cancelada.')

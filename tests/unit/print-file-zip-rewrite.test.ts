@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
+import { vi } from 'vitest'
 import { crc32, deflateRawSync } from 'node:zlib'
 import {
   bufferSource,

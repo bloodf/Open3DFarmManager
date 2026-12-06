@@ -3,7 +3,7 @@ import {
   authenticatedRecoveryEvidence,
   consumeAuthenticatedRecoveryRead,
   type AuthenticatedRecoveryRead,
-} from './webrtc/pause-control-peer'
+} from './webrtc/pause-control-peer.ts'
 import { canonicalize } from '../../../../packages/farm-protocol/src/canonical.ts'
 import { SignedCommandV2 } from '../../../../packages/farm-protocol/src/command-v2.ts'
 import { MAX_PAUSE_CHANNEL_SEQUENCE } from '../../../../packages/farm-protocol/src/pause-channel.ts'

@@ -8,9 +8,20 @@ import {
 } from '../../apps/farm/app/utils/webrtc/authenticated-signalling-client.ts'
 import { validateBrowserDevicePublicKey } from '../../packages/farm-protocol/src/browser-device-proof.ts'
 import { verifyBrowserTransportProof } from '../../packages/farm-protocol/src/browser-transport-proof.ts'
+import {
+  SpoolInventoryReadRequest,
+  type SpoolInventoryReadReply,
+} from '../../packages/farm-protocol/src/spool-inventory-read.ts'
+import { assignmentSetDigest } from '../../packages/farm-protocol/src/rtc-assignment-set.ts'
+import {
+  expandedInventoryBindingDigest,
+  signExpandedInventoryAttestation,
+} from '../../packages/farm-protocol/src/expanded-inventory-attestation.ts'
+import { EXPANDED_INVENTORY_SIGNALLING_PROTOCOL } from '../../packages/farm-protocol/src/expanded-inventory-negotiation.ts'
+import { immutableAdmission } from '../../packages/connector/src/webrtc/readonly-session.ts'
 import type { SocketPort } from '../../packages/connector/src/webrtc/signalling-client-channel.ts'
 
-async function fixture(mutate = false) {
+async function fixture(mutate = false, inventory = false) {
   const key = await crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' },
     false,
@@ -46,10 +57,20 @@ async function fixture(mutate = false) {
     issued_at: now - 10,
     expires_at: now + 5000,
   }
+  const assignment = {
+    assignmentId: randomUUID(),
+    agentId: scope.agentId,
+    printerKey: 'printer-one',
+  }
+  const serviceId = randomUUID()
   let handlers: Parameters<SocketPort['bind']>[0] | undefined
   const sent: string[] = []
   let closed = 0
   const socket: SocketPort = {
+    selectedProtocol: () =>
+      inventory
+        ? EXPANDED_INVENTORY_SIGNALLING_PROTOCOL
+        : 'open3dfarm.signalling.v1',
     isOpen: () => true,
     bufferedBytes: () => 0,
     send: (wire, done) => {
@@ -69,12 +90,36 @@ async function fixture(mutate = false) {
   let binding: Promise<unknown> | undefined
   let peerClosed = 0
   let verified: (() => void) | undefined
+  let admit: ((binding: unknown) => void) | undefined
+  const reads: unknown[] = []
+  const inventoryClosed: string[] = []
+  let inventoryReply: ((reply: SpoolInventoryReadReply) => void) | undefined
+  let inventoryEligible: (() => boolean) | undefined
   const answer = `v=0\r\na=fingerprint:sha-256 ${Array(32).fill('BB').join(':')}\r\n`
   const client = new AuthenticatedBrowserSignallingClient(scope, {
+    ...(inventory
+      ? {
+          inventory: { onControl: () => {} },
+          genuineStatus: { assignmentRefs: [assignment] },
+        }
+      : {}),
     peerFactory: (options) => {
       binding = options.admittedBinding
+      inventoryEligible = options.inventory?.eligible
+      inventoryReply = options.inventory?.onReply
       verified = options.onVerified
+      admit = (value) =>
+        options.onVerifiedAdmission?.(
+          immutableAdmission(value, performance.now() + 4000),
+        )
       return {
+        requestInventoryRead: (request) => {
+          reads.push(request)
+          return true
+        },
+        closeInventory: (reason) => {
+          inventoryClosed.push(reason)
+        },
         answer: async () => answer,
         close: () => {
           peerClosed++
@@ -100,6 +145,13 @@ async function fixture(mutate = false) {
   await new Promise((resolve) => setTimeout(resolve, 0))
   return {
     scope,
+    assignment,
+    serviceId,
+    reads,
+    inventoryClosed,
+    inventoryEligible: () => inventoryEligible?.(),
+    reply: (value: SpoolInventoryReadReply) => inventoryReply?.(value),
+    admit: (value: unknown) => admit?.(value),
     challenge,
     sent,
     client,
@@ -334,5 +386,308 @@ test('relative browser signalling URLs use the page WebSocket scheme and stay sa
     else Reflect.deleteProperty(globalThis, 'location')
     if (oldSocket) Object.defineProperty(globalThis, 'WebSocket', oldSocket)
     else Reflect.deleteProperty(globalThis, 'WebSocket')
+  }
+})
+
+async function admittedInventoryFixture() {
+  const f = await fixture(false, true)
+  f.push({ v: 1, t: 'browser.challenge', challenge: f.challenge })
+  await waitFor(() => f.sent.length === 2)
+  const now = Date.now()
+  f.push({
+    v: 1,
+    t: 'rtc.ready',
+    transport_id: f.challenge.transport_id,
+    issued_at: now - 1,
+    expires_at: now + 4000,
+    commands_enabled: false,
+  })
+  f.push({
+    v: 1,
+    t: 'rtc.offer',
+    transport_id: f.challenge.transport_id,
+    seq: 0,
+    p: {
+      sdp: `v=0\r\na=fingerprint:sha-256 ${Array(32).fill('AA').join(':')}\r\n`,
+    },
+  })
+  await waitFor(() => f.sent.length === 3)
+  const connector = new ConnectorIdentity(
+    generateKeyPairSync('ed25519').privateKey,
+  )
+  const nonce = () => randomBytes(32).toString('base64url')
+  const set = await assignmentSetDigest(
+    { farmId: f.scope.farmId, agentId: f.scope.agentId },
+    [f.assignment],
+  )
+  const binding = {
+    v: 2,
+    purpose: 'read-only-rtc',
+    transport_id: f.challenge.transport_id,
+    farm_id: f.scope.farmId,
+    agent_id: f.scope.agentId,
+    account_id: f.scope.accountId,
+    key_id: f.scope.keyId,
+    browser_public_key: f.scope.publicKey,
+    browser_thumbprint: f.challenge.thumbprint,
+    connector_public_key_spki: connector.publicKeySpki,
+    connector_fingerprint: connector.fingerprint,
+    credential_jti: randomUUID(),
+    origin: f.scope.origin,
+    audience: f.scope.audience,
+    browser_nonce: f.challenge.nonce,
+    connector_nonce: nonce(),
+    issued_at: now - 1,
+    expires_at: now + 4000,
+    commands_enabled: false,
+    offer_sha256: nonce(),
+    answer_sha256: nonce(),
+    browser_dtls: Array(32).fill('BB').join(':'),
+    connector_dtls: Array(32).fill('AA').join(':'),
+    assignment_count: set.count,
+    assignment_digest: set.digest,
+  }
+  f.push({ v: 1, t: 'rtc.binding', binding })
+  await waitFor(() => f.binding() !== undefined)
+  await f.binding()
+  f.push({
+    v: 1,
+    t: 'rtc.inventory-support',
+    transport_id: binding.transport_id,
+  })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const selection = {
+    assignmentId: f.assignment.assignmentId,
+    printerKey: f.assignment.printerKey,
+    serviceId: f.serviceId,
+  }
+  const digest = await expandedInventoryBindingDigest(binding)
+  const claims = {
+    v: 1,
+    purpose: 'expanded-inventory-current-role',
+    issuer: 'test-issuer',
+    key_id: 'test-key',
+    attestation_id: randomUUID(),
+    issued_at: now,
+    expires_at: now + 3000,
+    commands_enabled: false,
+    farm_role: 'operator',
+    account_id: binding.account_id,
+    browser_key_id: binding.key_id,
+    browser_thumbprint: binding.browser_thumbprint,
+    farm_id: binding.farm_id,
+    agent_id: binding.agent_id,
+    credential_jti: binding.credential_jti,
+    connector_fingerprint: binding.connector_fingerprint,
+    transport_id: binding.transport_id,
+    binding_digest: digest,
+    assignment_id: selection.assignmentId,
+    printer_key: selection.printerKey,
+    service_id: selection.serviceId,
+    observation_generation: randomUUID(),
+  }
+  const issuer = await crypto.subtle.generateKey('Ed25519', false, [
+    'sign',
+    'verify',
+  ])
+  const wire = await signExpandedInventoryAttestation(claims, issuer.privateKey)
+  const statement = {
+    v: 1,
+    purpose: 'expanded-inventory-current-service',
+    transport_id: binding.transport_id,
+    binding_digest: digest,
+    farm_id: binding.farm_id,
+    agent_id: binding.agent_id,
+    credential_jti: binding.credential_jti,
+    connector_fingerprint: binding.connector_fingerprint,
+    assignment_id: selection.assignmentId,
+    printer_key: selection.printerKey,
+    challenge_id: randomUUID(),
+    nonce: nonce(),
+    issued_at: now,
+    expires_at: now + 3000,
+    current_service_id: selection.serviceId,
+    service_epoch: randomUUID(),
+    configuration_revision: 1,
+  }
+  const control = {
+    v: 1,
+    t: 'browser.inventory-role-observation',
+    transport_id: binding.transport_id,
+    wire,
+    context: { provenance: 'connector-assertion', statement },
+  }
+  return { ...f, bindingValue: binding, selection, control }
+}
+
+test('inventory grant requires peer admission and forwards a read on the admitted peer', async () => {
+  const f = await admittedInventoryFixture()
+  try {
+    assert.equal(f.client.requestInventory(f.selection), false)
+    assert.equal(f.client.requestInventoryRead({ id: 'before' }), false)
+    f.admit(f.bindingValue)
+    f.verify()
+    await f.pending
+    assert.equal(
+      f.client.requestInventory({ ...f.selection, assignmentId: randomUUID() }),
+      false,
+    )
+    assert.equal(f.client.requestInventory(f.selection), true)
+    assert.equal(f.inventoryEligible(), false)
+    assert.deepEqual(JSON.parse(f.sent.at(-1)!), {
+      v: 1,
+      t: 'browser.inventory-request',
+      transport_id: f.bindingValue.transport_id,
+      assignment_id: f.selection.assignmentId,
+      printer_key: f.selection.printerKey,
+      service_id: f.selection.serviceId,
+    })
+    f.push(f.control)
+    await waitFor(() => f.client.inventoryGrant() !== null)
+    assert.equal(f.inventoryEligible(), true)
+    const read = {
+      v: 1,
+      t: 'spool.read',
+      farmId: f.scope.farmId,
+      agentId: f.scope.agentId,
+      assignmentId: f.selection.assignmentId,
+      printerKey: f.selection.printerKey,
+      serviceId: f.selection.serviceId,
+      requestId: randomUUID(),
+      kind: 'page',
+      search: '',
+      cursor: null,
+      limit: 2,
+    }
+    assert.equal(SpoolInventoryReadRequest.safeParse(read).success, true)
+    assert.equal(f.client.requestInventoryRead(read), true)
+    assert.deepEqual(f.reads, [read])
+    f.push({
+      v: 1,
+      t: 'rtc.inventory-unavailable',
+      transport_id: f.bindingValue.transport_id,
+      reason: 'unavailable',
+    })
+    await waitFor(() => f.client.inventoryGrant() === null)
+    assert.equal(f.inventoryEligible(), false)
+    assert.equal(f.client.requestInventoryRead(read), false)
+    assert.deepEqual(f.reads, [read])
+  } finally {
+    f.client.close()
+  }
+})
+
+test('foreign service and stale binding nonce cannot grant reads', async () => {
+  for (const mismatch of ['service', 'nonce'] as const) {
+    const f = await admittedInventoryFixture()
+    try {
+      f.admit(f.bindingValue)
+      f.verify()
+      await f.pending
+      assert.equal(f.client.requestInventory(f.selection), true)
+      const statement =
+        mismatch === 'service'
+          ? { ...f.control.context.statement, current_service_id: randomUUID() }
+          : {
+              ...f.control.context.statement,
+              binding_digest: await expandedInventoryBindingDigest({
+                ...f.bindingValue,
+                browser_nonce: randomBytes(32).toString('base64url'),
+              }),
+            }
+      f.push({ ...f.control, context: { ...f.control.context, statement } })
+      await waitFor(() => f.inventoryClosed.length > 0)
+      assert.equal(f.client.inventoryGrant(), null)
+      assert.equal(f.client.requestInventoryRead({ id: 'blocked' }), false)
+      assert.deepEqual(f.reads, [])
+    } finally {
+      f.client.close()
+    }
+  }
+})
+
+test('withdrawal during grant verification cannot restore inventory authority', async () => {
+  const f = await admittedInventoryFixture()
+  try {
+    f.admit(f.bindingValue)
+    f.verify()
+    await f.pending
+    assert.equal(f.client.requestInventory(f.selection), true)
+    f.push(f.control)
+    f.push({
+      v: 1,
+      t: 'rtc.inventory-unavailable',
+      transport_id: f.bindingValue.transport_id,
+      reason: 'unavailable',
+    })
+    await waitFor(() => f.inventoryClosed.length > 0)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(f.client.inventoryGrant(), null)
+    assert.equal(f.client.requestInventoryRead({ id: 'blocked' }), false)
+    assert.deepEqual(f.reads, [])
+  } finally {
+    f.client.close()
+  }
+})
+
+test('read forwarding correlates the exact pending request and drops a foreign assignment reply', async () => {
+  const f = await admittedInventoryFixture()
+  try {
+    f.admit(f.bindingValue)
+    f.verify()
+    await f.pending
+    assert.equal(f.client.requestInventory(f.selection), true)
+    f.push(f.control)
+    await waitFor(() => f.client.inventoryGrant() !== null)
+    const read = {
+      v: 1 as const,
+      t: 'spool.read' as const,
+      farmId: f.scope.farmId,
+      agentId: f.scope.agentId,
+      assignmentId: f.selection.assignmentId,
+      printerKey: f.selection.printerKey,
+      serviceId: f.selection.serviceId,
+      requestId: randomUUID(),
+      kind: 'page' as const,
+      search: '',
+      cursor: null,
+      limit: 2,
+    }
+    const replies: SpoolInventoryReadReply[] = []
+    f.client.onInventoryReply((reply) => {
+      replies.push(reply)
+    })
+    assert.equal(f.client.requestInventoryRead(read), true)
+    assert.equal(
+      f.client.requestInventoryRead({ ...read, requestId: randomUUID() }),
+      false,
+    )
+    const reply = {
+      v: 1 as const,
+      t: 'spool.read.result' as const,
+      farmId: read.farmId,
+      agentId: read.agentId,
+      assignmentId: read.assignmentId,
+      printerKey: read.printerKey,
+      serviceId: read.serviceId,
+      requestId: read.requestId,
+      result: {
+        kind: 'page' as const,
+        observedFrom: Date.now(),
+        observedTo: Date.now(),
+        rows: [],
+        nextCursor: null,
+      },
+    }
+    f.reply(reply)
+    assert.deepEqual(replies, [reply])
+    const next = { ...read, requestId: randomUUID() }
+    assert.equal(f.client.requestInventoryRead(next), true)
+    f.reply({ ...reply, requestId: next.requestId, assignmentId: randomUUID() })
+    assert.deepEqual(replies, [reply])
+    assert.equal(f.client.inventoryGrant(), null)
+    assert.equal(f.client.requestInventoryRead(read), false)
+  } finally {
+    f.client.close()
   }
 })

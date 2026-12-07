@@ -1,3 +1,4 @@
+import type { ReplaySelection } from '../../utils/replay-live.ts'
 import {
   computed,
   nextTick,
@@ -155,6 +156,7 @@ export function useFarmControls(
     row: FarmRow,
     signal: AbortSignal,
     observe?: (state: FarmPauseControlState) => void,
+    _selection?: ReplaySelection,
   ) {
     const current = ready.value
     if (

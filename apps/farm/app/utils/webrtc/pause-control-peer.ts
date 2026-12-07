@@ -8,10 +8,113 @@ import {
 import { z } from 'zod'
 import {
   hasSdpLine,
+  RECOVERY_CHANNEL_ANSWER_LINE,
+  RECOVERY_CHANNEL_LABEL,
+  RECOVERY_CHANNEL_OFFER_LINE,
   REFUSAL_MESSAGE_ANSWER_LINE,
   REFUSAL_MESSAGE_OFFER_LINE,
   withSdpLine,
 } from '../../../../../packages/farm-protocol/src/pause-channel.ts'
+import { createRecoveryChannelTransport } from './replay-recovery-transport.ts'
+import type {
+  RecoveryTransport,
+  VerifiedRecoveryControl,
+} from '../replay-recovery-controller'
+import { canonicalize } from '../../../../../packages/farm-protocol/src/canonical.ts'
+import {
+  decodePauseCapability,
+  decodePauseAdmissionProof,
+  SignedPauseCapabilityV1,
+} from '../../../../../packages/farm-protocol/src/pause-capability.ts'
+import {
+  encodeReplayRecoveryRequest,
+  decodeReplayRecoveryReply,
+  replayRecoveryReplyMatches,
+  type ReplayRecoveryRequest,
+  type ReplayRecoveryReply,
+  type ReplayAttemptRef,
+} from '../../../../../packages/farm-protocol/src/replay-recovery.ts'
+
+const authenticatedRecoveryPeers = new WeakMap<
+  RecoveryTransport,
+  {
+    arm(
+      request: ReplayRecoveryRequest,
+      authority: VerifiedRecoveryControl,
+    ): boolean
+    verify(
+      request: ReplayRecoveryRequest,
+      reply: ReplayRecoveryReply,
+      authority: VerifiedRecoveryControl,
+      currentAuthority: () => VerifiedRecoveryControl | null,
+    ): AuthenticatedRecoveryRead | null
+  }
+>()
+declare const authenticatedRead: unique symbol
+/** Local evidence, never a wire field or caller assertion. */
+export type AuthenticatedRecoveryRead = Readonly<{ [authenticatedRead]: true }>
+const authenticatedReads = new WeakMap<
+  AuthenticatedRecoveryRead,
+  {
+    attempt: ReplayAttemptRef
+    request: Pick<ReplayRecoveryRequest, 'request_id' | 'transport_id' | 'seq'>
+    evidence: Extract<
+      ReplayRecoveryReply,
+      { t: 'control.recovery-result' }
+    >['result']
+    current: () => boolean
+  }
+>()
+export function prepareAuthenticatedRecoveryRead(
+  transport: RecoveryTransport,
+  request: ReplayRecoveryRequest,
+  authority: VerifiedRecoveryControl,
+): boolean {
+  return (
+    authenticatedRecoveryPeers.get(transport)?.arm(request, authority) ?? false
+  )
+}
+export function verifyAuthenticatedRecoveryRead(
+  transport: RecoveryTransport,
+  request: ReplayRecoveryRequest,
+  reply: ReplayRecoveryReply,
+  authority: VerifiedRecoveryControl,
+  currentAuthority: () => VerifiedRecoveryControl | null,
+): AuthenticatedRecoveryRead | null {
+  return (
+    authenticatedRecoveryPeers
+      .get(transport)
+      ?.verify(request, reply, authority, currentAuthority) ?? null
+  )
+}
+export function authenticatedRecoveryEvidence(
+  proof: AuthenticatedRecoveryRead,
+  attempt: ReplayAttemptRef,
+  correlation: Pick<
+    ReplayRecoveryRequest,
+    'request_id' | 'transport_id' | 'seq'
+  >,
+) {
+  const value = authenticatedReads.get(proof)
+  if (
+    !value ||
+    !value.current() ||
+    canonicalize(value.attempt) !== canonicalize(attempt) ||
+    value.request.request_id !== correlation.request_id ||
+    value.request.transport_id !== correlation.transport_id ||
+    value.request.seq !== correlation.seq ||
+    value.evidence.status !== 'evidence'
+  )
+    return null
+  return structuredClone(value.evidence.evidence)
+}
+
+export function consumeAuthenticatedRecoveryRead(
+  proof: AuthenticatedRecoveryRead,
+): void {
+  authenticatedReads.delete(proof)
+}
+
 import {
   CHUNK_SIZE,
   parseOffer,
@@ -47,6 +150,7 @@ import {
   ControlSessionBinding,
   controlBindingFromDescriptions,
   controlDtlsFingerprint,
+  controlBindingHash,
   validateControlSessionBinding,
 } from '../../../../../packages/farm-protocol/src/control-session-binding.ts'
 import { MAX_PAUSE_CHANNEL_WIRE_BYTES } from '../../../../../packages/farm-protocol/src/pause-channel.ts'
@@ -121,6 +225,12 @@ export class PauseBrowserPeer {
   #fileReply: ((raw: unknown) => void) | undefined
   #fileReject: (() => void) | undefined
   #channel: RTCDataChannel | undefined
+  #recoveryChannel: RTCDataChannel | undefined
+  #recoveryTransport: RecoveryTransport | undefined
+  #recoveryOptIn = false
+  #recoveryCapability: SignedPauseCapabilityV1 | undefined
+  #recoveryAdmitted = false
+  #recoveryBindingHash: string | undefined
   #session: PauseControlSession
   #options: Options
   #expected: Promise<ControlSessionBinding | undefined>
@@ -230,6 +340,38 @@ export class PauseBrowserPeer {
       }
       this.#peer.ondatachannel = (event) => {
         const channel = event.channel
+        // The Connector-created recovery channel, accepted only after our own
+        // answer opted in. Its own close and error end only this channel.
+        if (
+          channel.label === RECOVERY_CHANNEL_LABEL &&
+          this.#recoveryOptIn &&
+          !this.#recoveryChannel &&
+          this.current() &&
+          channel.protocol === '' &&
+          channel.ordered &&
+          channel.maxPacketLifeTime === null &&
+          channel.maxRetransmits === null
+        ) {
+          this.#recoveryChannel = channel
+          let observer:
+            | ReturnType<PauseBrowserPeer['authenticateRecoveryTransport']>
+            | undefined
+          const transport = createRecoveryChannelTransport({
+            onSent: (wire) => observer?.sent(wire),
+            onReceived: (wire) => observer?.received(wire),
+            channel,
+            transportId: () => this.#binding?.transport_id ?? '',
+            available: () =>
+              this.#recoveryOptIn &&
+              this.#certificateMatched &&
+              !!this.#binding &&
+              this.current() &&
+              this.#session.diagnostics().proofsReady,
+          })
+          this.#recoveryTransport = transport
+          observer = this.authenticateRecoveryTransport(transport, channel)
+          return
+        }
         if (
           channel.label === 'file-transfer-v1' &&
           !this.#fileChannel &&
@@ -351,6 +493,15 @@ export class PauseBrowserPeer {
       this.#answer = hasSdpLine(offer, REFUSAL_MESSAGE_OFFER_LINE)
         ? withSdpLine(local.sdp, REFUSAL_MESSAGE_ANSWER_LINE)
         : local.sdp
+      // The same opted-in pair for the recovery channel. Opt-in is recorded
+      // from the transmitted answer, so a line the size limit dropped, or an
+      // offer that never carried it, leaves the channel unaccepted.
+      if (hasSdpLine(offer, RECOVERY_CHANNEL_OFFER_LINE))
+        this.#answer = withSdpLine(this.#answer, RECOVERY_CHANNEL_ANSWER_LINE)
+      this.#recoveryOptIn = hasSdpLine(
+        this.#answer,
+        RECOVERY_CHANNEL_ANSWER_LINE,
+      )
       this.start()
       return this.#answer
     } catch (error) {
@@ -386,6 +537,7 @@ export class PauseBrowserPeer {
     )
     if (!this.current() || !this.#peer) return
     this.#binding = binding
+    this.#recoveryBindingHash = await controlBindingHash(binding)
     if (!this.current()) return
     const stats = await this.#peer.getStats()
     if (!this.current()) return
@@ -416,7 +568,208 @@ export class PauseBrowserPeer {
       throw Error('Control outbound limit')
   }
   sendPhase(input: PausePhaseMessage): boolean {
-    return this.current() && this.#session.sendPhase(input)
+    if (!this.current()) return false
+    let capability: SignedPauseCapabilityV1 | undefined
+    if (input.t === 'control.capability') {
+      this.#recoveryAdmitted = false
+      this.#recoveryCapability = undefined
+      try {
+        capability = SignedPauseCapabilityV1.parse(
+          decodePauseCapability(input.wire),
+        )
+      } catch {
+        return false
+      }
+    }
+    if (input.t === 'control.admission-proof') {
+      try {
+        const challenge = decodePauseAdmissionProof(input.wire).challenge
+        const issued = this.#recoveryCapability
+        if (
+          !issued ||
+          challenge.admission_nonce !== issued.admission_nonce ||
+          challenge.control_binding_sha256 !== issued.control_binding_sha256 ||
+          challenge.transport_id !== issued.transport_id ||
+          challenge.browser_thumbprint !== issued.browser_thumbprint ||
+          challenge.account_id !== issued.account_id ||
+          challenge.origin !== issued.origin ||
+          challenge.farm_id !== issued.farm_id ||
+          challenge.agent_id !== issued.agent_id ||
+          challenge.assignment_id !== issued.assignment_id ||
+          challenge.key_id !== issued.key_id ||
+          challenge.audience !== issued.audience
+        )
+          return false
+      } catch {
+        return false
+      }
+    }
+    if (!this.#session.sendPhase(input)) return false
+    if (capability) this.#recoveryCapability = capability
+    if (input.t === 'control.admission-proof' && this.#recoveryCapability)
+      this.#recoveryAdmitted = true
+    return true
+  }
+  private authenticateRecoveryTransport(
+    transport: RecoveryTransport,
+    channel: RTCDataChannel,
+  ) {
+    const peer = this.#peer
+    const admitted = (authority: VerifiedRecoveryControl) => {
+      const capability = this.#recoveryCapability
+      const binding = this.#binding
+      const at = Date.now()
+      if (
+        !peer ||
+        peer !== this.#peer ||
+        channel !== this.#recoveryChannel ||
+        transport !== this.#recoveryTransport ||
+        !this.current() ||
+        !transport.negotiated() ||
+        !this.#certificateMatched ||
+        !this.#session.diagnostics().proofsReady ||
+        !this.#recoveryAdmitted ||
+        !capability ||
+        !binding ||
+        at < capability.issued_at ||
+        at >= capability.expires_at ||
+        at < binding.issued_at ||
+        at >= binding.expires_at
+      )
+        return false
+      const keys = [
+        'account_id',
+        'key_id',
+        'browser_thumbprint',
+        'origin',
+        'farm_id',
+        'agent_id',
+        'assignment_id',
+        'transport_id',
+        'connector_fingerprint',
+      ] as const
+      if (
+        keys.some(
+          (key) =>
+            authority[key] !== capability[key] ||
+            capability[key] !== binding[key],
+        )
+      )
+        return false
+      return (
+        capability.control_binding_sha256 === this.#recoveryBindingHash &&
+        capability.credential_jti === binding.credential_jti &&
+        capability.audience === binding.audience &&
+        canonicalize(capability.browser_public_key) ===
+          canonicalize(binding.browser_public_key) &&
+        authority.printer_key === capability.printer_key &&
+        authority.role === capability.role &&
+        authority.issued_at === capability.issued_at &&
+        authority.expires_at === capability.expires_at &&
+        canonicalize([...authority.actions].sort()) ===
+          canonicalize([...capability.actions].sort()) &&
+        authority.actions.includes('start_library_print')
+      )
+    }
+    let armed: {
+      request: ReplayRecoveryRequest
+      authority: string
+      capability: SignedPauseCapabilityV1 | undefined
+      sent: boolean
+      reply: string | null
+      deadline: number
+    } | null = null
+    let lastSeq = -1
+    const usedRequests = new Set<string>()
+    authenticatedRecoveryPeers.set(transport, {
+      arm: (request, authority) => {
+        armed = null
+        if (
+          request.t !== 'control.recovery-read' ||
+          !admitted(authority) ||
+          request.seq <= lastSeq ||
+          usedRequests.has(request.request_id) ||
+          usedRequests.size >= 8
+        )
+          return false
+        const keys = [
+          'account_id',
+          'key_id',
+          'browser_thumbprint',
+          'origin',
+          'farm_id',
+          'agent_id',
+          'assignment_id',
+          'printer_key',
+        ] as const
+        if (
+          keys.some((key) => request.attempt[key] !== authority[key]) ||
+          request.transport_id !== authority.transport_id
+        )
+          return false
+        lastSeq = request.seq
+        usedRequests.add(request.request_id)
+        armed = {
+          deadline: Date.now() + 5000,
+          request: structuredClone(request),
+          authority: canonicalize(authority),
+          capability: this.#recoveryCapability,
+          sent: false,
+          reply: null,
+        }
+        return true
+      },
+      verify: (request, reply, authority, currentAuthority) => {
+        const entry = armed
+        armed = null
+        const current = () =>
+          !!entry &&
+          Date.now() < entry.deadline &&
+          admitted(authority) &&
+          entry.capability === this.#recoveryCapability &&
+          canonicalize(currentAuthority()) === entry.authority
+        if (
+          !entry?.sent ||
+          !current() ||
+          entry.authority !== canonicalize(authority) ||
+          canonicalize(entry.request) !== canonicalize(request) ||
+          entry.reply !== canonicalize(reply) ||
+          !replayRecoveryReplyMatches(request, reply) ||
+          reply.t !== 'control.recovery-result' ||
+          reply.result.status !== 'evidence'
+        )
+          return null
+        const proof = Object.freeze({}) as AuthenticatedRecoveryRead
+        authenticatedReads.set(proof, {
+          attempt: structuredClone(request.attempt),
+          request: {
+            request_id: request.request_id,
+            transport_id: request.transport_id,
+            seq: request.seq,
+          },
+          evidence: structuredClone(reply.result),
+          current,
+        })
+        return proof
+      },
+    })
+    return {
+      sent: (wire: string) => {
+        if (armed && wire === encodeReplayRecoveryRequest(armed.request))
+          armed.sent = true
+      },
+      received: (wire: unknown) => {
+        const entry = armed
+        if (!entry?.sent) return
+        try {
+          const reply = decodeReplayRecoveryReply(wire)
+          if (replayRecoveryReplyMatches(entry.request, reply))
+            entry.reply = canonicalize(reply)
+        } catch {
+          /* Malformed frames cannot attest. */
+        }
+      },
+    }
   }
   /** Browser only command. The peer never emits a result. */
   sendCommand(command: PauseCommandMessage): boolean {
@@ -595,6 +948,17 @@ export class PauseBrowserPeer {
       channel.close()
     }
   }
+  /**
+   * The recovery transport of the current mutually opted-in peer, or
+   * `undefined` when there is no accepted channel. Returning it grants nothing:
+   * every request still carries the parent's fresh verified control facts.
+   */
+  recoveryTransport(): RecoveryTransport | undefined {
+    const transport = this.#recoveryTransport
+    if (!this.current() || !transport || !transport.negotiated())
+      return undefined
+    return transport
+  }
   close(reason = 'closed'): void {
     if (this.#terminal) return
     this.#terminal = reason.slice(0, 64) || 'closed'
@@ -612,6 +976,14 @@ export class PauseBrowserPeer {
           this.#channel.onerror = null
         }
       },
+      () => {
+        if (this.#recoveryChannel) {
+          this.#recoveryChannel.onmessage = null
+          this.#recoveryChannel.onclose = null
+          this.#recoveryChannel.onerror = null
+        }
+      },
+      () => this.#recoveryChannel?.close(),
       () => this.#fileChannel?.close(),
       () => this.#channel?.close(),
       () => {

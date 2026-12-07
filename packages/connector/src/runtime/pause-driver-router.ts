@@ -487,7 +487,7 @@ export function createPauseDriverRouter(config: {
       }
       return controls(binding)
     },
-    async prepare({ binding, signal, observeRun }: PrepareInput) {
+    async prepare({ binding, signal, observeRun, guarded }: PrepareInput) {
       if (
         !readPrinterBinding(binding) ||
         (readBambuPrinterBinding(binding) !== null &&
@@ -538,6 +538,7 @@ export function createPauseDriverRouter(config: {
                               : openFixedMoonrakerPause
         )({
           binding,
+          guarded: guarded === true,
           fetch: config.kobraLinkFetch,
           ...(config.connectKobraX ? { connect: config.connectKobraX } : {}),
           allowedOrigins: config.allowedOrigins,
@@ -582,6 +583,44 @@ export function createPauseDriverRouter(config: {
       )
         throw new Error('Pause attempt retired')
       return { connectionGeneration: generation }
+    },
+    guardedExecute(action, args, input) {
+      const attempt = attempts.get(input.binding)
+      if (!attempt)
+        return Promise.reject(new Error('No prepared pause attempt'))
+      const execute = attempt.driver.driver.guardedExecute
+      const advertised = controls(input.binding).includes(action) && !!execute
+      if (
+        !advertised ||
+        !controlWithinLimits(action, args, config.controlLimits)
+      )
+        return Promise.reject(
+          new DriverRefusalError(
+            advertised ? 'invalid-command' : 'unsupported-action',
+            'Control action unavailable',
+          ),
+        )
+      // Preserve the family's prepared synchronous handoff and transport ownership.
+      return execute!.call(attempt.driver.driver, action, args, input)
+    },
+    guardedPauseOnce(input) {
+      const attempt = attempts.get(input.binding)
+      if (!attempt)
+        return Promise.reject(new Error('No prepared pause attempt'))
+      const pause = attempt.driver.driver.guardedPauseOnce
+      const action = input.action ?? 'pause'
+      const advertised = controls(input.binding).includes(action) && !!pause
+      if (
+        !advertised ||
+        !controlWithinLimits(action, input.args ?? {}, config.controlLimits)
+      )
+        return Promise.reject(
+          new DriverRefusalError(
+            advertised ? 'invalid-command' : 'unsupported-action',
+            'Control action unavailable',
+          ),
+        )
+      return pause!.call(attempt.driver.driver, input)
     },
     execute(
       action: ExtendedControlAction,

@@ -25,6 +25,7 @@ import { createKobraXCollection } from './kobra-x-collection.ts'
 import type { KobraXBinding } from '../config/kobra-x.ts'
 import { createBambuRuntimeSubscription } from '../bambu/runtime.ts'
 import type { createBambuTransport } from '../bambu/transport.ts'
+import type { RfidReportObservation } from './rfid-offer-provider.ts'
 import type {
   RawPrinterObservation,
   RawPrinterUnavailable,
@@ -177,9 +178,27 @@ export async function collectIntoQueue(input: {
     onCapabilitiesChange?: () => void
   }
   onInventory?: (snapshot: SpoolmanSnapshot) => void
+  /**
+   * Trusted accessor for the collector-owned Spoolman provider. It reports the
+   * single live provider instance when collection starts and `null` when this
+   * collection ends, so a consumer can never observe a stale or duplicated
+   * provider. Read-only: the receiver must not close, replace or re-create it.
+   */
+  onSpoolmanProvider?: (
+    provider: ReturnType<typeof createSpoolmanProvider> | null,
+  ) => void
   onPrinterState?: (printer: PrinterState) => void
   onRawObservation?: (observation: RawPrinterObservation) => void
   onRawUnavailable?: (event: RawPrinterUnavailable) => void
+  /**
+   * The literal RFID evidence of one manufacturer report, as that report
+   * itself carried it and before any merge with previously known slots.
+   * Printer-keyed only: this collector asserts no assignment, agent, farm,
+   * service, role or grant authority, and never re-reports a cached slot.
+   */
+  onRfidObservation?: (value: RfidReportObservation) => void
+  /** Retires every observation of a printer epoch that ended. */
+  onRfidUnavailable?: (value: { printerKey: string; epoch: number }) => void
   /** Links a finished job to the library version that was started on this printer (#385). */
   libraryLinks?: Pick<LibraryJobLinks, 'attach'>
   queue: TelemetryQueue
@@ -395,6 +414,7 @@ export async function collectIntoQueue(input: {
         },
       })
       subscriptions.push({ done: provider.done.catch(fail) })
+      input.onSpoolmanProvider?.(provider)
     }
     for (const assignment of config.printers) {
       if (signal.aborted) break
@@ -868,9 +888,14 @@ export async function collectIntoQueue(input: {
           ...(input.bambuTransport ? { transport: input.bambuTransport } : {}),
           onEvent(event) {
             if (event.kind === 'unavailable') {
+              const ended = epoch++
               input.onRawUnavailable?.({
                 printerKey: binding.printerKey,
-                epoch: epoch++,
+                epoch: ended,
+              })
+              input.onRfidUnavailable?.({
+                printerKey: binding.printerKey,
+                epoch: ended,
               })
               onEvent({
                 kind: 'unavailable',
@@ -891,6 +916,19 @@ export async function collectIntoQueue(input: {
                 bambu: event.source.fieldObservedAtMonoMs,
               },
             })
+            if (event.rfidReport)
+              input.onRfidObservation?.({
+                printerKey: binding.printerKey,
+                epoch,
+                observedAt: event.printer.observedAt,
+                observedAtMonoMs: event.rfidReport.observedAtMonoMs,
+                printerValidUntilMonoMs: event.rfidReport.validUntilMonoMs,
+                materials: event.rfidReport.materials,
+                // Bambu printers are not Moonraker-managed and report no
+                // explicit Spoolman spool; the collector guesses neither.
+                moonrakerManaged: false,
+                explicitSpoolId: null,
+              })
             onEvent(event)
           },
         })
@@ -1155,6 +1193,9 @@ export async function collectIntoQueue(input: {
     fail(error)
   } finally {
     controller.abort()
+    // The collector-owned provider is invalid from here on; report it before
+    // any consumer can keep a handle to a finished collection.
+    input.onSpoolmanProvider?.(null)
     for (const refresh of input.moonrakerCollectionRefresh?.values() ?? [])
       delete refresh.request
     await Promise.all(materialReads)

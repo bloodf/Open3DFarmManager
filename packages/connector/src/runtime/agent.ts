@@ -26,6 +26,7 @@ import {
   encodeApiEnvelopeResultFrame,
 } from '../../../farm-protocol/src/api-envelope.ts'
 import { encodeSignallingClientFrame } from '../../../farm-protocol/src/signalling-socket.ts'
+import { z } from 'zod'
 import {
   CLIENT_WRITE_LIMIT,
   type SocketPort,
@@ -48,7 +49,23 @@ import type { TrustedKeyAuthority } from '../auth/trusted-key-store.ts'
 import type { ExtendedControlAction } from '../../../farm-protocol/src/control-actions.ts'
 import { openLocalStatus } from '../status/local.ts'
 import type { SpoolmanSnapshot } from './spoolman-provider.ts'
+import type { createSpoolmanProvider } from './spoolman-provider.ts'
 import { loadExistingIdentity } from '../identity/store.ts'
+import { readDurableRevision } from '../provisioning/revision.ts'
+import { createInventoryPurposeKeySource } from '../webrtc/inventory-purpose-key-source.ts'
+import { createInventoryServiceResponder } from '../webrtc/inventory-service-responder.ts'
+import { createConnectorInventoryMount } from '../webrtc/inventory-mount.ts'
+import type { ExpandedInventoryServiceStatement } from '../../../farm-protocol/src/expanded-inventory-service.ts'
+import {
+  createInventoryServiceObservationSource,
+  type InventoryServiceRuntime,
+} from './inventory-service-observation.ts'
+import {
+  createRfidObservationProducer,
+  createRfidOfferProvider,
+  type RfidReportObservation,
+} from './rfid-offer-provider.ts'
+import { EXPANDED_INVENTORY_PURPOSE } from '../../../farm-protocol/src/expanded-inventory-attestation.ts'
 import { readCredentialEnvelope } from '../config/credential.ts'
 import { readAgentRuntimeConfig } from '../config/runtime.ts'
 import { openScopedTelemetryQueue } from './queue-scope.ts'
@@ -174,6 +191,43 @@ function untilAbort(signal: AbortSignal): Promise<void> {
     if (signal.aborted) resolve()
     else signal.addEventListener('abort', () => resolve(), { once: true })
   })
+}
+
+/**
+ * Explicit operator opt-in for the expanded inventory read purpose.
+ *
+ * Absent, or `enabled` not literally true, means no purpose pin, no responder
+ * context, no channel and no inventory read. This is the only activation path:
+ * no capability hint, no legacy key set, no browser field and no public
+ * metadata can substitute for it, and nothing here enables a default.
+ */
+const ExpandedInventoryPurposeConfig = z.strictObject({
+  enabled: z.literal(true),
+  metadataPath: z.string().min(1).max(256),
+  timeoutMs: z.number().int().min(1).max(10_000).optional(),
+  enrollment: z.strictObject({
+    origin: z.string().min(1).max(256),
+    issuer: z.string().min(1).max(128),
+    revision: z.number().int().nonnegative(),
+    expiresAt: z.number().int().nonnegative(),
+  }),
+  configuration: z.strictObject({
+    issuer: z.string().min(1).max(128),
+    key_id: z.string().min(1).max(128),
+    revision: z.number().int().nonnegative(),
+    expiresAt: z.number().int().nonnegative(),
+    ttlMs: z.number().int().positive().max(60_000),
+  }),
+  bindingExpiresAt: z.number().int().nonnegative(),
+})
+
+function createExpandedInventoryPurpose(
+  input: unknown,
+): z.infer<typeof ExpandedInventoryPurposeConfig> | null {
+  if (input === undefined || input === null) return null
+  const parsed = ExpandedInventoryPurposeConfig.safeParse(input)
+  // An invalid or incomplete section carries no authority and starts nothing.
+  return parsed.success ? parsed.data : null
 }
 
 /**
@@ -559,6 +613,25 @@ async function runConnectorAgentOnce(
   let spoolMembership:
     | ReturnType<typeof import('./api-query.ts').createSpoolMembershipReader>
     | undefined
+  // Connector-local RFID observation producer. Inert: it turns fresh
+  // manufacturer evidence into local proposals for the exact authenticated
+  // scope and current service, and transports or grants nothing.
+  let rfidServiceSource:
+    ReturnType<typeof createInventoryServiceObservationSource> | undefined
+  let rfidSession:
+    | {
+        provider: ReturnType<typeof createRfidOfferProvider>
+        producer: ReturnType<typeof createRfidObservationProducer>
+        source: ReturnType<typeof createSpoolmanProvider>
+        serviceId: string
+      }
+    | undefined
+  let rfidCompose = 0
+  function withdrawRfid() {
+    rfidCompose++
+    rfidSession?.provider.close()
+    rfidSession = undefined
+  }
   try {
     // One startup probe of the native RTC module. Without it the agent keeps
     // collecting and reporting but offers no browser RTC session.
@@ -817,6 +890,10 @@ async function runConnectorAgentOnce(
         typeof import('./pause-control.ts').runPauseControl
       >[0]['apiHandlers']
     > = new Map()
+    // Collector-owned provider handle for the expanded inventory mount. It is
+    // reported by the single live collection and cleared when that ends.
+    let inventoryProvider: ReturnType<typeof createSpoolmanProvider> | null =
+      null
     if (
       config.signalling &&
       lookupId &&
@@ -835,6 +912,70 @@ async function runConnectorAgentOnce(
       } = await import('./api-query.ts')
       const signalling = config.signalling
       spoolMembership = createSpoolMembershipReader()
+      const inventoryPurpose = createExpandedInventoryPurpose(
+        config.expandedInventory,
+      )
+      const inventorySource = inventoryPurpose
+        ? createInventoryPurposeKeySource({
+            metadataPath: inventoryPurpose.metadataPath,
+            ...(inventoryPurpose.timeoutMs === undefined
+              ? {}
+              : { timeoutMs: inventoryPurpose.timeoutMs }),
+          })
+        : undefined
+      if (inventorySource && inventoryPurpose)
+        inventorySource.update({
+          enrollment: {
+            authenticated: true,
+            enabled: true,
+            origin: inventoryPurpose.enrollment.origin,
+            issuer: inventoryPurpose.enrollment.issuer,
+            revision: inventoryPurpose.enrollment.revision,
+            expiresAt: inventoryPurpose.enrollment.expiresAt,
+          },
+          configuration: {
+            enabled: true,
+            purpose: EXPANDED_INVENTORY_PURPOSE,
+            issuer: inventoryPurpose.configuration.issuer,
+            key_id: inventoryPurpose.configuration.key_id,
+            revision: inventoryPurpose.configuration.revision,
+            expiresAt: inventoryPurpose.configuration.expiresAt,
+            ttlMs: inventoryPurpose.configuration.ttlMs,
+          },
+          bindingExpiresAt: inventoryPurpose.bindingExpiresAt,
+        })
+      let inventoryRuntime: InventoryServiceRuntime | null = null
+      const inventoryObservation = createInventoryServiceObservationSource({
+        scope: { farmId: credential.farm_id, agentId: credential.agent_id },
+        currentRuntime: () => {
+          const revision = readDurableRevision(input.dataDirectory)
+          if (!inventoryProvider || revision === null) {
+            inventoryRuntime = null
+          } else if (
+            inventoryRuntime?.provider !== inventoryProvider ||
+            inventoryRuntime.configurationRevision !== revision
+          ) {
+            inventoryRuntime = {
+              farmId: credential.farm_id,
+              agentId: credential.agent_id,
+              configurationRevision: revision,
+              collection: { spoolman: config.collection.spoolman },
+              assignments: config.assignments,
+              provider: inventoryProvider,
+            }
+          }
+          return inventoryRuntime
+        },
+        readDurableRevision: () => readDurableRevision(input.dataDirectory),
+      })
+      rfidServiceSource = inventoryObservation
+      const inventoryClock = {
+        sample: () => ({ wall: Date.now(), monotonic: performance.now() }),
+      }
+      const inventoryResponder = createInventoryServiceResponder({
+        source: inventoryObservation,
+        clock: inventoryClock,
+      })
       const readApiQuery = createApiQueryReader(
         config,
         input.dataDirectory,
@@ -852,6 +993,15 @@ async function runConnectorAgentOnce(
           onReconnect: () => logger.info('reconnect'),
           createSession(onTerminal, onAdmitted) {
             const inbox = new AbortController()
+            const inventory = inventorySource
+              ? createConnectorInventoryMount({
+                  responder: inventoryResponder,
+                  keys: inventorySource,
+                  source: inventoryObservation,
+                  provider: () => inventoryProvider,
+                  clock: inventoryClock,
+                })
+              : undefined
             let pendingQueries = 0
             let socket: SocketPort | undefined
             let detachJobReports: (() => void) | undefined
@@ -874,11 +1024,18 @@ async function runConnectorAgentOnce(
               {
                 genuineStatus: { assignmentRefs: refs, detailSourceFor },
                 ...(cameraMedia ? { cameraMedia } : {}),
-                async socketFactory() {
+                ...(inventory
+                  ? {
+                      inventory: inventory.adapter,
+                      inventoryMount: inventory.mount,
+                    }
+                  : {}),
+                async socketFactory(attempt) {
                   socket = await connectorSocket(
                     signalling.endpoint,
                     undefined,
                     true,
+                    attempt.protocol,
                   )
                   return socket
                 },
@@ -998,12 +1155,49 @@ async function runConnectorAgentOnce(
                 },
                 onAuthorityRevoked(serverSeq) {
                   closeInbox()
+                  inventory?.close()
                   offline?.revoke(serverSeq)
                 },
-                onVerifiedAdmission: () =>
-                  diagnostic({ kind: 'readonly-admitted' }),
+                onVerifiedAdmission: (admission) => {
+                  diagnostic({ kind: 'readonly-admitted' })
+                  if (!inventory || admission.binding.v !== 2) return
+                  const sampled = inventoryClock.sample()
+                  inventory.admit({
+                    binding: admission.binding,
+                    assignments: refs,
+                    enrollment: {
+                      farmId: credential.farm_id,
+                      agentId: credential.agent_id,
+                      credentialJti: lookupId,
+                      fingerprint: identity.fingerprint,
+                      publicKeySpki: identity.publicKeySpki,
+                      expiresAt: credential.expires_at,
+                    },
+                    deadline: {
+                      wall: Math.max(
+                        0,
+                        Math.round(
+                          sampled.wall +
+                            (admission.deadlineMonoMs - sampled.monotonic),
+                        ),
+                      ),
+                      monotonic: admission.deadlineMonoMs,
+                    },
+                    // Purpose-bound: it signs only current-service statements
+                    // for this enrolled agent and fingerprint, and never hands
+                    // out key material.
+                    signServiceStatement: (
+                      statement: Readonly<ExpandedInventoryServiceStatement>,
+                    ) =>
+                      identity.signExpandedInventoryServiceProof({
+                        statement,
+                        expectedAgentId: credential.agent_id,
+                      }),
+                  })
+                },
                 onTerminal(reason) {
                   closeInbox()
+                  inventory?.close()
                   try {
                     diagnostic({
                       kind: 'readonly-terminal',
@@ -1042,7 +1236,9 @@ async function runConnectorAgentOnce(
               dispose: (ms) => client.dispose(ms),
             }
           },
-        }).catch(fail),
+        })
+          .finally(() => inventorySource?.close())
+          .catch(fail),
       )
     }
     // Credential renewal: a persisted, server-confirmed successor restarts the
@@ -1267,6 +1463,88 @@ async function runConnectorAgentOnce(
         }
       }
     }
+    // Exact authenticated scope: only this farm's assignments of this agent.
+    const rfidRefs = config.assignments
+      .filter(
+        (assignment) =>
+          assignment.farm_id === credential.farm_id &&
+          assignment.agent_id === credential.agent_id,
+      )
+      .map((assignment) => ({
+        assignmentId: assignment.assignment_id,
+        agentId: assignment.agent_id,
+        printerKey: assignment.printer_key,
+      }))
+    /**
+     * One fresh manufacturer report of one printer. The service observation of
+     * that exact assignment must be current before and after composing, and a
+     * changed provider, service or scope withdraws the local proposals instead
+     * of carrying them over. Nothing here transports rows or grants access.
+     */
+    async function rfidReport(value: RfidReportObservation) {
+      const source = inventoryProvider
+      const serviceSource = rfidServiceSource
+      const ref = rfidRefs.find((item) => item.printerKey === value.printerKey)
+      if (!source || !serviceSource || !ref || signal.aborted) return
+      const token = ++rfidCompose
+      // A newer report or an outside withdrawal owns the state from here on.
+      const superseded = () => token !== rfidCompose
+      const service = await serviceSource.current({
+        assignmentId: ref.assignmentId,
+        printerKey: ref.printerKey,
+      })
+      if (!service) return
+      const live = async () =>
+        !signal.aborted &&
+        !superseded() &&
+        inventoryProvider === source &&
+        rfidServiceSource === serviceSource &&
+        (await service.isCurrent())
+      if (!(await live())) {
+        if (!superseded()) withdrawRfid()
+        return
+      }
+      if (
+        !rfidSession ||
+        rfidSession.source !== source ||
+        rfidSession.serviceId !== service.serviceId
+      ) {
+        const previous = rfidSession
+        rfidSession = undefined
+        previous?.provider.close()
+        let provider: ReturnType<typeof createRfidOfferProvider>
+        try {
+          provider = createRfidOfferProvider({
+            farmId: credential.farm_id,
+            serviceId: service.serviceId,
+            source,
+            assignmentRefs: rfidRefs,
+            signal,
+          })
+        } catch {
+          // An unadmittable scope is refused, never faked.
+          return
+        }
+        if (superseded() || !(await live())) {
+          provider.close()
+          return
+        }
+        rfidSession = {
+          provider,
+          producer: createRfidObservationProducer({
+            refs: rfidRefs,
+            callbacks: provider.callbacks(),
+          }),
+          source,
+          serviceId: service.serviceId,
+        }
+      }
+      if (!(await live())) {
+        if (!superseded()) withdrawRfid()
+        return
+      }
+      rfidSession?.producer.report(value)
+    }
     tasks.push(
       collectIntoQueue({
         config: config.collection,
@@ -1287,6 +1565,18 @@ async function runConnectorAgentOnce(
             }
           : {}),
         apiJobs,
+        onSpoolmanProvider(provider) {
+          // Same collector-owned provider; it is reported invalid the moment
+          // this collection ends, so no reader can keep a stale handle.
+          if (inventoryProvider !== provider) withdrawRfid()
+          inventoryProvider = provider
+        },
+        onRfidObservation(value) {
+          void rfidReport(value).catch(() => {})
+        },
+        onRfidUnavailable(value) {
+          rfidSession?.producer.unavailable(value.printerKey, value.epoch)
+        },
         onPrinterState(printer) {
           if (printer.speedModes === undefined)
             printerSpeedModes.delete(printer.printerKey)
@@ -1366,6 +1656,7 @@ async function runConnectorAgentOnce(
     fail(error)
   } finally {
     controller.abort()
+    withdrawRfid()
     try {
       await localStatus?.close()
     } catch (error) {

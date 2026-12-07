@@ -168,3 +168,23 @@ describe('session handshake failure', () => {
     expect(connect).toHaveBeenCalledOnce()
   })
 })
+
+it('passes the selected browser identities and plate to the connection', async () => {
+  const connect = vi.fn(async () => session())
+  const selection = {
+    itemId: 'item-1',
+    versionId: 'version-1',
+    sha256: args.sha256,
+    plate: 2,
+  }
+  expect(
+    await replayWithFreshAvailability({
+      isLive: always,
+      current: always,
+      connect,
+      args,
+      selection,
+    }),
+  ).toEqual({ outcome: 'applied' })
+  expect(connect).toHaveBeenCalledWith(expect.any(Function), selection)
+})

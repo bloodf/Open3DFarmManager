@@ -91,11 +91,20 @@ export function liveReplayIndex(
   return index
 }
 
+/** Browser-only correlation for a selected library version. */
+export type ReplaySelection = {
+  itemId?: string
+  versionId?: string
+  sha256: string
+  plate: number | null
+}
+
 export type ReplaySend = ((
   printerKey: string,
   args: LibraryPrintArgs,
   selectionCurrent?: () => boolean,
   versionId?: string,
+  itemId?: string,
 ) => Promise<ReplayResult>) & {
   /** Opens and closes a session with the printer; never sends a command. */
   reconnect?: (printerKey: string) => Promise<boolean>

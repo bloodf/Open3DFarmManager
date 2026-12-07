@@ -43,6 +43,16 @@ import {
   CAMERA_CHANNEL_LABEL,
   type BrowserCameraHooks,
 } from './camera-media.ts'
+import {
+  EXPANDED_INVENTORY_ACCEPT_WIRE,
+  EXPANDED_INVENTORY_CHANNEL_LABEL,
+  EXPANDED_INVENTORY_CHANNEL_PROTOCOL,
+} from '../../../../../packages/farm-protocol/src/expanded-inventory-negotiation.ts'
+import {
+  SpoolInventoryReadRequest,
+  parseSpoolInventoryReadReply,
+  type SpoolInventoryReadReply,
+} from '../../../../../packages/farm-protocol/src/spool-inventory-read.ts'
 
 export type FixtureOnlyVideoHooks = Readonly<{
   onTrack: (
@@ -69,7 +79,30 @@ type Options = {
   expectedAgentId: string
   /** Supplied by trusted signalling/test context, never a peer proof frame. */
   admittedBinding: Promise<unknown>
+  /** Expanded inventory read client. Absent refuses the channel without ending the session. */
+  inventory?: BrowserInventoryMount
 }
+
+/**
+ * Browser-owned mount for the expanded inventory read channel.
+ *
+ * Every field is trusted local state established for this exact transport. The
+ * channel label, the DCEP protocol and the acceptance literal prove parser
+ * compatibility only: none of them can populate a role, a service, an issuer
+ * pin, a binding or any authority, and a previous channel's acceptance is never
+ * reused because each channel is checked from its own reported protocol.
+ */
+export type BrowserInventoryMount = Readonly<{
+  /** Current authenticated observation for this exact transport. */
+  eligible: () => boolean
+  /** Optional bounded wait for the current authenticated carrier, never support/ACK. */
+  waitForGrant?: () => Promise<boolean>
+  /** The opaque authenticated observation wire, sent once after acceptance. */
+  attestation: () => unknown
+  onReply: (reply: SpoolInventoryReadReply) => void
+  /** The page must drop cached rows, cursors and review evidence immediately. */
+  onClose: (reason: string) => void
+}>
 /** Real P256 primitive fixture, not0013 browser-registry enrollment acceptance. */
 export class ReadonlyBrowserPeer {
   #peer: RTCPeerConnection
@@ -98,6 +131,10 @@ export class ReadonlyBrowserPeer {
   #resolveGathered: () => void = () => {}
   #camera: BrowserCameraHooks | undefined
   #cameraChannel = false
+  #inventory: RTCDataChannel | undefined
+  #inventoryReady = false
+  #inventoryReason: string | undefined
+  #inventoryReplies = 0
   #authDeadline = performance.now() + 8000
   #lifetimeDeadline = performance.now() + 30000
   #queryTimer: ReturnType<typeof setInterval> | undefined
@@ -342,6 +379,11 @@ export class ReadonlyBrowserPeer {
           }
           this.#session.receiveApplication(data)
         }
+      } else if (channel.label === EXPANDED_INVENTORY_CHANNEL_LABEL) {
+        // Known expanded label: a refusal here ends expanded state only and
+        // never the base read session. Unknown labels stay fatal below.
+        this.acceptInventoryChannel(channel)
+        return
       } else if (
         channel.label === CAMERA_CHANNEL_LABEL &&
         !this.#cameraChannel
@@ -367,6 +409,137 @@ export class ReadonlyBrowserPeer {
     this.#peer.onnegotiationneeded = () => {
       if (this.#answer) this.close('renegotiation-forbidden')
     }
+  }
+  private acceptInventoryChannel(channel: RTCDataChannel) {
+    const mount = this.#options.inventory
+    if (
+      !mount ||
+      this.#inventory ||
+      this.#terminal ||
+      channel.protocol !== EXPANDED_INVENTORY_CHANNEL_PROTOCOL ||
+      this.#session?.snapshot().state !== 'verified' ||
+      !this.current() ||
+      (!mount.eligible() && !mount.waitForGrant)
+    ) {
+      this.refuseInventory(channel, 'inventory-refused')
+      return
+    }
+    this.#inventory = channel
+    channel.onmessage = (event) => this.receiveInventoryReply(mount, event.data)
+    channel.onclose = () => this.closeInventory('inventory-closed')
+    channel.onerror = () => this.closeInventory('inventory-error')
+    const start = () => {
+      if (mount.eligible() || !mount.waitForGrant)
+        this.openInventory(mount, channel)
+      else
+        void mount
+          .waitForGrant()
+          .then((ready) => {
+            if (this.#inventory !== channel || this.#terminal) return
+            if (ready) this.openInventory(mount, channel)
+            else this.closeInventory('inventory-unavailable')
+          })
+          .catch(() => {
+            if (this.#inventory === channel && !this.#terminal)
+              this.closeInventory('inventory-unavailable')
+          })
+    }
+    if (channel.readyState === 'open') start()
+    else channel.onopen = start
+  }
+  private openInventory(mount: BrowserInventoryMount, channel: RTCDataChannel) {
+    if (this.#inventory !== channel || this.#terminal) {
+      this.closeInventory('inventory-unavailable')
+      return
+    }
+    if (!this.current() || !mount.eligible()) {
+      this.closeInventory('inventory-refused')
+      return
+    }
+    const attestation = mount.attestation()
+    if (typeof attestation !== 'string' || attestation.length === 0) {
+      this.closeInventory('inventory-observation')
+      return
+    }
+    if (channel.readyState !== 'open') {
+      this.closeInventory('inventory-unavailable')
+      return
+    }
+    try {
+      // Compatibility acceptance only: it conveys no role, service or authority.
+      channel.send(EXPANDED_INVENTORY_ACCEPT_WIRE)
+      channel.send(attestation)
+    } catch {
+      this.closeInventory('inventory-send')
+      return
+    }
+    this.#inventoryReady = true
+  }
+  private receiveInventoryReply(mount: BrowserInventoryMount, data: unknown) {
+    if (!this.#inventoryReady || typeof data !== 'string' || !this.current()) {
+      this.closeInventory('inventory-frame')
+      return
+    }
+    const reply = parseSpoolInventoryReadReply(data)
+    if (!reply) {
+      this.closeInventory('inventory-frame')
+      return
+    }
+    this.#inventoryReplies = Math.min(1024, this.#inventoryReplies + 1)
+    mount.onReply(reply)
+  }
+  /** Sends one bounded read request. Only the server-validated schema is sent. */
+  requestInventoryRead(request: unknown): boolean {
+    const channel = this.#inventory
+    if (
+      !channel ||
+      !this.#inventoryReady ||
+      !this.current() ||
+      channel.readyState !== 'open'
+    )
+      return false
+    const parsed = SpoolInventoryReadRequest.safeParse(request)
+    if (!parsed.success) return false
+    try {
+      channel.send(JSON.stringify(parsed.data))
+    } catch {
+      this.closeInventory('inventory-send')
+      return false
+    }
+    return true
+  }
+  private refuseInventory(channel: RTCDataChannel, reason: string) {
+    channel.onmessage = null
+    channel.onclose = null
+    channel.onerror = null
+    channel.onopen = null
+    try {
+      channel.close()
+    } catch {
+      // A refused close grants nothing; expanded state is already unusable.
+    }
+    this.#options.inventory?.onClose(reason)
+  }
+  /** Drops every cached reply and tells the page to drop rows, cursors and review. */
+  closeInventory(reason: string) {
+    const channel = this.#inventory
+    const had = channel !== undefined || this.#inventoryReady
+    this.#inventory = undefined
+    this.#inventoryReady = false
+    this.#inventoryReplies = 0
+    this.#inventoryReason = reason.slice(0, 64) || 'inventory-closed'
+    if (channel) {
+      channel.onmessage = null
+      channel.onclose = null
+      channel.onerror = null
+      channel.onopen = null
+      try {
+        channel.close()
+      } catch {
+        // The base session already treats a refused close as terminal transport.
+      }
+    }
+    if (had || this.#options.inventory) this.#options.inventory?.onClose(reason)
   }
   private acceptRfidOffers() {
     const channel = this.#application
@@ -671,6 +844,7 @@ export class ReadonlyBrowserPeer {
     clearInterval(this.#queryTimer)
     this.#inbox.close(reason)
     this.#session?.close(reason)
+    this.closeInventory('peer-closed')
     if (this.#proof) this.#proof.onmessage = null
     if (this.#application) this.#application.onmessage = null
     this.#peer.onsignalingstatechange = null
@@ -706,6 +880,10 @@ export class ReadonlyBrowserPeer {
       receivedProofs: Math.min(1024, this.#receivedProofs),
       terminal: this.#terminal !== undefined,
       readOnly: true as const,
+      inventoryChannel: this.#inventory !== undefined,
+      inventoryReady: this.#inventoryReady,
+      inventoryReplies: this.#inventoryReplies,
+      inventoryReason: this.#inventoryReason,
     })
   }
   snapshot() {

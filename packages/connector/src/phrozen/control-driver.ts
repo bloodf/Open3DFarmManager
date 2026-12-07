@@ -50,6 +50,17 @@ export function openFixedPhrozenControl(input: {
     throw new Error('Phrozen control unavailable')
   const controller = new AbortController()
   let adapter: Awaited<ReturnType<typeof openPhrozenSession>> | undefined
+  let opening: Promise<void> | undefined
+  let guardedAttempt = false
+  const children = new Set<Promise<unknown>>()
+  function track<T>(work: Promise<T>): Promise<T> {
+    children.add(work)
+    void work.then(
+      () => children.delete(work),
+      () => children.delete(work),
+    )
+    return work
+  }
   let latest: ControlObservation | undefined
   /** The job seen at preparation: the only one a command may act on. */
   let taskId = ''
@@ -162,7 +173,68 @@ export function openFixedPhrozenControl(input: {
     return { acknowledged: true }
   }
 
+  async function prepareSend(
+    next: ExtendedControlAction,
+    request: Parameters<NonNullable<PauseDriver['guardedExecute']>>[2],
+  ) {
+    const signal = request.signal
+    if (next !== 'cancel')
+      throw new DriverRefusalError(
+        'unsupported-action',
+        'Phrozen guarded action unavailable',
+      )
+    if (
+      attempted ||
+      stopped ||
+      !prepared ||
+      request.binding !== input.binding ||
+      signal.aborted
+    )
+      throw new DriverRefusalError('state', 'Phrozen control unavailable')
+    const { model, firmware } = adapter!.identity
+    if (!phrozenWriteQualified(model, firmware, input.phrozenQualifiedWrites))
+      throw new DriverRefusalError(
+        'unsupported-action',
+        'Phrozen writes are not qualified',
+      )
+    attempted = true
+    guardedAttempt = true
+    const abort = () => stop()
+    signal.addEventListener('abort', abort, { once: true })
+    controller.signal.addEventListener(
+      'abort',
+      () => signal.removeEventListener('abort', abort),
+      { once: true },
+    )
+    const operation = await track(adapter!.prepareStop(taskId))
+    const acknowledgement = track(operation.waitForAcknowledgement())
+    return Object.freeze({
+      send() {
+        operation.send()
+        sentMono = input.clock.monotonicNow()
+        action = 'cancel'
+        return undefined
+      },
+      waitForAcknowledgement() {
+        return track(
+          (async () => {
+            const result = await acknowledgement
+            if (result.outcome !== 'confirmed')
+              throw new Error(
+                `Phrozen cancel ${result.outcome}: ${result.reason}`,
+              )
+            await refresh()
+            return { acknowledged: true }
+          })(),
+        )
+      },
+    })
+  }
+
   const driver: PauseDriver = {
+    guardedExecute: (next, _args, request) => prepareSend(next, request),
+    guardedPauseOnce: (request) =>
+      prepareSend(request.action ?? 'pause', request),
     execute: (next, _values, request) => send(next, request),
     pauseOnce: (request) => send(request.action ?? 'pause', request),
     async waitForPaused(request) {
@@ -185,17 +257,26 @@ export function openFixedPhrozenControl(input: {
   }
   return {
     driver,
-    async prepare() {
-      if (stopped || prepared) throw failure()
-      adapter = await openPhrozenSession(input.binding, {
-        signal: controller.signal,
-      })
-      taskId = (await refresh()).taskId
-      prepared = true
-      schedule()
+    prepare() {
+      return (opening = track(
+        (async () => {
+          if (stopped || prepared) throw failure()
+          adapter = await openPhrozenSession(input.binding, {
+            signal: controller.signal,
+          })
+          taskId = (await refresh()).taskId
+          prepared = true
+          schedule()
+        })(),
+      ))
     },
     async close() {
       stop()
+      await opening?.catch(() => {})
+      await adapter?.close()
+      await reading
+      await Promise.allSettled([...children])
+      if (guardedAttempt && !adapter) throw failure()
     },
   }
 }

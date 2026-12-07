@@ -5,7 +5,19 @@ import {
   createPauseCommandClient,
   type PauseCommandIssuer,
   type PauseResultDriverFamily,
+  type BeforeCommandHandoff,
+  type PauseCommandHandoff,
 } from '../../apps/farm/app/utils/webrtc/pause-command-client.ts'
+import {
+  createReplayAttemptGate,
+  deriveReplayIdentityEpoch,
+} from '../../apps/farm/app/utils/replay-attempt-gate.ts'
+import {
+  createReplayAttemptStore,
+  ReplayAttemptBlockedError,
+  type ReplayContext,
+} from '../../apps/farm/app/utils/replay-attempt-store.ts'
+import { replayAttemptDatabase } from '../helpers/replay-attempt-database.ts'
 import {
   controlBindingHash,
   encodeControlProof,
@@ -56,7 +68,11 @@ async function clientFixture(
     onChallenge?: () => void
     monotonicNow?: () => number
     actions?: ExtendedControlAction[]
+    accountId?: string
     driverFamily?: PauseResultDriverFamily
+    beforeCommandHandoff?: BeforeCommandHandoff
+    current?: () => boolean
+    now?: () => number
   } = {},
 ) {
   const browser = await crypto.subtle.generateKey(
@@ -90,7 +106,7 @@ async function clientFixture(
     transport_id: transportId,
     farm_id: randomUUID(),
     agent_id: randomUUID(),
-    account_id: 'legacy_account',
+    account_id: options.accountId ?? 'legacy_account',
     key_id: randomUUID(),
     assignment_id: randomUUID(),
     browser_public_key: publicKey,
@@ -144,7 +160,11 @@ async function clientFixture(
   const client = createPauseCommandClient({
     privateKey: browser.privateKey,
     ...(options.driverFamily ? { driverFamily: options.driverFamily } : {}),
-    now: () => Date.now(),
+    now: options.now ?? (() => Date.now()),
+    ...(options.beforeCommandHandoff
+      ? { beforeCommandHandoff: options.beforeCommandHandoff }
+      : {}),
+    ...(options.current ? { current: options.current } : {}),
     monotonicNow: options.monotonicNow ?? (() => performance.now()),
     onOutcome: (outcome) => {
       outcomes.push(outcome)
@@ -745,4 +765,235 @@ test('a monotonic clock failure at admission ends without calling the issuer', a
   await f.client.settled
   assert.equal(calls, 0)
   assert.equal(f.phases.length, 0)
+})
+
+test('an aborted durable commit refuses the handoff and never invokes settlement', async (t) => {
+  let preparations = 0
+  let settlements = 0
+  const f = await clientFixture(t, {
+    beforeCommandHandoff: async () => {
+      preparations++
+      throw new Error('transaction aborted')
+    },
+  })
+  f.proofsReady()
+  f.client.phase(f.nonceFrame())
+  assert.equal(await f.client.pause(), 'rejected')
+  assert.equal(preparations, 1)
+  assert.equal(settlements, 0)
+  assert.equal(f.commands.length, 0)
+  assert.equal(f.client.state.commandSent, false)
+})
+
+for (const scenario of [
+  'abort',
+  'command-expiry',
+  'capability-expiry',
+  'selection',
+  'session',
+  'failed-settlement',
+  'before-preparation',
+  'unknown-after-handoff',
+] as const) {
+  test(`durable original result under ${scenario}`, async (t) => {
+    const db = replayAttemptDatabase()
+    const store = createReplayAttemptStore(db.factory)
+    let release!: () => void
+    const allowHandoff = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    t.after(release)
+    const preparation: { handoff?: PauseCommandHandoff } = {}
+    let current = true
+    let offset = 0
+    let mono = performance.now()
+    let gate: ReturnType<typeof createReplayAttemptGate>
+    const f = await clientFixture(t, {
+      accountId: randomUUID(),
+      actions: ['start_library_print'],
+      now: () => Date.now() + offset,
+      monotonicNow: () => mono,
+      current: () => current,
+      beforeCommandHandoff: async ({ signed, wire, issued }) => {
+        assert.equal(encodeCommandV2(signed), wire)
+        assert.equal(signed.capability_id, issued.capability_id)
+        const handoff = await gate.beforeCommandHandoff({
+          signed,
+          wire,
+          issued,
+        })
+        if (handoff) preparation.handoff = handoff
+        await allowHandoff
+        return handoff
+      },
+    })
+    const {
+      account_id,
+      key_id,
+      browser_thumbprint,
+      origin,
+      farm_id,
+      agent_id,
+      assignment_id,
+    } = f.binding
+    const scope = {
+      account_id,
+      key_id,
+      browser_thumbprint,
+      origin,
+      farm_id,
+      agent_id,
+      assignment_id,
+      printer_key: 'printer-key',
+    }
+    const context: ReplayContext = {
+      ...scope,
+      epoch: await deriveReplayIdentityEpoch(scope),
+    }
+    const sha256 = 'b'.repeat(64)
+    gate = createReplayAttemptGate({
+      selection: {
+        scope,
+        itemId: randomUUID(),
+        versionId: randomUUID(),
+        sha256,
+        plate: null,
+      },
+      store,
+    })
+    const issue = () =>
+      f.client.issueControlCommand('start_library_print', { sha256 })
+    f.proofsReady()
+    f.client.phase(f.nonceFrame())
+    if (scenario === 'before-preparation') {
+      f.client.abort()
+      assert.equal(await issue(), 'rejected')
+      await f.client.settled
+      assert.equal(preparation.handoff, undefined)
+      assert.deepEqual(await store.loadReplayAttempts(context), {
+        status: 'available',
+        records: [],
+      })
+      assert.equal(f.commands.length, 0)
+      assert.equal(f.client.state.commandSent, false)
+      return
+    }
+
+    const pending = issue()
+    await waitFor(t.signal, () => preparation.handoff !== undefined)
+    const prepared = await store.loadReplayAttempts(context)
+    assert.equal(prepared.status, 'available')
+    assert.equal(prepared.records.length, 1)
+    const original = prepared.records[0]!
+    assert.ok('version' in original)
+    assert.equal(original.originalTransportResult, null)
+    assert.equal(f.commands.length, 0)
+    assert.equal(f.client.state.commandSent, false)
+
+    if (scenario === 'abort') f.client.abort()
+    if (scenario === 'command-expiry') offset += 5000
+    if (scenario === 'capability-expiry') offset += 30_000
+    if (scenario === 'selection') current = false
+    if (scenario === 'session') mono += 30_000
+    if (scenario === 'failed-settlement') {
+      db.abort()
+      current = false
+    }
+    release()
+
+    if (scenario === 'unknown-after-handoff') {
+      await waitFor(t.signal, () => f.commands.length === 1)
+      f.client.abort()
+      assert.equal(await pending, 'outcome-unknown')
+      await f.client.settled
+      const command = decodeCommandV2(f.commands[0]!.wire)
+      f.client.data(f.resultFrame(command.cmd_id, 'rejected'))
+      assert.ok(preparation.handoff)
+      await preparation.handoff.settle('not-sent')
+      assert.equal(f.commands.length, 1)
+    } else {
+      assert.equal(await pending, 'rejected')
+      await f.client.settled
+      assert.equal(f.commands.length, 0)
+      assert.equal(f.client.state.commandSent, false)
+      assert.deepEqual(f.outcomes, [])
+    }
+
+    if (scenario === 'failed-settlement') db.resume()
+    const loaded = await store.loadReplayAttempts(context)
+    assert.equal(loaded.status, 'available')
+    assert.equal(loaded.records.length, 1)
+    const settled = loaded.records[0]!
+    assert.ok('version' in settled)
+    assert.deepEqual(settled.prepared, original.prepared)
+    assert.equal(settled.handoff_sha256, original.handoff_sha256)
+    const newAttempt = {
+      ...original.prepared,
+      attempt: { ...original.prepared.attempt, cmd_id: randomUUID() },
+    }
+    const next = () => store.prepareReplayHandoff(newAttempt, Date.now())
+    if (scenario === 'failed-settlement') {
+      assert.equal(settled.originalTransportResult, null)
+      await assert.rejects(next, ReplayAttemptBlockedError)
+    } else if (scenario === 'unknown-after-handoff') {
+      assert.equal(settled.originalTransportResult?.outcome, 'outcome-unknown')
+      await assert.rejects(next, ReplayAttemptBlockedError)
+    } else {
+      assert.equal(settled.originalTransportResult?.outcome, 'not-sent')
+      await next()
+    }
+
+    assert.equal(await issue(), 'rejected')
+    assert.equal(
+      f.commands.length,
+      scenario === 'unknown-after-handoff' ? 1 : 0,
+    )
+  })
+}
+
+test('durable settlement belongs only to the first matching actual command result', async (t) => {
+  const results: string[] = []
+  const f = await clientFixture(t, {
+    beforeCommandHandoff: async () => ({
+      async settle(outcome) {
+        results.push(outcome)
+      },
+    }),
+  })
+  f.proofsReady()
+  f.client.phase(f.nonceFrame())
+  const pending = f.client.pause()
+  await waitFor(t.signal, () => f.commands.length === 1)
+  const command = decodeCommandV2(f.commands[0]!.wire)
+  f.client.data(f.resultFrame(randomUUID(), 'applied'))
+  assert.deepEqual(results, [])
+  f.client.data(f.resultFrame(command.cmd_id, 'applied'))
+  f.client.data(f.resultFrame(command.cmd_id, 'rejected'))
+  assert.equal(await pending, 'applied')
+  await f.client.settled
+  assert.deepEqual(results, ['applied'])
+  assert.equal(f.commands.length, 1)
+})
+
+test('lost result persistence never resends and still settles the original transport result', async (t) => {
+  let settlements = 0
+  const f = await clientFixture(t, {
+    beforeCommandHandoff: async () => ({
+      async settle() {
+        settlements++
+        throw new Error('storage lost')
+      },
+    }),
+  })
+  f.proofsReady()
+  f.client.phase(f.nonceFrame())
+  const pending = f.client.pause()
+  await waitFor(t.signal, () => f.commands.length === 1)
+  const command = decodeCommandV2(f.commands[0]!.wire)
+  f.client.data(f.resultFrame(command.cmd_id, 'applied'))
+  assert.equal(await pending, 'applied')
+  await f.client.settled
+  assert.equal(settlements, 1)
+  assert.equal(f.commands.length, 1)
+  assert.equal(await f.client.pause(), 'rejected')
 })

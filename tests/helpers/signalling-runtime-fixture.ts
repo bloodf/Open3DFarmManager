@@ -1,4 +1,10 @@
 import {
+  EXPANDED_INVENTORY_SIGNALLING_PROTOCOL,
+  EXPANDED_INVENTORY_SERVICE_SUPPORT_HEADER,
+  EXPANDED_INVENTORY_SERVICE_SUPPORT_VALUE,
+  ExpandedInventoryServerControl,
+} from '../../packages/farm-protocol/src/expanded-inventory-negotiation.ts'
+import {
   decodePauseSignallingServerFrame,
   encodePauseSignallingClientFrame,
   signPauseTransportProof,
@@ -21,7 +27,6 @@ import { EventEmitter } from 'node:events'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { useSession } from 'nuxt/server'
 import { SignallingRuntime } from '../../apps/farm/server/services/signalling-runtime.ts'
-import { signallingSocketHooks } from '../../apps/farm/server/services/signalling-routes.ts'
 import {
   SESSION_COOKIE_NAME,
   SESSION_COOKIE_ATTRIBUTES,
@@ -73,6 +78,7 @@ export interface TestPeer {
   native: Native
   mode: SignallingMode
   wires: (SignallingServerFrame | PauseSignallingServerFrame)[]
+  inventoryWires: ExpandedInventoryServerControl[]
   request: { _req: IncomingMessage }
   _internal: { ws: Native }
   send(wire: string): void
@@ -81,6 +87,7 @@ export interface TestPeer {
 export type RuntimeConfig = ConstructorParameters<typeof SignallingRuntime>[0]
 export async function fixture(
   makeRuntime = (config: RuntimeConfig) => new SignallingRuntime(config),
+  inventory = false,
 ) {
   let wall = 100_000,
     mono = 1000,
@@ -121,15 +128,16 @@ export async function fixture(
     farm = randomUUID(),
     keyId = randomUUID(),
     jti = randomUUID()
+  const assignmentRefs = [
+    {
+      assignmentId: randomUUID(),
+      agentId: agent,
+      printerKey: 'fixture-printer',
+    },
+  ]
   const assignments = await assignmentSetDigest(
     { farmId: farm, agentId: agent },
-    [
-      {
-        assignmentId: randomUUID(),
-        agentId: agent,
-        printerKey: 'fixture-printer',
-      },
-    ],
+    assignmentRefs,
   )
   const authority: SignallingAuthority = {
     assignment_count: assignments.count,
@@ -393,20 +401,46 @@ export async function fixture(
       'Sec-WebSocket-Key',
       randomBytes(16).toString('base64'),
       'Sec-WebSocket-Protocol',
-      mode === 'pause' ? PAUSE_SIGNALLING_SUBPROTOCOL : SIGNALLING_SUBPROTOCOL,
+      mode === 'pause'
+        ? PAUSE_SIGNALLING_SUBPROTOCOL
+        : inventory
+          ? EXPANDED_INVENTORY_SIGNALLING_PROTOCOL
+          : SIGNALLING_SUBPROTOCOL,
+      ...(inventory && role === 'connector' && mode === 'read-only'
+        ? [
+            EXPANDED_INVENTORY_SERVICE_SUPPORT_HEADER,
+            EXPANDED_INVENTORY_SERVICE_SUPPORT_VALUE,
+          ]
+        : []),
       ...(role === 'browser' ? ['Origin', origin, 'Cookie', sealed!] : []),
       ...headers,
     ]
     const native = new Native(),
       wires: (SignallingServerFrame | PauseSignallingServerFrame)[] = []
+    const inventoryWires: ExpandedInventoryServerControl[] = []
+    if (inventory && mode === 'read-only')
+      Object.defineProperty(native, 'protocol', {
+        value: EXPANDED_INVENTORY_SIGNALLING_PROTOCOL,
+      })
     const value = {
       mode,
+      inventoryWires,
       raw,
       native,
       wires,
       request: { _req: raw },
       _internal: { ws: native },
       send(wire: string) {
+        if (inventory && mode === 'read-only') {
+          const parsed = ExpandedInventoryServerControl.safeParse(
+            JSON.parse(wire),
+          )
+          if (parsed.success) {
+            inventoryWires.push(parsed.data)
+            changes.emit('changed')
+            return
+          }
+        }
         wires.push(
           mode === 'pause'
             ? decodePauseSignallingServerFrame(wire)
@@ -593,6 +627,9 @@ export async function fixture(
   }
   return {
     runtime,
+    authority,
+    assignmentRefs,
+    connectorKey,
     assignmentId,
     pauseAbort,
     setFacade(value: PauseNegotiationRuntime | undefined) {

@@ -15,6 +15,7 @@ import type {
   ControlObservation,
   PauseDriver,
 } from '../control/pause-dispatcher.ts'
+import { DriverRefusalError } from '../control/driver-refusal.ts'
 import { readPrivateJsonFile } from '../config/local.ts'
 import {
   buildAnycubicControlCommand,
@@ -106,15 +107,18 @@ export class AnycubicControlTimeout extends Error {
 }
 
 /** One guarded request on one local connection. MQTT delivery alone never confirms a command. */
-export function openFixedAnycubicControl(input: {
-  binding: PrinterBinding
-  connectionGeneration: number
-  clock: { monotonicNow(): number }
-  publish(observation: ControlObservation | null): void
-  signal: AbortSignal
-  timeoutMs?: number
-  anycubicQualifiedWrites?: readonly AnycubicQualification[] | undefined
-}) {
+export function openFixedAnycubicControl(
+  input: {
+    binding: PrinterBinding
+    connectionGeneration: number
+    clock: { monotonicNow(): number }
+    publish(observation: ControlObservation | null): void
+    signal: AbortSignal
+    timeoutMs?: number
+    anycubicQualifiedWrites?: readonly AnycubicQualification[] | undefined
+  },
+  connectMqttStream?: Parameters<typeof createAnycubicControlTransport>[1],
+) {
   const local = readAnycubicPrinterBinding(input.binding)
   if (local && anycubicLanModel(local.modelId))
     return openQualifiedAnycubicControl(input)
@@ -129,16 +133,26 @@ export function openFixedAnycubicControl(input: {
   const timeoutMs = input.timeoutMs ?? 5000
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 5000)
     throw new Error('Invalid Anycubic control timeout')
+  const { modelId, deviceId } = local
   let latest: ControlObservation | undefined
   let sequence = 0
   let attempted = false
   let prepared = false
   let stopped = false
+  let stopFailure: { error: unknown } | undefined
   let action: ExtendedControlAction | undefined
   let actionArgs: Record<string, unknown> = {}
   let sentSequence = 0
   let sentMono = 0
   let notify: (() => void) | undefined
+  let closing: Promise<void> | undefined
+  const pending = new Set<Promise<unknown>>()
+  function retain<T>(work: Promise<T>): Promise<T> {
+    pending.add(work)
+    const release = () => pending.delete(work)
+    void work.then(release, release)
+    return work
+  }
   const controller = new AbortController()
   const failure = () => new Error('Anycubic control unavailable')
   function current() {
@@ -156,13 +170,18 @@ export function openFixedAnycubicControl(input: {
     input.signal.removeEventListener('abort', stop)
     controller.abort()
     latest = undefined
-    input.publish(null)
-    notify?.()
+    try {
+      input.publish(null)
+    } catch (error) {
+      stopFailure = { error }
+    } finally {
+      notify?.()
+    }
   }
   const lifetime = setTimeout(stop, 30000)
   let transport: ReturnType<typeof createAnycubicControlTransport>
   try {
-    transport = createAnycubicControlTransport({
+    const options: Parameters<typeof createAnycubicControlTransport>[0] = {
       host: local.host,
       port: local.port,
       serial: `${local.modelId}/${local.deviceId}`,
@@ -232,7 +251,8 @@ export function openFixedAnycubicControl(input: {
           stop()
         }
       },
-    })
+    }
+    transport = createAnycubicControlTransport(options, connectMqttStream)
   } catch {
     stop()
     throw failure()
@@ -255,6 +275,22 @@ export function openFixedAnycubicControl(input: {
       notify = check
       check()
     })
+  }
+  async function acknowledge(next: ExtendedControlAction) {
+    await wait(
+      () =>
+        !!latest &&
+        latest.sequence > sentSequence &&
+        (lifecycle(next)
+          ? latest.printState === controlTargetState(next)
+          : latest.effect !== undefined),
+    )
+    return { acknowledged: true }
+  }
+  function latch(next: ExtendedControlAction, args: Record<string, unknown>) {
+    action = next
+    actionArgs = args
+    sentSequence = sequence
   }
   /**
    * The single request of this attempt. Lifecycle actions are confirmed by their
@@ -283,9 +319,7 @@ export function openFixedAnycubicControl(input: {
     } catch {
       throw failure()
     }
-    action = next
-    actionArgs = args
-    sentSequence = sequence
+    latch(next, args)
     sentMono = input.clock.monotonicNow()
     const guard = () => {
       current()
@@ -298,8 +332,8 @@ export function openFixedAnycubicControl(input: {
           'Invalid Anycubic filename',
         )
       await startAnycubicPrint({
-        model: local!.modelId,
-        deviceId: local!.deviceId,
+        model: modelId,
+        deviceId,
         filename: args.file,
         signal: request.signal,
         transport: {
@@ -310,19 +344,104 @@ export function openFixedAnycubicControl(input: {
       if (!payload) throw failure()
       await transport.publish(payload, guard)
     }
-    await wait(
-      () =>
-        !!latest &&
-        latest.sequence > sentSequence &&
-        (lifecycle(next)
-          ? latest.printState === controlTargetState(next)
-          : latest.effect !== undefined),
+    return acknowledge(next)
+  }
+  type GuardedExecute = NonNullable<PauseDriver['guardedExecute']>
+  type GuardedSend = NonNullable<Awaited<ReturnType<GuardedExecute>>>
+  const guardedExecute: GuardedExecute = async (next, args, request) => {
+    current()
+    if (
+      !prepared ||
+      attempted ||
+      request.binding !== input.binding ||
+      request.signal.aborted
     )
-    return { acknowledged: true }
+      throw failure()
+    attempted = true
+    const { signal } = request
+    const captured = Object.freeze({ ...args })
+    return retain(
+      Promise.resolve().then(async (): Promise<GuardedSend> => {
+        current()
+        signal.throwIfAborted()
+        if (
+          !anycubicControls(modelId).includes(next) ||
+          (next === 'set_temperature' && captured.heater === 'chamber') ||
+          (next === 'set_fan' &&
+            (captured.fan === 'aux' || captured.fan === 'chamber'))
+        )
+          throw new DriverRefusalError(
+            'unsupported-action',
+            'Anycubic control unavailable',
+          )
+        let write: (() => Promise<void>) | undefined
+        // The core cursor records the final clock. The handoff only latches
+        // the report sequence and the captured arguments before publishing.
+        const preflightMono = input.clock.monotonicNow()
+        current()
+        signal.throwIfAborted()
+        if (next === 'start_print') {
+          if (typeof captured.file !== 'string')
+            throw new AnycubicStartRefused(
+              'invalid-command',
+              'Invalid Anycubic filename',
+            )
+          await startAnycubicPrint({
+            model: modelId,
+            deviceId,
+            filename: captured.file,
+            signal,
+            transport: {
+              publish(topic, payload) {
+                write = transport.prepareFile(topic, payload)
+                return Promise.resolve()
+              },
+            },
+          })
+          current()
+          signal.throwIfAborted()
+        } else {
+          let packet: ReturnType<typeof buildAnycubicControlCommand>
+          try {
+            packet = buildAnycubicControlCommand(next, captured)
+          } catch {
+            throw new DriverRefusalError(
+              'invalid-command',
+              'Invalid Anycubic control',
+            )
+          }
+          write = transport.preparePublish(packet)
+        }
+        if (!write) throw failure()
+        const handoff = write
+        let written: Promise<void> | undefined
+        let acknowledgement: Promise<{ acknowledged: boolean }> | undefined
+        return Object.freeze({
+          send() {
+            if (written) throw failure()
+            current()
+            latch(next, captured)
+            sentMono = preflightMono
+            written = handoff()
+            return undefined
+          },
+          waitForAcknowledgement() {
+            if (!written) return Promise.reject(failure())
+            return (acknowledgement ??= retain(
+              written.then(() => acknowledge(next)),
+            ))
+          },
+        })
+      }),
+    )
   }
   const driver: PauseDriver = {
-    execute: (next, args, request) => send(next, args, request),
-    pauseOnce: (request) => send(request.action ?? 'pause', {}, request),
+    guardedExecute,
+    guardedPauseOnce: (request) =>
+      guardedExecute(request.action ?? 'pause', request.args ?? {}, request),
+    execute: (next, args, request) => retain(send(next, args, request)),
+    pauseOnce: (request) =>
+      retain(send(request.action ?? 'pause', {}, request)),
     async waitForPaused(request) {
       current()
       if (
@@ -345,14 +464,25 @@ export function openFixedAnycubicControl(input: {
     driver,
     async prepare() {
       current()
-      if (prepared) throw failure()
-      await wait(() => !!latest)
-      current()
-      prepared = true
+      if (prepared || notify) throw failure()
+      await retain(
+        wait(() => !!latest).then(() => {
+          current()
+          prepared = true
+        }),
+      )
     },
     close() {
-      stop()
-      return transport.close()
+      if (!closing) {
+        stop()
+        closing = Promise.allSettled([transport.close(), ...pending]).then(
+          ([closed]) => {
+            if (closed.status === 'rejected') throw closed.reason
+            if (stopFailure) throw stopFailure.error
+          },
+        )
+      }
+      return closing
     },
   }
 }

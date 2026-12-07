@@ -33,6 +33,29 @@ export default defineNuxtConfig({
     ].map((path) => [path, { headers: { 'Referrer-Policy': 'no-referrer' } }]),
   ),
   runtimeConfig: {
+    spoolReadKeyMetadata: {
+      enabled: false,
+      keyConfig: {
+        enabled: false,
+        purpose: '',
+        path: '',
+        issuer: '',
+        keyId: '',
+        publicKeySpki: '',
+        publicFingerprint: '',
+        otherPurposeFingerprints: [],
+      },
+      metadata: {
+        schema: '',
+        v: 1,
+        purpose: '',
+        issuer: '',
+        key_id: '',
+        public_key_spki: '',
+        not_before: 0,
+        not_after: 0,
+      },
+    },
     database: {
       enabled: false,
       databaseUrl: '',

@@ -1,4 +1,9 @@
 import {
+  EXPANDED_INVENTORY_SIGNALLING_PROTOCOL,
+  EXPANDED_INVENTORY_SERVICE_SUPPORT_HEADER,
+  EXPANDED_INVENTORY_SERVICE_SUPPORT_VALUE,
+} from '../../../farm-protocol/src/expanded-inventory-negotiation.ts'
+import {
   API_DISPATCH_QUERY_SUPPORT_HEADER,
   API_SPOOL_QUERY_SUPPORT_HEADER,
   API_QUERY_SUPPORT_HEADER,
@@ -34,6 +39,8 @@ import { ConnectorIdentity } from '../identity/store.ts'
 import {
   SignallingClientChannel,
   type SocketPort,
+  type ConnectorInventoryAdapter,
+  type SignallingSocketAttempt,
   type ChannelClock,
 } from '../webrtc/signalling-client-channel.ts'
 import type { ReadonlyConnectorPeer } from '../webrtc/readonly-peer.ts'
@@ -78,11 +85,14 @@ export function connectorSocket(
   url: string,
   load: () => Promise<{ WebSocket: WsConstructor }> = () => import('ws'),
   supportsApiQueries = false,
+  inventoryProtocol?: string,
 ): Promise<SocketPort> {
   return fixedConnectorSocket(
     url,
     '/api/signalling/connector',
-    'open3dfarm.signalling.v1',
+    inventoryProtocol === EXPANDED_INVENTORY_SIGNALLING_PROTOCOL
+      ? inventoryProtocol
+      : 'open3dfarm.signalling.v1',
     MAX_SIGNALLING_SOCKET_BYTES,
     load,
     supportsApiQueries,
@@ -103,7 +113,10 @@ export function pauseConnectorSocket(
 async function fixedConnectorSocket(
   url: string,
   path: '/api/signalling/connector' | '/api/signalling/pause-connector',
-  protocol: 'open3dfarm.signalling.v1' | 'open3dfarm.pause-signalling.v1',
+  protocol:
+    | 'open3dfarm.signalling.v1'
+    | 'open3dfarm.pause-signalling.v1'
+    | typeof EXPANDED_INVENTORY_SIGNALLING_PROTOCOL,
   maxPayload: number,
   load: () => Promise<{ WebSocket: WsConstructor }>,
   supportsApiQueries = false,
@@ -134,9 +147,24 @@ async function fixedConnectorSocket(
     maxFragments: 16,
     maxBufferedChunks: 16,
     autoPong: false,
+    ...(protocol === EXPANDED_INVENTORY_SIGNALLING_PROTOCOL &&
+    !supportsApiQueries
+      ? {
+          headers: {
+            [EXPANDED_INVENTORY_SERVICE_SUPPORT_HEADER]:
+              EXPANDED_INVENTORY_SERVICE_SUPPORT_VALUE,
+          },
+        }
+      : {}),
     ...(supportsApiQueries
       ? {
           headers: {
+            ...(protocol === EXPANDED_INVENTORY_SIGNALLING_PROTOCOL
+              ? {
+                  [EXPANDED_INVENTORY_SERVICE_SUPPORT_HEADER]:
+                    EXPANDED_INVENTORY_SERVICE_SUPPORT_VALUE,
+                }
+              : {}),
             [API_QUERY_SUPPORT_HEADER]: '1',
             [API_DISPATCH_QUERY_SUPPORT_HEADER]: '1',
             [API_SPOOL_QUERY_SUPPORT_HEADER]: '1',
@@ -150,6 +178,9 @@ async function fixedConnectorSocket(
   socket.on('error', ignore)
   const closed = new Promise<void>((resolve) => socket.on('close', resolve))
   return {
+    ...(path === '/api/signalling/connector'
+      ? { selectedProtocol: () => socket.protocol }
+      : {}),
     isOpen: () => socket.readyState === 1,
     bufferedBytes: () => socket.bufferedAmount,
     send: (wire, done) =>
@@ -184,7 +215,12 @@ type Peer = Pick<ReadonlyConnectorPeer, 'offer' | 'answer' | 'close'> &
   Partial<
     Pick<
       ReadonlyConnectorPeer,
-      'sendStatus' | 'diagnostics' | 'bufferedStatusAmount' | 'rfidOfferSupport'
+      | 'sendStatus'
+      | 'diagnostics'
+      | 'bufferedStatusAmount'
+      | 'rfidOfferSupport'
+      | 'mountInventory'
+      | 'closeInventory'
     >
   >
 type PeerOptions = ConstructorParameters<typeof ReadonlyConnectorPeer>[0]
@@ -222,7 +258,19 @@ type Options = {
     frame: Extract<SignallingServerFrame, { t: 'connector.api-command' }>,
     report: (wire: string) => void,
   ) => void
-  socketFactory?: () => SocketPort | Promise<SocketPort>
+  inventory?: ConnectorInventoryAdapter
+  /**
+   * Owner-supplied expanded inventory mount for one admitted transport. Absent
+   * keeps every peer free of an inventory channel. Supplying it never creates
+   * a channel by itself: mutual support on this transport's socket and a
+   * current authenticated observation are still required.
+   */
+  inventoryMount?: (
+    transportId: () => string | undefined,
+  ) => NonNullable<PeerOptions['inventory']> | undefined
+  socketFactory?: (
+    attempt: SignallingSocketAttempt,
+  ) => SocketPort | Promise<SocketPort>
   peerFactory?: (input: PeerOptions) => Peer | Promise<Peer>
   /** Opt-in camera media per peer; violations close this session. */
   cameraMedia?: (
@@ -332,7 +380,31 @@ export class AuthenticatedConnectorSignallingClient {
     this.#tokenHash = createHash('sha256')
       .update(scope.token)
       .digest('base64url')
+    // The owner-installed read mount can share the admitted inbox. A bare
+    // control adapter cannot opt an API-capable client into the extension.
     this.#channel = new SignallingClientChannel({
+      ...(options.inventory &&
+      (options.inventoryMount || (!options.onApiCommand && !options.onApiQuery))
+        ? {
+            inventory: {
+              adapter: {
+                onControl: async (control, sendProof) => {
+                  await options.inventory?.onControl(control, sendProof)
+                  if (!this.#channel.current()) return
+                  // Owner-driven triggers only. A control can never create a
+                  // channel on its own: the peer still requires mutual support
+                  // and a current authenticated observation.
+                  if (control.t === 'connector.inventory-role-observation')
+                    this.#peer?.mountInventory?.()
+                  else if (control.t === 'rtc.inventory-unavailable')
+                    this.#peer?.closeInventory?.('inventory-unavailable')
+                },
+              },
+              transportId: () =>
+                this.#phase === 'active' ? this.#contextId : undefined,
+            },
+          }
+        : {}),
       ...(options.clock ? { clock: options.clock } : {}),
       onOpen: () => {
         if (this.#phase !== 'open') throw Error('Unexpected open')
@@ -378,11 +450,12 @@ export class AuthenticatedConnectorSignallingClient {
     }
     this.#channel.connect(
       this.#options.socketFactory ??
-        (() =>
+        ((attempt) =>
           connectorSocket(
             this.#scope.url,
             undefined,
             this.#options.onApiQuery !== undefined,
+            attempt.protocol,
           )),
     )
     return this.#completion
@@ -590,6 +663,9 @@ export class AuthenticatedConnectorSignallingClient {
       this.#channel.capLease(frame)
       if (!this.#channel.current()) return
       const caps = this.#channel.deadlines()
+      const inventory = this.#options.inventoryMount?.(() =>
+        this.#phase === 'active' ? this.#contextId : undefined,
+      )
       const input: PeerOptions = {
         ...(this.#scope.bindAddress === undefined
           ? {}
@@ -608,6 +684,8 @@ export class AuthenticatedConnectorSignallingClient {
               ),
             }
           : {}),
+        // An explicitly absent mount keeps the peer free of the channel.
+        ...(inventory ? { inventory } : {}),
         onVerifiedAdmission: (admission) => {
           if (!this.#channel.current()) return
           if (this.#phase !== 'active' || this.#admission) {
@@ -639,6 +717,8 @@ export class AuthenticatedConnectorSignallingClient {
           if (this.#channel.current()) {
             this.#channel.completeAdmission()
             this.#resolve()
+            // Both role proofs now hold; the mount still decides eligibility.
+            this.#peer?.mountInventory?.()
           }
         },
         onTerminal: (reason) => this.#channel.close(reason),

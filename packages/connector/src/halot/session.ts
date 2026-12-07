@@ -37,6 +37,15 @@ export class HalotTokenError extends Error {
   }
 }
 
+/** A failed transport barrier must survive a failed asynchronous session open. */
+export class HalotCloseError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : 'HALOT close failed', {
+      cause,
+    })
+  }
+}
+
 export type HalotWriteCommand = 'PRINT_PAUSE' | 'PRINT_STOP'
 
 export type HalotSession = {
@@ -47,7 +56,10 @@ export type HalotSession = {
    * Returns whether the frame left this process.
    */
   write(command: HalotWriteCommand, guard: () => boolean): boolean
+  /** Captures the authenticated frame before the core final handoff. */
+  prepareWrite(command: HalotWriteCommand): () => undefined
   close(): void
+  closeAndDrain(): Promise<void>
 }
 
 export async function openHalotSession(input: {
@@ -76,19 +88,56 @@ export async function openHalotSession(input: {
   }
   let pending: Pending | undefined
   let closed = false
+  const writes = new Set<Promise<void>>()
+  let closeFailure: unknown
+  let resolveClosed!: () => void
+  const transportClosed = new Promise<void>((resolve) => {
+    resolveClosed = resolve
+  })
+  let closing: Promise<void> | undefined
+
+  function sendFrame(frame: string) {
+    let resolve!: () => void
+    const completion = new Promise<void>((done) => {
+      resolve = done
+    })
+    writes.add(completion)
+    const done = (error?: Error) => {
+      if (error) closeFailure ??= error
+      writes.delete(completion)
+      resolve()
+    }
+    try {
+      socket.send(frame, done)
+    } catch (error) {
+      done(error instanceof Error ? error : Error('HALOT send failed'))
+      throw error
+    }
+  }
 
   function close(reason = 'HALOT connection closed') {
     if (closed) return
     closed = true
     input.signal?.removeEventListener('abort', abort)
-    socket.terminate()
+    try {
+      socket.terminate()
+    } catch (error) {
+      closeFailure ??=
+        error instanceof Error
+          ? error
+          : Error('HALOT close failed', { cause: error })
+      resolveClosed()
+    }
     pending?.reject(Error(reason))
     pending = undefined
   }
   const abort = () => close('HALOT session aborted')
   input.signal?.addEventListener('abort', abort, { once: true })
 
-  socket.on('close', () => close())
+  socket.on('close', () => {
+    close()
+    resolveClosed()
+  })
   socket.on('error', () => close('HALOT connection failed'))
   socket.on('message', (data, isBinary) => {
     // Binary frames carry file data only, which is never requested.
@@ -109,10 +158,25 @@ export async function openHalotSession(input: {
     resolve(record)
   })
 
-  await new Promise<void>((resolve, reject) => {
-    socket.once('open', () => resolve())
-    socket.once('close', () => reject(Error('HALOT connection failed')))
-  })
+  async function drain() {
+    close()
+    closing ??= (async () => {
+      await transportClosed
+      await Promise.all([...writes])
+      if (closeFailure) throw new HalotCloseError(closeFailure)
+    })()
+    return closing
+  }
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once('open', () => resolve())
+      socket.once('close', () => reject(Error('HALOT connection failed')))
+    })
+  } catch (error) {
+    await drain()
+    throw error
+  }
 
   function request(
     message: Record<string, string>,
@@ -133,7 +197,11 @@ export async function openHalotSession(input: {
           reject(error)
         },
       }
-      socket.send(JSON.stringify(message))
+      try {
+        sendFrame(JSON.stringify(message))
+      } catch {
+        close('HALOT send failed')
+      }
     })
   }
 
@@ -171,7 +239,7 @@ export async function openHalotSession(input: {
     if (reply.version !== HALOT_PROTOCOL_VERSION)
       throw Error('Unsupported HALOT protocol version')
   } catch (error) {
-    close()
+    await drain()
     throw error
   }
 
@@ -182,9 +250,23 @@ export async function openHalotSession(input: {
       if (closed || !authenticated || socket.readyState !== WebSocket.OPEN)
         return false
       if (!guard()) return false
-      socket.send(JSON.stringify({ cmd: command, token }))
+      sendFrame(JSON.stringify({ cmd: command, token }))
       return true
     },
+    prepareWrite(command) {
+      if (closed || !authenticated || socket.readyState !== WebSocket.OPEN)
+        throw Error('HALOT control unavailable')
+      const frame = JSON.stringify({ cmd: command, token })
+      let used = false
+      return () => {
+        if (used || closed || socket.readyState !== WebSocket.OPEN)
+          throw Error('HALOT control unavailable')
+        used = true
+        sendFrame(frame)
+        return undefined
+      }
+    },
     close: () => close(),
+    closeAndDrain: drain,
   }
 }

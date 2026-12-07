@@ -31,6 +31,7 @@ import {
   type PauseCommandMessage,
 } from '../../../../../packages/connector/src/webrtc/pause-control-session.ts'
 import { PauseBrowserPeer } from './pause-control-peer.ts'
+import type { RecoveryTransport } from '../replay-recovery-controller'
 
 const protocol = 'open3dfarm.pause-signalling.v1'
 /** Same-origin HTTPS only; no alternate endpoint, redirect or readonly fallback. */
@@ -107,7 +108,11 @@ type Peer = Pick<
   Partial<
     Pick<
       PauseBrowserPeer,
-      'diagnostics' | 'sendCommand' | 'listFiles' | 'sendFile'
+      | 'diagnostics'
+      | 'sendCommand'
+      | 'listFiles'
+      | 'sendFile'
+      | 'recoveryTransport'
     >
   >
 type Options = Readonly<{
@@ -440,6 +445,15 @@ export class PauseBrowserSignallingClient {
     if (!this.#channel.current() || !this.#proofsReady || !this.#peer?.sendFile)
       throw Error('File transfer unavailable')
     return this.#peer.sendFile(...args)
+  }
+  /**
+   * The recovery transport of the current admitted peer, or `undefined` while
+   * no mutually opted-in channel exists. Exposing it activates nothing and
+   * sends nothing; the parent controller owns every request.
+   */
+  recoveryTransport(): RecoveryTransport | undefined {
+    if (!this.#channel.current() || !this.#proofsReady) return undefined
+    return this.#peer?.recoveryTransport?.()
   }
   close(reason = 'closed'): void {
     this.#channel.close(reason)

@@ -1,19 +1,29 @@
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { Duplex } from 'node:stream'
+import tls from 'node:tls'
+import { syncBuiltinESMExports } from 'node:module'
+import { MqttClient } from 'mqtt'
+import { createPauseDriverRouter } from '../../packages/connector/src/runtime/pause-driver-router.ts'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import {
   openCommandJournal,
+  openGuardedJournal,
   closeCommandJournal,
   readCommandOutcome,
 } from '../../packages/connector/src/control/command-journal.ts'
-import { createPauseDispatcher } from '../../packages/connector/src/control/pause-dispatcher.ts'
+import {
+  createPauseDispatcher,
+  type PreparedPauseDriver,
+} from '../../packages/connector/src/control/pause-dispatcher.ts'
 import { createOfflineAuthority } from '../../packages/connector/src/auth/offline-authority.ts'
 import {
   createPrinterBindingRegistry,
+  provisionBambuPrinter,
   readPrinterBinding,
 } from '../../packages/connector/src/control/printer-binding.ts'
 import {
@@ -205,10 +215,115 @@ function waitForDriverCount(
   })
 }
 
+class DispatcherSocket extends Duplex {
+  readonly destroying = Promise.withResolvers<void>()
+  blocked = false
+  private writeCallback: (() => void) | undefined
+  private destroyCallback: ((error: Error | null) => void) | undefined
+  _read() {}
+  _write(_chunk: Buffer, _encoding: BufferEncoding, callback: () => void) {
+    if (this.blocked) this.writeCallback = callback
+    else callback()
+  }
+  _destroy(_error: Error | null, callback: (error: Error | null) => void) {
+    this.destroyCallback = callback
+    this.destroying.resolve()
+  }
+  finishClose() {
+    const callback = this.destroyCallback
+    this.destroyCallback = undefined
+    callback?.(null)
+  }
+  finishWrite() {
+    this.blocked = false
+    this.writeCallback?.()
+    this.writeCallback = undefined
+  }
+}
+
+function controlledBambu(t: TestContext) {
+  const socket = new DispatcherSocket({ writableHighWaterMark: 1 })
+  const publishing = Promise.withResolvers<void>()
+  let client: MqttClient | undefined
+  let connects = 0
+  const tlsMock = t.mock.method(tls, 'connect', () => {
+    connects++
+    return socket
+  })
+  syncBuiltinESMExports()
+  const originalConnect = MqttClient.prototype.connect
+  const originalEnd = MqttClient.prototype.end
+  let sends = 0
+  function report(state: string) {
+    client?.emit(
+      'message',
+      'device/SYNTHETIC/report',
+      Buffer.from(JSON.stringify({ print: { gcode_state: state } })),
+      {
+        cmd: 'publish',
+        topic: 'device/SYNTHETIC/report',
+        qos: 0,
+        dup: false,
+        retain: false,
+        payload: Buffer.alloc(0),
+      },
+    )
+  }
+  t.mock.method(MqttClient.prototype, 'connect', function (this: MqttClient) {
+    client = this
+    this.on('packetsend', (packet) => {
+      if (packet.cmd === 'subscribe') {
+        assert.ok(packet.messageId !== undefined)
+        const id = packet.messageId
+        queueMicrotask(() => {
+          socket.push(Buffer.from([0x90, 3, id >> 8, id & 255, 0]))
+          report('RUNNING')
+          socket.blocked = true
+        })
+      }
+      if (packet.cmd === 'publish') {
+        sends++
+        publishing.resolve()
+      }
+    })
+    const result = originalConnect.call(this)
+    socket.push(Buffer.from([0x20, 2, 0, 0]))
+    return result
+  })
+  t.after(async () => {
+    if (client) {
+      const ended = new Promise<void>((resolve, reject) =>
+        originalEnd.call(client!, true, {}, (error) =>
+          error ? reject(error) : resolve(),
+        ),
+      )
+      await socket.destroying.promise
+      socket.finishClose()
+      await ended
+    }
+    tlsMock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  return {
+    socket,
+    publishing: publishing.promise,
+    report,
+    getClient() {
+      assert.ok(client)
+      return client
+    },
+    sends: () => sends,
+    connects: () => connects,
+    originalEnd,
+  }
+}
+
 async function fixture(
   shortCapability = false,
   resultTimeoutMs = 1000,
   offline?: ReturnType<typeof createOfflineAuthority>,
+  guarded?: Pick<PreparedPauseDriver, 'controls' | 'guardedPauseOnce'>,
+  bambu?: { t: TestContext; guarded: boolean },
 ) {
   const f = await authorityFixture(),
     directory = mkdtempSync(join(tmpdir(), 'open3dfarm-pause-dispatch-'))
@@ -219,23 +334,46 @@ async function fixture(
   let onMonotonicSample: (() => void) | undefined
   let onJournalClock: (() => void) | undefined
   let onDriverAbort: (() => void) | undefined
-  const journal = openCommandJournal({
+  const journalInput = {
     directory,
     clock: () => {
       onJournalClock?.()
       return wall
     },
-  })
+  }
+  const guard =
+    guarded || bambu?.guarded ? openGuardedJournal(journalInput) : undefined
+  const journal = guard?.journal ?? openCommandJournal(journalInput)
   const bindings = createPrinterBindingRegistry({
     allowedOrigins: ['http://127.0.0.1:7125'],
   })
-  const printerBinding = bindings.provision({
+  const mapping = {
     assignment_id: f.binding.assignment_id,
     farm_id: f.binding.farm_id,
     agent_id: f.binding.agent_id,
     printer_key: f.capability.printer_key,
-    moonraker_origin: 'http://127.0.0.1:7125',
-  })
+  }
+  if (bambu)
+    writeFileSync(
+      join(directory, 'credentials'),
+      JSON.stringify({ accessCode: 'synthetic' }),
+      { mode: 0o600 },
+    )
+  const printerBinding = bambu
+    ? provisionBambuPrinter(mapping, {
+        printerKey: mapping.printer_key,
+        serial: 'SYNTHETIC',
+        host: '127.0.0.1',
+        port: 8883,
+        credentialFile: join(directory, 'credentials'),
+        pinSha256: '0'.repeat(64),
+        allowedEndpoints: [{ host: '127.0.0.1', port: 8883 }],
+        control: true,
+      })
+    : bindings.provision({
+        ...mapping,
+        moonraker_origin: 'http://127.0.0.1:7125',
+      })
   let state = {
     assignmentId: f.binding.assignment_id,
     printerKey: f.capability.printer_key,
@@ -252,6 +390,7 @@ async function fixture(
     | 'normal'
     | 'hang-preparation'
     | 'hang-close'
+    | 'fail-close'
     | 'unconfirmed'
     | 'hang-after-send'
     | 'hang-before-send'
@@ -302,6 +441,7 @@ async function fixture(
     closeAttempt: async () => {
       closeCount++
       releaseDriverWaiters(closeWaiters, closeCount)
+      if (mode === 'fail-close') throw new Error('synthetic close failure')
       if (mode === 'hang-close')
         await new Promise<void>((resolve) => {
           unblocks.push(resolve)
@@ -393,6 +533,23 @@ async function fixture(
     }
   }
   offline?.confirm({ wall, mono }, 1)
+  const production = bambu && controlledBambu(bambu.t)
+  const router =
+    production &&
+    createPauseDriverRouter({
+      allowedOrigins: [],
+      limits: {
+        maxMessageBytes: 4096,
+        connectTimeoutMs: 500,
+        requestTimeoutMs: 500,
+        staleAfterMs: 2000,
+        reconnectMinMs: 100,
+        reconnectMaxMs: 100,
+      },
+      clock: { monotonicNow: () => mono },
+      observe: (binding, observation) =>
+        dispatcher.observe(binding, observation),
+    })
   const dispatcher = createPauseDispatcher({
     authority: {
       ...(offline ? { freshness: offline.freshness } : {}),
@@ -417,7 +574,8 @@ async function fixture(
       },
     },
     journal,
-    driver,
+    guard,
+    driver: router ?? { ...driver, ...guarded },
     resultTimeoutMs,
   })
   dispatcher.observe(printerBinding, state)
@@ -435,6 +593,7 @@ async function fixture(
   const capability = await caps.signPauseCapability(
     {
       ...f.capability,
+      actions: bambu ? ['pause', 'emergency_stop'] : f.capability.actions,
       expires_at: shortCapability ? 1100 : f.capability.expires_at,
       admission_nonce: nonce,
     },
@@ -568,8 +727,11 @@ async function fixture(
     dispatcher,
     printerBinding,
     driver,
+    production,
+    router,
     additional,
     preparationCount: () => preparationCount,
+    closeCount: () => closeCount,
     waitForPreparation: () =>
       waitForDriverCount(
         preparationWaiters,
@@ -603,6 +765,8 @@ async function fixture(
     handle: result.handle,
     peer,
     journal,
+    guard,
+    journalInput,
     directory,
     setJournalClock: (action: () => void) => {
       onJournalClock = action
@@ -647,6 +811,12 @@ async function fixture(
     },
     revoke: () => {
       dispatcher.revoke(result.handle)
+    },
+    async closeGuarded() {
+      dispatcher.close()
+      await dispatcher.settled
+      await guard?.revokeAndDrain()
+      rmSync(directory, { recursive: true, force: true })
     },
     cleanup: () => {
       dispatcher.close()
@@ -1585,3 +1755,374 @@ test('dispatcher continues refusing a backward clock after confirmation', async 
     })
   }
 })
+
+test('guarded dispatcher refuses an unqualified driver before claim or driver entry', async (t) => {
+  const f = await fixture(false, 1000, undefined, {
+    controls() {
+      assert.fail('unqualified driver asked for capabilities')
+    },
+  })
+  t.after(() => f.closeGuarded())
+  assert.deepEqual(
+    await f.dispatcher.dispatch({
+      wire: f.wire,
+      capability: f.handle,
+      printerBinding: f.printerBinding,
+    }),
+    { kind: 'rejected', reason: 'unsupported-action' },
+  )
+  assert.equal(readCommandOutcome(f.journal, f.f.command.cmd_id), null)
+  assert.equal(f.preparationCount(), 0)
+  assert.equal(f.closeCount(), 0)
+  assert.equal(f.driverEntryCount(), 0)
+  assert.equal(f.getWrites(), 0)
+  assert.throws(() => closeCommandJournal(f.journal), /revoke and drain/)
+  assert.throws(() => openCommandJournal(f.journalInput), /already owned/)
+})
+
+test('guarded dispatcher retains a delayed refusal through close and never hands off after revocation', async (t) => {
+  const entered = Promise.withResolvers<void>()
+  const preSend =
+    Promise.withResolvers<
+      Awaited<ReturnType<NonNullable<PreparedPauseDriver['guardedPauseOnce']>>>
+    >()
+  let sends = 0
+  const f = await fixture(false, 1000, undefined, {
+    guardedPauseOnce() {
+      entered.resolve()
+      return preSend.promise
+    },
+  })
+  t.after(() => {
+    preSend.resolve(null)
+    f.setMode('normal')
+    f.unblock()
+    return f.closeGuarded()
+  })
+  const result = f.dispatcher.dispatch({
+    wire: f.wire,
+    capability: f.handle,
+    printerBinding: f.printerBinding,
+  })
+  await entered.promise
+  f.setMode('hang-close')
+  const drain = f.guard!.revokeAndDrain()
+  assert.equal((await result).kind, 'not-sent')
+  assert.throws(() => openCommandJournal(f.journalInput), /already owned/)
+  preSend.resolve({
+    send() {
+      sends++
+      return undefined
+    },
+    async waitForAcknowledgement() {
+      assert.fail('revoked command waited for acknowledgement')
+    },
+  })
+  await f.waitForClose()
+  assert.throws(() => openCommandJournal(f.journalInput), /already owned/)
+  f.unblock()
+  await drain
+  assert.equal(sends, 0)
+  assert.equal(f.driverEntryCount(), 0)
+  closeCommandJournal(openCommandJournal(f.journalInput))
+})
+
+test('guarded dispatcher records a refused handoff as not sent', async (t) => {
+  let sends = 0
+  const f = await fixture(false, 1000, undefined, {
+    async guardedPauseOnce() {
+      return {
+        send() {
+          sends++
+          return 'not-sent'
+        },
+        async waitForAcknowledgement() {
+          assert.fail('refused handoff waited for acknowledgement')
+        },
+      }
+    },
+  })
+  t.after(() => f.closeGuarded())
+  assert.deepEqual(
+    await f.dispatcher.dispatch({
+      wire: f.wire,
+      capability: f.handle,
+      printerBinding: f.printerBinding,
+    }),
+    { kind: 'not-sent', cmdId: f.f.command.cmd_id, reason: 'guard-denied' },
+  )
+  assert.equal(f.guard?.inspect().state, 'active')
+  f.dispatcher.close()
+  await f.dispatcher.settled
+  assert.equal(
+    readCommandOutcome(f.journal, f.f.command.cmd_id)?.status,
+    'not-sent',
+  )
+  assert.equal(sends, 1)
+  assert.equal(f.getWrites(), 0)
+})
+
+test('guarded driver rejection is settled without poisoning a sibling attempt', async (t) => {
+  let prepareCalls = 0
+  let sends = 0
+  const f = await fixture(false, 1000, undefined, {
+    async guardedPauseOnce() {
+      if (++prepareCalls === 1) throw new Error('synthetic preparation refusal')
+      return {
+        send() {
+          assert.throws(() => f.guard?.inspect(), /stack active/)
+          sends++
+          return undefined
+        },
+        async waitForAcknowledgement() {
+          return { acknowledged: true }
+        },
+      }
+    },
+  })
+  t.after(() => f.closeGuarded())
+  assert.equal(
+    (
+      await f.dispatcher.dispatch({
+        wire: f.wire,
+        capability: f.handle,
+        printerBinding: f.printerBinding,
+      })
+    ).kind,
+    'not-sent',
+  )
+  assert.equal(f.guard?.inspect().state, 'active')
+  const next = await signCommandV2(
+    {
+      ...f.f.command,
+      cmd_id: randomUUID(),
+      nonce: randomBytes(16).toString('base64url'),
+    },
+    f.f.pair.privateKey,
+  )
+  const result = await f.dispatcher.dispatch({
+    wire: encodeCommandV2(next),
+    capability: f.handle,
+    printerBinding: f.printerBinding,
+  })
+  assert.equal(result.kind, 'applied', JSON.stringify(result))
+  assert.equal(sends, 1)
+  assert.equal(f.driverEntryCount(), 0)
+})
+
+test('legacy close failure terminates unknown and retains its assignment slot', async () => {
+  const f = await fixture()
+  try {
+    f.setMode('fail-close')
+    const input = {
+      wire: f.wire,
+      capability: f.handle,
+      printerBinding: f.printerBinding,
+    }
+    const result = await f.dispatcher.dispatch(input)
+    assert.equal(result.kind, 'outcome-unknown')
+    assert.equal(result.reason, 'rpc-unknown')
+    assert.equal(f.getWrites(), 1)
+    assert.deepEqual(await f.dispatcher.dispatch(input), {
+      kind: 'rejected',
+      reason: 'busy',
+    })
+    assert.equal(f.preparationCount(), 1)
+    assert.equal(f.closeCount(), 1)
+    f.dispatcher.close()
+    await assert.rejects(f.dispatcher.settled, /synthetic close failure/)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('a rejected guarded driver close keeps ownership and seals every assignment', async (t) => {
+  const f = await fixture(false, 1000, undefined, {
+    async guardedPauseOnce() {
+      return null
+    },
+  })
+  t.after(() => f.dispatcher.close())
+  const sibling = await f.additional()
+  f.setMode('fail-close')
+  const dispatched = f.dispatcher.dispatch({
+    wire: f.wire,
+    capability: f.handle,
+    printerBinding: f.printerBinding,
+  })
+  await f.waitForClose()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(f.guard?.inspect().state, 'poisoned')
+  assert.deepEqual(await f.dispatcher.dispatch(sibling), {
+    kind: 'rejected',
+    reason: 'storage',
+  })
+  f.dispatcher.close()
+  assert.equal((await dispatched).kind, 'outcome-unknown')
+  await assert.rejects(f.dispatcher.settled, /synthetic close failure/)
+  await assert.rejects(f.guard!.revokeAndDrain(), /synthetic close failure/)
+  assert.equal(f.preparationCount(), 1)
+  assert.equal(f.closeCount(), 1)
+  assert.equal(f.driverEntryCount(), 0)
+  assert.throws(() => openCommandJournal(f.journalInput), /already owned/)
+  assert.throws(() => openGuardedJournal(f.journalInput), /already owned/)
+  // The owner and directory must remain intact until this test process exits.
+})
+
+for (const guarded of [false, true]) {
+  test(`real Bambu self-close retains the slot until actual socket close (guarded=${guarded})`, async (t) => {
+    const f = await fixture(false, 5000, undefined, undefined, { t, guarded })
+    assert.ok(f.production)
+    const production = f.production
+    const input = {
+      wire: f.wire,
+      capability: f.handle,
+      printerBinding: f.printerBinding,
+    }
+    let resultSettled = false
+    const dispatched = f.dispatcher.dispatch(input).then((result) => {
+      resultSettled = true
+      return result
+    })
+    await production.publishing
+    const lateCallbacks = production.socket.listeners('drain')
+    production.getClient().emit('packetreceive', {
+      cmd: 'publish',
+      topic: 'unexpected',
+      qos: 0,
+      dup: false,
+      retain: false,
+      payload: Buffer.alloc(0),
+    })
+    await production.socket.destroying.promise
+    for (const callback of lateCallbacks) callback()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(resultSettled, false)
+    assert.deepEqual(await f.dispatcher.dispatch(input), {
+      kind: 'rejected',
+      reason: 'busy',
+    })
+    assert.equal(f.guard?.inspect().state, guarded ? 'active' : undefined)
+    production.socket.finishWrite()
+    production.socket.finishClose()
+    assert.equal((await dispatched).kind, 'outcome-unknown')
+    assert.equal(production.sends(), 1)
+    assert.equal(production.connects(), 1)
+    assert.notEqual((await f.dispatcher.dispatch(input)).reason, 'busy')
+    if (guarded) await f.closeGuarded()
+    else f.cleanup()
+  })
+  for (const source of [
+    'dispatcher-finally',
+    'transport-self-close',
+  ] as const) {
+    test(`real Bambu ${source} rejection settles without releasing writer ownership (guarded=${guarded})`, async (t) => {
+      const f = await fixture(false, 5000, undefined, undefined, { t, guarded })
+      assert.ok(f.production)
+      assert.ok(f.router)
+      const production = f.production
+      const failure = new Error('controlled Bambu close rejection')
+      const input = {
+        wire: f.wire,
+        capability: f.handle,
+        printerBinding: f.printerBinding,
+      }
+      const dispatched = f.dispatcher.dispatch(input)
+      await production.publishing
+      const client = production.getClient()
+      // MQTT's real publish callback may remain registered on stream drain.
+      const lateCallbacks = production.socket.listeners('drain')
+      const endMock = t.mock.method(client, 'end', () => {
+        throw failure
+      })
+      if (source === 'dispatcher-finally') {
+        production.socket.finishWrite()
+        production.socket.emit('drain')
+        f.advance(1)
+        production.report('PAUSE')
+      } else {
+        client.emit('packetreceive', {
+          cmd: 'publish',
+          topic: 'unexpected',
+          qos: 0,
+          dup: false,
+          retain: false,
+          payload: Buffer.alloc(0),
+        })
+      }
+      await production.socket.destroying.promise
+      const result = await dispatched
+      assert.equal(result.kind, 'outcome-unknown')
+      assert.equal(production.sends(), 1)
+      assert.deepEqual(await f.dispatcher.dispatch(input), {
+        kind: 'rejected',
+        reason: guarded ? 'storage' : 'busy',
+      })
+      const stop = await signCommandV2(
+        {
+          ...f.f.command,
+          purpose: 'printer-control',
+          cmd_id: randomUUID(),
+          action: 'emergency_stop',
+          nonce: randomBytes(16).toString('base64url'),
+        },
+        f.f.pair.privateKey,
+      )
+      assert.deepEqual(
+        await f.dispatcher.dispatch({ ...input, wire: encodeCommandV2(stop) }),
+        { kind: 'rejected', reason: guarded ? 'storage' : 'busy' },
+      )
+      await assert.rejects(
+        f.router.prepare({
+          binding: f.printerBinding,
+          signal: new AbortController().signal,
+        }),
+        /Pause attempt unavailable/,
+      )
+      await assert.rejects(
+        f.router.closeAttempt(f.printerBinding),
+        (error) => error === failure,
+      )
+      assert.equal(production.connects(), 1)
+      f.dispatcher.close()
+      await assert.rejects(f.dispatcher.settled, (error) => error === failure)
+      if (guarded) {
+        assert.equal(f.guard?.inspect().state, 'poisoned')
+        await assert.rejects(
+          f.guard!.revokeAndDrain(),
+          (error) => error === failure,
+        )
+      }
+      for (const callback of lateCallbacks) callback()
+      production.socket.finishWrite()
+      production.socket.emit('drain')
+      f.advance(1)
+      production.report('PAUSE')
+      production.socket.finishClose()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      await assert.rejects(
+        f.router.closeAttempt(f.printerBinding),
+        (error) => error === failure,
+      )
+      await assert.rejects(
+        f.router.prepare({
+          binding: f.printerBinding,
+          signal: new AbortController().signal,
+        }),
+        /Pause attempt unavailable/,
+      )
+      assert.equal(production.sends(), 1)
+      assert.equal(production.connects(), 1)
+      if (guarded) assert.equal(f.guard?.inspect().state, 'poisoned')
+      else f.cleanup()
+      endMock.mock.restore()
+      // Poisoned journal ownership survives until process exit; retain its
+      // directory for the task's post-process resource audit.
+      if (guarded)
+        writeFileSync(
+          join(f.directory, 'task-owned-poisoned-journal'),
+          'controlled close rejection\n',
+        )
+    })
+  }
+}

@@ -34,7 +34,14 @@ export type KobraXOutcome<T = undefined> =
   | { kind: 'received' }
   | { kind: 'unanswered' }
 
-export function refusedLocally(reason: string): KobraXOutcome<never> {
+/** A refusal this connection decided itself, before anything was published. */
+export interface KobraXLocalRefusal {
+  kind: 'refused'
+  stage: 'local'
+  reason: string
+}
+
+export function refusedLocally(reason: string): KobraXLocalRefusal {
   return { kind: 'refused', stage: 'local', reason }
 }
 
@@ -90,6 +97,21 @@ export interface KobraXRequestSpec<T = undefined> {
   /** Last check before the single send. False sends nothing. */
   beforeSend(): boolean
   signal?: AbortSignal
+}
+
+/**
+ * One request whose registration is already complete and whose wire bytes are
+ * already fixed. Nothing here reads the caller's data again: `send` publishes
+ * the exact topic and payload captured at preparation, on the caller's own
+ * synchronous stack, and starts the result window at that moment.
+ */
+export interface KobraXPreparedSend<T = undefined> {
+  /** The single publish. One use; a second call does nothing. */
+  send(): undefined
+  /** Settles once the request ends, never before the send. */
+  readonly completion: Promise<KobraXOutcome<T>>
+  /** Ends the request without ever publishing. Nothing after it reaches the wire. */
+  cancel(): void
 }
 
 /**
@@ -150,10 +172,14 @@ export function createKobraXRequests(input: {
   >()
   /** When a request last ended without a result, by type and action. */
   const endedWithoutResult = new Map<string, number>()
+  /** Ends one request that has not settled yet; close settles every one. */
+  const unsettled = new Set<() => void>()
+  let closed = false
   const routeKey = (type: string, action: string) => `${type}\0${action}`
 
   /** Acknowledgement on `<deviceId>/response`: "received" only. */
   function handleAck(payload: unknown) {
+    if (closed) return
     const message = record(payload)
     if (typeof message.msgid !== 'string') return
     const code = message.code
@@ -161,10 +187,11 @@ export function createKobraXRequests(input: {
   }
 
   function isPending(report: KobraXReport) {
-    return waiting.get(report.msgid)?.owns(report) === true
+    return !closed && waiting.get(report.msgid)?.owns(report) === true
   }
 
   function handleReport(report: KobraXReport) {
+    if (closed) return
     for (const listener of [...listeners]) listener(report)
   }
 
@@ -173,147 +200,231 @@ export function createKobraXRequests(input: {
     return () => listeners.delete(listener)
   }
 
-  function send<T = undefined>(
-    spec: KobraXRequestSpec<T>,
-  ): Promise<KobraXOutcome<T>> {
-    return new Promise((resolve) => {
-      if (spec.signal?.aborted) {
-        resolve(refusedLocally('aborted'))
-        return
-      }
-      const msgid = randomUUID()
-      issued.add(msgid)
-      if (issued.size > issuedLimit)
-        issued.delete(issued.values().next().value as string)
-      waiting.set(msgid, {
-        type: spec.type,
-        action: spec.action,
-        acked: false,
-        owns: () => false,
-      })
-      // A late report of an earlier request on this route cannot be told
-      // from this request's own, so this request gets no printer-assigned route.
-      const key = routeKey(spec.type, spec.action)
-      const earlier = endedWithoutResult.get(key)
-      const lateRisk =
-        earlier !== undefined && Date.now() - earlier < lateReportMs
-      let acked = false
-      let finished = false
-      let timer: NodeJS.Timeout | undefined
-      let stop: () => void = () => {}
-      function finish(outcome: KobraXOutcome<T>) {
-        if (finished) return
-        finished = true
-        clearTimeout(timer)
-        acks.delete(msgid)
-        waiting.delete(msgid)
-        if (outcome.kind !== 'confirmed')
-          endedWithoutResult.set(key, Date.now())
-        stop()
-        spec.signal?.removeEventListener('abort', onAbort)
-        resolve(outcome)
-      }
-      function onAbort() {
-        finish(acked ? { kind: 'received' } : { kind: 'unanswered' })
-      }
-      // Exact: this request's own msgid with the right type and action. Only
-      // this is evidence that the printer acted on this request.
-      const ownsReport = (report: KobraXReport) =>
-        report.msgid === msgid &&
-        report.type === spec.type &&
-        report.action === spec.action
-      // Printer-assigned firmware gets the narrower route described on
-      // `KobraXReportIdentity`. Such a report can settle the request but is
-      // never evidence of an effect: `confirmed.correlated` stays false.
-      const settlesReport = (report: KobraXReport) => {
-        if (ownsReport(report)) return true
-        if (report.type !== spec.type || report.action !== spec.action)
-          return false
-        if (!printerAssigned || !acked || lateRisk) return false
-        if (report.msgid !== '' && issued.has(report.msgid)) return false
-        let sharing = 0
-        for (const other of waiting.values())
-          if (other.type === spec.type && other.action === spec.action)
-            sharing++
-        return sharing === 1
-      }
-      stop = onReport((report) => {
-        if (!settlesReport(report) || Number.isNaN(report.code)) return
-        const refusal = reportRefusal(report)
-        // A failure report may carry no payload to match; it still refuses.
-        const matches =
-          !spec.accept ||
-          spec.accept(report) ||
-          (refusal !== null && Object.keys(report.data).length === 0)
-        if (!matches) return
-        if (refusal !== null) {
-          finish({
-            kind: 'refused',
-            stage: 'printer',
-            reason: 'printer-refused',
-            ...(typeof refusal === 'number' ? { code: refusal } : {}),
-          })
-          return
-        }
-        if (spec.effect && !spec.effect(report)) return
+  /**
+   * Registers one request and returns its single publish. Nothing is written
+   * and no result window is running until `publish` is called, so a prepared
+   * request can be registered now and handed to the wire later, or dropped.
+   */
+  function open<T>(
+    spec: Omit<KobraXRequestSpec<T>, 'beforeSend'> & {
+      beforeSend?: () => boolean
+    },
+  ) {
+    if (closed || spec.signal?.aborted) return undefined
+    const msgid = randomUUID()
+    issued.add(msgid)
+    if (issued.size > issuedLimit)
+      issued.delete(issued.values().next().value as string)
+    waiting.set(msgid, {
+      type: spec.type,
+      action: spec.action,
+      acked: false,
+      owns: () => false,
+    })
+    // A late report of an earlier request on this route cannot be told
+    // from this request's own, so this request gets no printer-assigned route.
+    const key = routeKey(spec.type, spec.action)
+    const earlier = endedWithoutResult.get(key)
+    const lateRisk =
+      earlier !== undefined && Date.now() - earlier < lateReportMs
+    let acked = false
+    let finished = false
+    let published = false
+    let timer: NodeJS.Timeout | undefined
+    let stop: () => void = () => {}
+    let settle: (outcome: KobraXOutcome<T>) => void = () => {}
+    const completion = new Promise<KobraXOutcome<T>>((resolve) => {
+      settle = resolve
+    })
+    function finish(outcome: KobraXOutcome<T>) {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      acks.delete(msgid)
+      waiting.delete(msgid)
+      unsettled.delete(end)
+      if (outcome.kind !== 'confirmed') endedWithoutResult.set(key, Date.now())
+      stop()
+      spec.signal?.removeEventListener('abort', onAbort)
+      settle(outcome)
+    }
+    function onAbort() {
+      finish(acked ? { kind: 'received' } : { kind: 'unanswered' })
+    }
+    /** The transport is gone and can never answer this request. */
+    function end() {
+      finish(acked ? { kind: 'received' } : { kind: 'unanswered' })
+    }
+    unsettled.add(end)
+    // Exact: this request's own msgid with the right type and action. Only
+    // this is evidence that the printer acted on this request.
+    const ownsReport = (report: KobraXReport) =>
+      report.msgid === msgid &&
+      report.type === spec.type &&
+      report.action === spec.action
+    // Printer-assigned firmware gets the narrower route described on
+    // `KobraXReportIdentity`. Such a report can settle the request but is
+    // never evidence of an effect: `confirmed.correlated` stays false.
+    const settlesReport = (report: KobraXReport) => {
+      if (ownsReport(report)) return true
+      if (report.type !== spec.type || report.action !== spec.action)
+        return false
+      if (!printerAssigned || !acked || lateRisk) return false
+      if (report.msgid !== '' && issued.has(report.msgid)) return false
+      let sharing = 0
+      for (const other of waiting.values())
+        if (other.type === spec.type && other.action === spec.action) sharing++
+      return sharing === 1
+    }
+    stop = onReport((report) => {
+      if (!settlesReport(report) || Number.isNaN(report.code)) return
+      const refusal = reportRefusal(report)
+      // A failure report may carry no payload to match; it still refuses.
+      const matches =
+        !spec.accept ||
+        spec.accept(report) ||
+        (refusal !== null && Object.keys(report.data).length === 0)
+      if (!matches) return
+      if (refusal !== null) {
         finish({
-          kind: 'confirmed',
-          report,
-          correlated: ownsReport(report),
-          ...(spec.effect ? { effectMatches: spec.effect } : {}),
-          data: (spec.result ? spec.result(report) : undefined) as T,
+          kind: 'refused',
+          stage: 'printer',
+          reason: 'printer-refused',
+          ...(typeof refusal === 'number' ? { code: refusal } : {}),
         })
-      })
-      const entry = waiting.get(msgid)
-      if (entry) entry.owns = ownsReport
-      acks.set(msgid, (code) => {
-        if (code !== undefined && code !== 0 && code !== 200) {
-          finish({
-            kind: 'refused',
-            stage: 'printer',
-            reason: 'ack-refused',
-            code,
-          })
-          return
-        }
-        acked = true
-        const pending = waiting.get(msgid)
-        if (pending) pending.acked = true
-      })
-      spec.signal?.addEventListener('abort', onAbort, { once: true })
-      timer = setTimeout(
-        () => finish(acked ? { kind: 'received' } : { kind: 'unanswered' }),
-        spec.resultTimeoutMs ?? defaultTimeout,
-      )
-      // The guard and the one publish share this synchronous stack.
-      let allowed = false
-      try {
-        allowed = spec.beforeSend() === true
-      } catch {
-        allowed = false
-      }
-      if (!allowed) {
-        finish(refusedLocally('not-authorized'))
         return
       }
-      try {
-        input.publish(
-          input.topic(spec.type),
-          JSON.stringify({
-            type: spec.type,
-            action: spec.action,
-            msgid,
-            timestamp: Date.now(),
-            data: spec.data ?? {},
-          }),
-          () => finish({ kind: 'unanswered' }),
-        )
-      } catch {
-        finish({ kind: 'unanswered' })
+      if (spec.effect && !spec.effect(report)) return
+      finish({
+        kind: 'confirmed',
+        report,
+        correlated: ownsReport(report),
+        ...(spec.effect ? { effectMatches: spec.effect } : {}),
+        data: (spec.result ? spec.result(report) : undefined) as T,
+      })
+    })
+    const entry = waiting.get(msgid)
+    if (entry) entry.owns = ownsReport
+    acks.set(msgid, (code) => {
+      if (code !== undefined && code !== 0 && code !== 200) {
+        finish({
+          kind: 'refused',
+          stage: 'printer',
+          reason: 'ack-refused',
+          code,
+        })
+        return
       }
+      acked = true
+      const pending = waiting.get(msgid)
+      if (pending) pending.acked = true
+    })
+    spec.signal?.addEventListener('abort', onAbort, { once: true })
+    return {
+      msgid,
+      completion,
+      /** Starts the result window and performs the one publish. */
+      publish(topic: string, payload: string) {
+        if (finished || published) return
+        published = true
+        timer = setTimeout(
+          () => finish(acked ? { kind: 'received' } : { kind: 'unanswered' }),
+          spec.resultTimeoutMs ?? defaultTimeout,
+        )
+        try {
+          input.publish(topic, payload, () => finish({ kind: 'unanswered' }))
+        } catch {
+          finish({ kind: 'unanswered' })
+        }
+      },
+      /** Ends the request before it reached the wire. */
+      cancel(reason: string) {
+        if (published) return
+        finish(refusedLocally(reason))
+      },
+    }
+  }
+
+  /** The request envelope of bloodf/OrcaSlicer `KobraX.cpp` `request`. */
+  function envelope<T>(
+    spec: Omit<KobraXRequestSpec<T>, 'beforeSend'>,
+    msgid: string,
+  ) {
+    return JSON.stringify({
+      type: spec.type,
+      action: spec.action,
+      msgid,
+      timestamp: Date.now(),
+      data: spec.data ?? {},
     })
   }
 
-  return { send, handleAck, handleReport, isPending, onReport }
+  function send<T = undefined>(
+    spec: KobraXRequestSpec<T>,
+  ): Promise<KobraXOutcome<T>> {
+    const request = open<T>(spec)
+    if (!request)
+      return Promise.resolve(
+        closed ? refusedLocally('closed') : refusedLocally('aborted'),
+      )
+    // The guard and the one publish share this synchronous stack.
+    let allowed = false
+    try {
+      allowed = spec.beforeSend() === true
+    } catch {
+      allowed = false
+    }
+    if (!allowed) {
+      request.cancel('not-authorized')
+      return request.completion
+    }
+    request.publish(input.topic(spec.type), envelope(spec, request.msgid))
+    return request.completion
+  }
+
+  /**
+   * Registers the request and fixes its wire bytes now, and returns the single
+   * publish behind an explicit handoff. Nothing is written until `send` runs,
+   * and nothing reads `spec` again after this call.
+   */
+  function prepareSend<T = undefined>(
+    spec: Omit<KobraXRequestSpec<T>, 'beforeSend'>,
+  ): KobraXPreparedSend<T> | undefined {
+    const request = open<T>(spec)
+    if (!request) return undefined
+    const topic = input.topic(spec.type)
+    const payload = envelope(spec, request.msgid)
+    return {
+      send() {
+        request.publish(topic, payload)
+        return undefined
+      },
+      completion: request.completion,
+      cancel() {
+        request.cancel('not-sent')
+      },
+    }
+  }
+
+  /** Ends every request and drops the routes: no later report settles anything. */
+  function close() {
+    if (closed) return
+    closed = true
+    for (const end of [...unsettled]) end()
+    listeners.clear()
+    acks.clear()
+    waiting.clear()
+    unsettled.clear()
+  }
+
+  return {
+    send,
+    prepareSend,
+    close,
+    handleAck,
+    handleReport,
+    isPending,
+    onReport,
+  }
 }
 export type KobraXRequests = ReturnType<typeof createKobraXRequests>

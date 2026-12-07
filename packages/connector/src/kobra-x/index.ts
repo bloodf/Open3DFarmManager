@@ -30,6 +30,8 @@ export type { KobraXControl } from './control.ts'
 export type { KobraXJobUsage } from './usage.ts'
 
 export async function connectKobraX(options: {
+  /** Guarded owners require actual callback drain proof, including setup. */
+  requireDrainedWrites?: boolean
   address: string
   printerKey: string
   clientIdentity?: { cert: Buffer | string; key: Buffer | string }
@@ -146,12 +148,51 @@ export async function connectKobraX(options: {
   )
   let accepted = false
   let ready = false
+  let closed = false
+  /**
+   * Write callbacks this connection is still waiting on: command publishes,
+   * state queries and the status subscription. A callback that has not fired
+   * may still be writing, so guarded closing waits for all of them.
+   * A forced end is not proof that the write drained. Ordinary transport cleanup
+   * does not own that guarded lifecycle and must still force the socket closed.
+   */
+  const pendingWrites = new Set<Promise<void>>()
+  /**
+   * Settles the setup-phase callbacks among those. Closing sets `closed`, which
+   * stops `query` before it publishes, so a setup callback still outstanding
+   * can no longer put anything on the wire: it is settled rather than waited
+   * for, because a transport that died during setup will never answer it.
+   */
+  const setupSettles = new Set<() => void>()
+  function trackWrite(start: (settle: () => void) => void, setup = false) {
+    let settle: () => void = () => {}
+    const done = new Promise<void>((resolve) => {
+      settle = () => resolve()
+    })
+    pendingWrites.add(done)
+    const end = () => {
+      setupSettles.delete(end)
+      if (!pendingWrites.delete(done)) return
+      settle()
+    }
+    if (setup) setupSettles.add(end)
+    try {
+      start(end)
+    } catch (error) {
+      end()
+      throw error
+    }
+  }
   const requests = createKobraXRequests({
     topic: (type) => `${path}/${modeId}/${deviceId}/${type}`,
     publish(topic, payload, failed) {
+      if (closed) throw new Error('Kobra X connection closed')
       if (!client.connected) throw new Error('Kobra X is not connected')
-      client.publish(topic, payload, (error) => {
-        if (error) failed(error)
+      trackWrite((settle) => {
+        client.publish(topic, payload, (error) => {
+          if (error) failed(error)
+          settle()
+        })
       })
     },
     ...(options.resultTimeoutMs !== undefined
@@ -184,15 +225,32 @@ export async function connectKobraX(options: {
       : {}),
   })
   let closing: Promise<void> | undefined
-  const close = () => {
+  const close = (drainWrites = false) => {
     if (closing) return closing
+    closed = true
+    setupStopped = true
+    // No request outlives the transport: settle every one of them now, so a
+    // request that can never be answered cannot keep this close pending.
+    requests.close()
     usage.close()
-    closing = client.endAsync(true).then(() => {
+    // A setup callback still outstanding can no longer publish, because
+    // `query` returns once `closed` is set.
+    for (const end of [...setupSettles]) end()
+    closing = (async () => {
+      // End may cancel transport work, so never put callback drain before it.
+      // Its completion alone is not guarded proof that those writers ceased.
+      await Promise.all([
+        client.endAsync(true),
+        ...(options.requireDrainedWrites || drainWrites
+          ? [Promise.allSettled([...pendingWrites])]
+          : []),
+      ])
       state.disconnect()
-    })
+    })()
     return closing
   }
   function query(type: KobraXQuery) {
+    if (closed) return
     checkSetup()
     if (!client.connected) return
     // The Orca LAN client sends timestamped, null-data requests for info,
@@ -203,15 +261,18 @@ export async function connectKobraX(options: {
         : { timestamp: Date.now(), data: null }
     const msgid = randomUUID()
     queryEvidence.issue(type, msgid)
-    client.publish(
-      `${path}/${modeId}/${deviceId}/${type}`,
-      JSON.stringify({
-        type,
-        action: queries[type],
-        msgid,
-        ...envelope,
-      }),
-    )
+    trackWrite((settle) => {
+      client.publish(
+        `${path}/${modeId}/${deviceId}/${type}`,
+        JSON.stringify({
+          type,
+          action: queries[type],
+          msgid,
+          ...envelope,
+        }),
+        () => settle(),
+      )
+    })
   }
   let abort = () => {}
   let clearSetupTimer = () => {}
@@ -264,29 +325,35 @@ export async function connectKobraX(options: {
       accepted = true
       // The public tree carries `<type>/report` and the per-request
       // `response` acknowledgements ("received" only).
-      client.subscribe(`${reports}#`, (error, grants) => {
-        if (error || !grants?.length || grants[0]?.qos === 128) {
-          failed(new Error('Kobra X status subscription failed'))
-          return
-        }
-        try {
-          for (const type of [
-            'info',
-            'status',
-            'print',
-            'tempature',
-            'multiColorBox',
-            'extfilbox',
-          ] as const)
-            query(type)
-        } catch (error) {
-          failed(error instanceof Error ? error : new Error(String(error)))
-          return
-        }
-        clearTimeout(timer)
-        ready = true
-        resolve()
-      })
+      trackWrite((settle) => {
+        client.subscribe(`${reports}#`, (error, grants) => {
+          try {
+            if (error || !grants?.length || grants[0]?.qos === 128) {
+              failed(new Error('Kobra X status subscription failed'))
+              return
+            }
+            try {
+              for (const type of [
+                'info',
+                'status',
+                'print',
+                'tempature',
+                'multiColorBox',
+                'extfilbox',
+              ] as const)
+                query(type)
+            } catch (error) {
+              failed(error instanceof Error ? error : new Error(String(error)))
+              return
+            }
+            clearTimeout(timer)
+            ready = true
+            resolve()
+          } finally {
+            settle()
+          }
+        })
+      }, true)
     })
   })
   client.on('message', (topic, payload, packet) => {

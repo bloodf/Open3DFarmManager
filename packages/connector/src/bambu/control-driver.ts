@@ -86,6 +86,8 @@ export function openFixedBambuControl(input: {
   let sent: BambuSentRequest | null = null
   let reply: BambuReply = 'none'
   let notify: (() => void) | undefined
+  const children = new Set<Promise<unknown>>()
+  let closing: Promise<void> | undefined
   const controller = new AbortController()
   const failure = () => new Error('Bambu control unavailable')
   function current() {
@@ -224,7 +226,7 @@ export function openFixedBambuControl(input: {
   input.signal.addEventListener('abort', stop, { once: true })
   if (input.signal.aborted) stop()
   function wait(predicate: () => boolean): Promise<void> {
-    return new Promise((resolve, reject) => {
+    const child = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         notify = undefined
         reject(
@@ -250,6 +252,12 @@ export function openFixedBambuControl(input: {
       notify = check
       check()
     })
+    children.add(child)
+    void child.then(
+      () => children.delete(child),
+      () => children.delete(child),
+    )
+    return child
   }
   /**
    * The single request of this attempt. Lifecycle actions are confirmed by their
@@ -257,11 +265,11 @@ export function openFixedBambuControl(input: {
    * acknowledged by the first report received after the send. That proves the
    * printer kept serving this connection, not that the setting took effect.
    */
-  async function send(
+  function preflight(
     next: ExtendedControlAction,
     args: Record<string, unknown>,
-    request: Parameters<PauseDriver['pauseOnce']>[0],
-  ): Promise<{ acknowledged: boolean }> {
+    request: { binding: PrinterBinding; signal: AbortSignal },
+  ) {
     current()
     if (
       !prepared ||
@@ -295,24 +303,67 @@ export function openFixedBambuControl(input: {
     } catch {
       throw failure()
     }
-    action = next
-    sent = sentBambuRequest(payload)
-    reply = 'none'
-    sentSequence = sequence
-    sentMono = input.clock.monotonicNow()
-    await transport.publish(payload, () => {
-      current()
-      return !request.signal.aborted && request.beforeSend()
-    })
-    await wait(
-      () =>
-        !!latest &&
-        latest.sequence > sentSequence &&
-        (!lifecycle(next) || latest.printState === controlTargetState(next)),
+    const preparedSend = transport.preparePublish(payload)
+    const capturedSent = sentBambuRequest(payload)
+    const capturedMono = input.clock.monotonicNow()
+    const acknowledgement = async () => {
+      await preparedSend.completion
+      await wait(
+        () =>
+          !!latest &&
+          latest.sequence > sentSequence &&
+          (!lifecycle(next) || latest.printState === controlTargetState(next)),
+      )
+      return { acknowledged: true }
+    }
+    let resolveCompletion!: (result: { acknowledged: boolean }) => void
+    let rejectCompletion!: (error: unknown) => void
+    const completion = new Promise<{ acknowledged: boolean }>(
+      (resolve, reject) => {
+        resolveCompletion = resolve
+        rejectCompletion = reject
+      },
     )
-    return { acknowledged: true }
+    children.add(completion)
+    void acknowledgement().then(resolveCompletion, rejectCompletion)
+    void completion.then(
+      () => children.delete(completion),
+      () => children.delete(completion),
+    )
+    let used = false
+    return Object.freeze({
+      send(): undefined | 'not-sent' {
+        if (used) throw failure()
+        used = true
+        if (preparedSend.cancelled) return 'not-sent'
+        action = next
+        sent = capturedSent
+        reply = 'none'
+        sentSequence = sequence
+        sentMono = capturedMono
+        return preparedSend.send()
+      },
+      waitForAcknowledgement: () => completion,
+    })
+  }
+  async function send(
+    next: ExtendedControlAction,
+    args: Record<string, unknown>,
+    request: Parameters<PauseDriver['pauseOnce']>[0],
+  ) {
+    const preparedSend = preflight(next, args, request)
+    current()
+    if (request.signal.aborted || !request.beforeSend()) throw failure()
+    if (preparedSend.send() === 'not-sent') throw failure()
+    return preparedSend.waitForAcknowledgement()
   }
   const driver: PauseDriver = {
+    async guardedExecute(next, args, request) {
+      return preflight(next, args, request)
+    },
+    async guardedPauseOnce(request) {
+      return preflight(request.action ?? 'pause', request.args ?? {}, request)
+    },
     execute: (next, args, request) => send(next, args, request),
     pauseOnce: (request) => send(request.action ?? 'pause', {}, request),
     async waitForPaused(request) {
@@ -343,8 +394,16 @@ export function openFixedBambuControl(input: {
       prepared = true
     },
     close() {
+      if (closing) return closing
       stop()
-      return transport.close()
+      const retained = [...children]
+      closing = (async () => {
+        // Cancellation rejects acknowledgement waits; transport failure still fails close.
+        const closed = transport.close()
+        await Promise.all([closed, Promise.allSettled(retained)])
+      })()
+      void closing.catch(() => {})
+      return closing
     },
   }
 }

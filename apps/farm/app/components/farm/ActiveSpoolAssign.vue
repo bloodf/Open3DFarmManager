@@ -9,6 +9,9 @@ import {
 } from '../../utils/slot-spools.ts'
 import FarmSpool from '../spool-art/FarmSpool.vue'
 import FarmMaterials from '../FarmMaterials.vue'
+import ExpandedSpoolPicker from '../spool/ExpandedSpoolPicker.vue'
+import Button from '../ui/Button.vue'
+import type { ExpandedSpoolPickerController } from '../../composables/useExpandedSpoolPicker.ts'
 import { pickerSpools } from '../../utils/orca-farm-materials/selection.ts'
 import { sameSlots } from '../../utils/spool-form-state.ts'
 import {
@@ -46,6 +49,11 @@ const props = defineProps<{
   moonrakerManaged?: boolean
   /** Live materials of the printer, to draw each slot's spool. Never last-known ones. */
   materials?: PrinterState['materials']
+  /**
+   * Expanded spool query for this assignment. Absent when no trusted live
+   * service exists, which keeps the legacy view exactly as it was.
+   */
+  expandedPicker?: ExpandedSpoolPickerController | null
 }>()
 const emit = defineEmits<{
   /** Emitted only after a successful local storage write. */
@@ -147,6 +155,16 @@ const currentService = computed(() => {
 })
 const options = computed(() => pickerSpools(currentService.value?.spools ?? []))
 const supportedSlots = computed(() => context.value?.slots ?? [])
+// Slot a row chosen in the expanded query is pre-filled into. It is only the
+// target of the pre-fill; the existing confirmation grants are untouched.
+const expandedSlot = ref('')
+watch(
+  supportedSlots,
+  (slots) => {
+    if (!slots.includes(expandedSlot.value)) expandedSlot.value = slots[0] ?? ''
+  },
+  { immediate: true },
+)
 const unavailableSlots = computed(() =>
   unavailableSpoolSlots(selection.value, supportedSlots.value),
 )
@@ -328,6 +346,32 @@ function remove(slot: string) {
   manual.value = { ...manual.value, [slot]: '' }
   notices.value = { ...notices.value, [slot]: 'Associação removida.' }
   emit('change', outcome.selection)
+}
+
+/**
+ * A row chosen in the expanded query only pre-fills the existing manual
+ * identifier field. It creates no draft, saves nothing, binds no spool and
+ * dispatches no command: the user still presses “Selecionar” and then confirms
+ * under the pre-existing edit and confirmation grants.
+ */
+function prefillFromExpanded(intent: { generation: number; spoolId: number }) {
+  const picker = props.expandedPicker
+  const slot = expandedSlot.value
+  if (!picker || !slot || disabled.value) return
+  // An intent from a context that has already changed is dropped.
+  if (intent.generation !== picker.view.generation) return
+  clearMessages(slot)
+  manual.value = { ...manual.value, [slot]: String(intent.spoolId) }
+  notices.value = {
+    ...notices.value,
+    [slot]: `Bobina #${intent.spoolId} preenchida pela consulta ampliada. Use “Selecionar” e depois confirme.`,
+  }
+}
+
+function onExpandedSelect(intent: { generation: number; spoolId: number }) {
+  // Review evidence for the query, plus the local pre-fill above.
+  props.expandedPicker?.select(intent)
+  prefillFromExpanded(intent)
 }
 </script>
 
@@ -520,6 +564,42 @@ function remove(slot: string) {
       presentes no inventário atual podem ser confirmadas. Remover a associação
       vale apenas neste navegador.
     </p>
+    <div v-if="expandedPicker" class="expanded-inventory">
+      <Button
+        v-if="!expandedPicker.view.expanded"
+        @click="expandedPicker.openPicker()"
+      >
+        Consultar inventário ampliado
+      </Button>
+      <template v-else>
+        <Button @click="expandedPicker.closePicker()">
+          Fechar consulta ampliada
+        </Button>
+        <template v-if="supportedSlots.length > 1">
+          <label :for="`expanded-slot-${printerKey}`">
+            Bandeja de destino da seleção ampliada
+          </label>
+          <select :id="`expanded-slot-${printerKey}`" v-model="expandedSlot">
+            <option v-for="slot in supportedSlots" :key="slot" :value="slot">
+              {{ farmSlotLabel(slot) }}
+            </option>
+          </select>
+        </template>
+        <ExpandedSpoolPicker
+          :eligible="expandedPicker.view.eligible"
+          :generation="expandedPicker.view.generation"
+          :status="expandedPicker.view.status"
+          :page="expandedPicker.view.page"
+          :has-previous="expandedPicker.view.hasPrevious"
+          :review="expandedPicker.view.review"
+          @search="expandedPicker.search"
+          @next="expandedPicker.next"
+          @previous="expandedPicker.previous"
+          @select="onExpandedSelect"
+          @current-row-review="expandedPicker.review"
+        />
+      </template>
+    </div>
   </section>
 </template>
 

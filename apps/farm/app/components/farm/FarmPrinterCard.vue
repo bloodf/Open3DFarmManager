@@ -24,6 +24,7 @@ import type {
   ActiveSpoolSelection,
   SpoolConfirmationContext,
 } from '../../utils/active-spool-confirmation.ts'
+import type { ExpandedSpoolPickerController } from '../../composables/useExpandedSpoolPicker.ts'
 import {
   KOBRA_X_DEVICE_CAPABILITIES,
   isKobraXAssignment,
@@ -40,6 +41,8 @@ const props = defineProps<{
   activeSpools?: readonly ActiveSpool[]
   /** Current farm, assignment and inventory service for the spool picker. */
   spoolContext?: () => SpoolConfirmationContext | null
+  /** Expanded spool query for this assignment; absent without a trusted service. */
+  expandedPicker?: ExpandedSpoolPickerController | null
 }>()
 const liveNow = props.liveNow
 const cardAlerts = computed(
@@ -223,6 +226,7 @@ function dateLabel(time: number) {
           "
           :bindings="bindings"
           :spool-context="spoolContext"
+          :expanded-picker="expandedPicker"
           :active-spools="
             row.observation.historical ||
             observationAge(row.observation, liveNow()).stale

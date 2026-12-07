@@ -149,10 +149,26 @@ export function createBambuControlTransport(
   let retries = 0
   let inflight = 0
   let timer: ReturnType<typeof setTimeout> | undefined
+  const pending = new Set<Promise<void>>()
+  const unsent = new Map<Promise<void>, () => void>()
+  const sent = new Map<
+    Promise<void>,
+    { detach: () => void; cancel: () => void }
+  >()
+  const streams = new Map<ReturnType<typeof tlsConnect>, Promise<void>>()
   let settle: () => void = () => {}
-  const done = new Promise<void>((resolve) => {
+  let rejectClose: (error: unknown) => void = () => {}
+  const done = new Promise<void>((resolve, reject) => {
     settle = resolve
+    rejectClose = reject
   })
+  void done.catch(() => {})
+  function failClose(error: unknown) {
+    // A rejected close is not socket quiescence. Settle command outcomes as
+    // unknown now, while the rejected close retains failed writer ownership.
+    for (const write of sent.values()) write.cancel()
+    rejectClose(error)
+  }
   const client = new MqttClient(
     () => {
       let remaining = 0
@@ -168,6 +184,10 @@ export function createBambuControlTransport(
         // A configured exact certificate pin is an alternative trust anchor.
         rejectUnauthorized: !options.pinSha256,
       })
+      streams.set(
+        socket,
+        new Promise<void>((resolve) => socket.once('close', resolve)),
+      )
       socket.prependListener('data', (chunk: Buffer) => {
         for (const byte of chunk) {
           if (body > 0) {
@@ -219,14 +239,38 @@ export function createBambuControlTransport(
     if (stopped) return done
     stopped = true
     clearTimeout(timer)
-    signal.removeEventListener('abort', close)
-    client.end(true, {}, () => {
-      try {
-        onConnection('closed')
-      } finally {
-        settle()
-      }
-    })
+    for (const cancel of unsent.values()) cancel()
+    unsent.clear()
+    signal.removeEventListener('abort', abort)
+    // Own the real socket-close barrier independently of MQTT's store callbacks.
+    // In MQTT 5.17 QoS 0 backpressure retains our callback on stream `drain`;
+    // forced end destroys the socket without ever invoking that callback.
+    function drain() {
+      const retained = [...sent.values()]
+      for (const write of retained) write.detach()
+      for (const socket of streams.keys()) socket.destroy()
+      return Promise.all(streams.values()).then(() => {
+        for (const write of retained) write.cancel()
+        sent.clear()
+      })
+    }
+    const drained = drain()
+    try {
+      client.end(true, {}, (error?: Error) => {
+        if (error) {
+          failClose(error)
+          return
+        }
+        try {
+          onConnection('closed')
+          void drained.then(settle, failClose)
+        } catch (error) {
+          failClose(error)
+        }
+      })
+    } catch (error) {
+      failClose(error)
+    }
     return done
   }
   client.on('error', () => {
@@ -283,37 +327,95 @@ export function createBambuControlTransport(
       if (!stopped) client.reconnect()
     }, limits.reconnectDelayMs)
   })
-  signal.addEventListener('abort', close, { once: true })
+  function abort() {
+    void close()
+  }
+  signal.addEventListener('abort', abort, { once: true })
   if (signal.aborted) void close()
   else client.connect()
-  function publish(request: unknown, beforeSend: () => boolean): Promise<void> {
+  function preparePublish(request: unknown) {
     let payload: string
     try {
       payload = JSON.stringify(ControlRequest.parse(request))
     } catch {
-      return Promise.reject(new Error('Bambu request unavailable'))
+      throw new Error('Bambu request unavailable')
     }
     if (
       stopped ||
       !client.connected ||
-      Buffer.byteLength(payload) > MAX_REQUEST_BYTES
+      Buffer.byteLength(payload) > MAX_REQUEST_BYTES ||
+      pending.size >= limits.maxInflight
     )
-      return Promise.reject(new Error('Bambu request unavailable'))
-    return new Promise<void>((resolve, reject) => {
-      if (beforeSend() !== true) {
-        reject(new Error('Bambu request denied'))
-        return
-      }
-      client.publish(
-        `device/${serial}/request`,
-        payload,
-        { qos: 0, retain: false },
-        (error) => {
-          if (error) reject(new Error('Bambu request unavailable'))
+      throw new Error('Bambu request unavailable')
+    let resolve!: () => void
+    let reject!: (error: Error) => void
+    const completion = new Promise<void>((ok, fail) => {
+      resolve = ok
+      reject = fail
+    })
+    // Register before exposing the synchronous handoff, including unsent cancellation.
+    let used = false
+    let cancelled = false
+    pending.add(completion)
+    unsent.set(completion, () => {
+      cancelled = true
+      used = true
+      pending.delete(completion)
+      reject(new Error('Bambu request not sent'))
+    })
+    void completion.catch(() => {})
+    return Object.freeze({
+      completion,
+      get cancelled() {
+        return cancelled
+      },
+      send(): undefined {
+        if (used) throw new Error('Bambu request already sent')
+        if (stopped) throw new Error('Bambu request unavailable')
+        used = true
+        unsent.delete(completion)
+        const stream = client.stream
+        const callback = (error?: Error | null) => {
+          pending.delete(completion)
+          sent.delete(completion)
+          if (stopped) reject(new Error('Bambu request outcome unknown'))
+          else if (error) reject(new Error('Bambu request unavailable'))
           else resolve()
-        },
-      )
+        }
+        sent.set(completion, {
+          // removeListener also removes EventEmitter's once wrapper by identity.
+          detach: () => stream.removeListener('drain', callback),
+          cancel: () => {
+            pending.delete(completion)
+            reject(new Error('Bambu request outcome unknown'))
+          },
+        })
+        try {
+          client.publish(
+            `device/${serial}/request`,
+            payload,
+            { qos: 0, retain: false },
+            callback,
+          )
+        } catch (error) {
+          pending.delete(completion)
+          sent.delete(completion)
+          reject(new Error('Bambu request unavailable'))
+          throw error
+        }
+        return undefined
+      },
     })
   }
-  return { done, close, publish }
+  function publish(request: unknown, beforeSend: () => boolean): Promise<void> {
+    try {
+      const prepared = preparePublish(request)
+      if (beforeSend() !== true) throw new Error('Bambu request denied')
+      prepared.send()
+      return prepared.completion
+    } catch (error) {
+      return Promise.reject(error)
+    }
+  }
+  return { done, close, publish, preparePublish }
 }

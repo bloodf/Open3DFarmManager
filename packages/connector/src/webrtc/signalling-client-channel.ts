@@ -1,4 +1,31 @@
 import {
+  EXPANDED_INVENTORY_SIGNALLING_PROTOCOL,
+  decodeNegotiatedSignallingServerFrame,
+  ExpandedInventoryClientControl,
+  type ExpandedInventoryServerControl,
+  type ExpandedInventoryNegotiationState,
+} from '../../../farm-protocol/src/expanded-inventory-negotiation.ts'
+export type ReadonlyInventoryAdapter = Readonly<{
+  onControl(control: ExpandedInventoryServerControl): void
+}>
+
+/** Inventory controls from the negotiated socket and its bounded proof sender. */
+export type ConnectorInventoryAdapter = Readonly<{
+  onControl(
+    control: ExpandedInventoryServerControl,
+    sendProof: (
+      frame: Extract<
+        ExpandedInventoryClientControl,
+        {
+          t: 'connector.inventory-service-proof'
+        }
+      >,
+    ) => void,
+  ): void | Promise<void>
+}>
+export type SignallingSocketAttempt = Readonly<{ protocol: string }>
+export const LEGACY_SIGNALLING_PROTOCOL = 'open3dfarm.signalling.v1'
+import {
   decodeSignallingServerFrame,
   encodeSignallingClientFrame,
   MAX_SIGNALLING_SOCKET_BYTES,
@@ -14,6 +41,7 @@ import {
 } from '../../../farm-protocol/src/pause-signalling.ts'
 import { BoundedReceive } from './bounded-receive.ts'
 export type SocketPort = {
+  selectedProtocol?(): string
   isOpen(): boolean
   bufferedBytes(): number
   send(wire: string, done: (error?: Error) => void): void
@@ -33,21 +61,22 @@ type ChannelOptions<ServerFrame> = {
   onOpen: () => void | Promise<void>
   onTerminal: (reason: string) => void
   clock?: ChannelClock
+  inventory?: Readonly<{
+    adapter: ConnectorInventoryAdapter
+    transportId(): string | undefined
+  }>
 }
 export const CLIENT_WRITE_LIMIT = 32768
 /** Application-owned queues only. These caps do not bound native/socket RSS. */
 class ClientChannel<ClientFrame, ServerFrame> {
+  #inventoryState: ExpandedInventoryNegotiationState = 'unsupported'
+  #inventorySelected = false
   #codec: Readonly<{
     decode(wire: unknown): ServerFrame
     encode(frame: ClientFrame): string
     maxBytes: number
   }>
-  #options: Readonly<{
-    onFrame: (frame: ServerFrame) => Promise<void>
-    onOpen: () => void | Promise<void>
-    onTerminal: (reason: string) => void
-    clock?: ChannelClock
-  }>
+  #options: Readonly<ChannelOptions<ServerFrame>>
   #clock: ChannelClock
   #queue: BoundedReceive
   #port: SocketPort | undefined
@@ -104,7 +133,45 @@ class ClientChannel<ClientFrame, ServerFrame> {
       process: async (raw) => {
         if (!this.current()) return
         try {
-          await this.#options.onFrame(this.#codec.decode(raw))
+          let frame: ServerFrame
+          try {
+            frame = this.#codec.decode(raw)
+          } catch (error) {
+            if (!this.#inventorySelected || !this.#options.inventory)
+              throw error
+            const control = decodeNegotiatedSignallingServerFrame(raw)
+            if (
+              control.t !== 'rtc.inventory-support' &&
+              control.t !== 'rtc.inventory-unavailable' &&
+              control.t !== 'connector.inventory-service-challenge' &&
+              control.t !== 'connector.inventory-role-observation' &&
+              control.t !== 'browser.inventory-role-observation'
+            )
+              throw error
+            if (control.transport_id !== this.#options.inventory.transportId())
+              throw Error('Inventory transport mismatch')
+            if (this.#inventoryState === 'unavailable')
+              throw Error('Inventory unavailable')
+            if (control.t === 'rtc.inventory-support') {
+              if (this.#inventoryState !== 'unsupported')
+                throw Error('Duplicate inventory support')
+              this.#inventoryState = 'support-known'
+            } else if (this.#inventoryState !== 'support-known') {
+              throw Error('Inventory support required')
+            }
+            if (control.t === 'rtc.inventory-unavailable')
+              this.#inventoryState = 'unavailable'
+            await this.#options.inventory.adapter.onControl(
+              Object.freeze(control),
+              (frame) => {
+                if (frame.t !== 'connector.inventory-service-proof')
+                  throw Error('Connector inventory proof required')
+                this.sendInventory(frame)
+              },
+            )
+            return
+          }
+          await this.#options.onFrame(frame)
         } catch {
           this.close('invalid-server-frame')
         }
@@ -189,12 +256,60 @@ class ClientChannel<ClientFrame, ServerFrame> {
     )
     this.schedule()
   }
-  connect(factory: () => SocketPort | Promise<SocketPort>) {
+  connect(
+    factory: (
+      attempt: SignallingSocketAttempt,
+    ) => SocketPort | Promise<SocketPort>,
+  ) {
     if (this.#connected || !this.current()) return
     this.#connected = true
+    this.connectAttempt(factory, !!this.#options.inventory)
+  }
+  private connectAttempt(
+    factory: (
+      attempt: SignallingSocketAttempt,
+    ) => SocketPort | Promise<SocketPort>,
+    expanded: boolean,
+    validateProtocol = expanded,
+  ) {
+    const protocol = expanded
+      ? EXPANDED_INVENTORY_SIGNALLING_PROTOCOL
+      : LEGACY_SIGNALLING_PROTOCOL
+    let attemptedFallback = false
+    const fallback = async () => {
+      if (attemptedFallback) return true
+      if (!expanded || this.#opened || !this.current()) return false
+      attemptedFallback = true
+      this.#unbind?.()
+      this.#unbind = undefined
+      const previous = this.#port
+      this.#port = undefined
+      if (previous) {
+        this.requestPortClose(previous)
+        if (this.#closeFailed || !previous.waitClosed) {
+          this.close('fallback-disposal')
+          return true
+        }
+        await Promise.race([previous.waitClosed(), this.#closed])
+      }
+      if (this.current()) this.connectAttempt(factory, false, true)
+      return true
+    }
+    const fail = (reason: string) => {
+      if (!expanded || this.#opened) {
+        this.close(reason)
+        return
+      }
+      void fallback()
+        .then((handled) => {
+          if (!handled) this.close(reason)
+        })
+        .catch(() => this.close('fallback-disposal'))
+    }
     const loading = Promise.resolve()
-      .then(factory)
+      .then(() => factory(Object.freeze({ protocol })))
       .then((port) => {
+        if (this.#ports.has(port)) throw Error('Socket reused across attempts')
         this.#ports.add(port)
         if (!this.current()) {
           this.requestPortClose(port)
@@ -202,10 +317,10 @@ class ClientChannel<ClientFrame, ServerFrame> {
         }
         return port
       })
-    this.#factorySettlement = loading.then(
-      () => {},
-      () => {},
-    )
+    this.#factorySettlement = Promise.all([
+      this.#factorySettlement,
+      loading.catch(() => {}),
+    ]).then(() => {})
     void (async () => {
       try {
         const port = await Promise.race([
@@ -220,7 +335,15 @@ class ClientChannel<ClientFrame, ServerFrame> {
         this.#port = port
         this.#unbind = port.bind({
           open: () => {
-            if (this.#opened || !this.current()) return
+            if (this.#port !== port || this.#opened || !this.current()) return
+            if (
+              (validateProtocol || port.selectedProtocol) &&
+              port.selectedProtocol?.() !== protocol
+            ) {
+              fail('socket-protocol')
+              return
+            }
+            this.#inventorySelected = expanded
             this.#opened = true
             this.#openSettlement = Promise.resolve()
               .then(() => {
@@ -229,6 +352,11 @@ class ClientChannel<ClientFrame, ServerFrame> {
               .catch(() => this.close('open-failed'))
           },
           message: (raw) => {
+            if (this.#port !== port || this.#terminal) return
+            if (!this.#opened) {
+              this.close('unexpected-server-frame')
+              return
+            }
             if (!this.#terminal) {
               const work = this.#queue.receive(raw)
               this.#receiveWork.add(work)
@@ -237,11 +365,17 @@ class ClientChannel<ClientFrame, ServerFrame> {
                 .catch(() => {})
             }
           },
-          error: () => this.close('socket-error'),
-          close: () => this.close('socket-closed'),
+          error: () => {
+            if (this.#port !== port) return
+            fail('socket-error')
+          },
+          close: () => {
+            if (this.#port !== port) return
+            fail('socket-closed')
+          },
         })
       } catch {
-        this.close('socket-start')
+        fail('socket-start')
       }
     })()
   }
@@ -291,11 +425,30 @@ class ClientChannel<ClientFrame, ServerFrame> {
     this.close('disposed')
     return this.#disposal
   }
+  sendInventory(input: ExpandedInventoryClientControl) {
+    const frame = ExpandedInventoryClientControl.parse(structuredClone(input))
+    if (
+      !this.current() ||
+      !this.#inventorySelected ||
+      this.#inventoryState !== 'support-known' ||
+      frame.transport_id !== this.#options.inventory?.transportId()
+    )
+      throw Error('Inventory support required')
+    this.write(JSON.stringify(frame))
+  }
   send(frame: ClientFrame) {
     if (!this.current()) throw Error('Client terminal')
     try {
-      const wire = this.#codec.encode(frame),
-        charge = new TextEncoder().encode(wire).byteLength + 14
+      this.write(this.#codec.encode(frame))
+    } catch {
+      this.close('send-failed')
+      throw Error('Signalling send failed')
+    }
+  }
+  private write(wire: string) {
+    if (!this.current()) throw Error('Client terminal')
+    try {
+      const charge = new TextEncoder().encode(wire).byteLength + 14
       const buffered = this.#port?.bufferedBytes()
       if (
         !this.#port?.isOpen() ||
@@ -377,7 +530,9 @@ export class PauseSignallingClientChannel extends ClientChannel<
   PauseSignallingClientFrame,
   PauseSignallingServerFrame
 > {
-  constructor(options: ChannelOptions<PauseSignallingServerFrame>) {
+  constructor(
+    options: Omit<ChannelOptions<PauseSignallingServerFrame>, 'inventory'>,
+  ) {
     super(options, {
       decode: decodePauseSignallingServerFrame,
       encode: encodePauseSignallingClientFrame,

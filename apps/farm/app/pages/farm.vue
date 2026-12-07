@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useFarmRoute } from '../composables/useFarmRoute.ts'
 import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
+import { useExpandedSpoolPicker } from '../composables/useExpandedSpoolPicker.ts'
 import {
   filterFarmRows,
   groupFarmRows,
@@ -68,7 +69,17 @@ import ErrorState from '../components/ui/ErrorState.vue'
 import Skeleton from '../components/ui/Skeleton.vue'
 import StaleNotice from '../components/ui/StaleNotice.vue'
 const { route, setFarmScope } = useFarmRoute()
-const view = useFarmView({ requestedFarm: () => route.query.farm })
+// Expanded spool query: one selected intent per authenticated transport, so the
+// picker exists only for the assignment the user is inspecting.
+const expandedPicker = useExpandedSpoolPicker({
+  resolve: (assignmentId) => expandedTargetFor(assignmentId),
+  viewGeneration: () => ready.value?.scope?.viewEpoch ?? 0,
+})
+const view = useFarmView({
+  requestedFarm: () => route.query.farm,
+  inventoryFor: expandedPicker.adapterFor,
+  attachInventory: expandedPicker.attach,
+})
 const {
   state,
   ready,
@@ -103,6 +114,8 @@ watch(
   () => ready.value?.scope?.farmId,
   () => {
     spoolSelections.value = {}
+    // A farm change ends every expanded query context.
+    expandedPicker.closePicker()
   },
 )
 // Selected farm, view epoch, assignment and inventory service, carried to the
@@ -126,6 +139,29 @@ function spoolContextFor(row: FarmRow, clock = now.value) {
     now: clock,
   })
 }
+/**
+ * The assignment and trusted live service an expanded query may use. It comes
+ * from the same confirmation context the spool picker already uses, so a
+ * missing or ambiguous service leaves the expanded picker unavailable and the
+ * legacy view untouched.
+ */
+function expandedTargetFor(assignmentId: string) {
+  const current = ready.value
+  if (!current?.scope) return null
+  const row = current.rows.find(
+    (candidate) => candidate.assignment.assignmentId === assignmentId,
+  )
+  if (!row) return null
+  const context = spoolContextFor(row)
+  if (!context?.live || context.service.kind !== 'current') return null
+  return {
+    agentId: row.assignment.agentId,
+    assignmentId: row.assignment.assignmentId,
+    printerKey: row.assignment.printerKey,
+    serviceId: context.service.serviceId,
+  }
+}
+
 function spoolsFor(row: FarmRow) {
   const current = ready.value
   const context = spoolContextFor(row)
@@ -349,6 +385,8 @@ function closeInspector() {
   inspector.value?.close()
 }
 function inspectorClosed() {
+  // Leaving the inspected printer ends its expanded query context.
+  expandedPicker.closePicker()
   inspectedId.value = null
   inspectorTrigger?.focus()
   inspectorTrigger = null
@@ -686,6 +724,9 @@ function cancelPause(event: Event) {
           :spool-context="
             () =>
               inspectedRow ? spoolContextFor(inspectedRow, liveNow()) : null
+          "
+          :expanded-picker="
+            expandedPicker.controllerFor(inspectedRow.assignment.assignmentId)
           "
           :alerts="
             alertsSummary.byAssignment[inspectedRow.assignment.assignmentId] ??

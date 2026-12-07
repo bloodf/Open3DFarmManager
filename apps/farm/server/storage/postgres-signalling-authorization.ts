@@ -1,3 +1,8 @@
+import type {
+  InventoryServerObservationInput,
+  InventoryServerObservationDecision,
+  SpoolReadAuthorizationDecision,
+} from '../utils/spool-read-authorization.ts'
 import {
   readSignallingCredentialRecords,
   readSignallingSuccessorRecords,
@@ -96,6 +101,16 @@ export type ConnectorCurrentDecision =
 export type SignallingReadDecision =
   | { ok: true; authority: SignallingAuthority; observedAt: number }
   | { ok: false; reason: 'denied' | 'invalid-input' | 'storage-unavailable' }
+type LockedFactsDecision =
+  | {
+      ok: true
+      authority: SignallingAuthority
+      observedAt: number
+      farmRole: 'viewer' | 'operator' | 'admin' | 'owner'
+      assignments: RtcAssignmentRef[]
+    }
+  | { ok: false; reason: 'denied' | 'invalid-input' | 'storage-unavailable' }
+
 /** No bearer/session-cookie parsing or network authority is supplied by this adapter.
  * The expiry-only function owns session locks and uses DB time; callers supply neither clock nor policy.
  * Denial is a normal committed transaction so observed session expiry remains terminal. */
@@ -188,6 +203,96 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
     return time.parse(rows[0]?.observed_at)
   }
   async authorize(input: unknown): Promise<SignallingReadDecision> {
+    const result = await this.authorizeScope(input, false)
+    if (!result.ok) return result
+    return {
+      ok: true,
+      authority: result.authority,
+      observedAt: result.observedAt,
+    }
+  }
+  /** Inactive server-only foundation. No transport or browser ACK consumes this result. */
+  async authorizeExpandedSpoolRead(
+    input: unknown,
+  ): Promise<SpoolReadAuthorizationDecision> {
+    const parsed = Scope.safeParse(input)
+    if (!parsed.success) return { ok: false, reason: 'denied' }
+    const result = await this.authorizeScope(parsed.data, true)
+    if (!result.ok) return { ok: false, reason: 'denied' }
+    return {
+      ok: true,
+      permission: 'expanded-current-spool-read',
+      scope: parsed.data,
+      authority: result.authority,
+      observedAt: result.observedAt,
+    }
+  }
+  /** Inactive, server-only final observation. Callers must separately verify service proof. */
+  async observeInventoryIssuance(
+    input: InventoryServerObservationInput,
+  ): Promise<InventoryServerObservationDecision> {
+    try {
+      const scope = Scope.safeParse(input.scope)
+      if (!scope.success) return { ok: false, reason: 'denied' }
+      const selector = RtcAssignmentRef.safeParse(input.selectedAssignment)
+      if (!selector.success || selector.data.agentId !== scope.data.agentId)
+        return { ok: false, reason: 'denied' }
+      const start = signallingClockSample(this.clock)
+      const result = await this.authorizeScope(scope.data, true)
+      if (!result.ok || result.farmRole === 'viewer')
+        return { ok: false, reason: 'denied' }
+      const expected = input.expectedBoundBinding
+      const actual = result.authority
+      const fields = [
+        'farm_id',
+        'agent_id',
+        'account_id',
+        'key_id',
+        'browser_thumbprint',
+        'connector_public_key_spki',
+        'connector_fingerprint',
+        'credential_jti',
+        'origin',
+        'audience',
+        'assignment_count',
+        'assignment_digest',
+      ] as const
+      if (fields.some((field) => actual[field] !== expected[field]))
+        return { ok: false, reason: 'denied' }
+      const browser = await validateBrowserDevicePublicKey(
+        expected.browser_public_key,
+      )
+      if (browser.thumbprint !== actual.browser_thumbprint)
+        return { ok: false, reason: 'denied' }
+      const selected = result.assignments.find(
+        (ref) =>
+          ref.assignmentId === selector.data.assignmentId &&
+          ref.printerKey === selector.data.printerKey,
+      )
+      if (!selected) return { ok: false, reason: 'denied' }
+      return {
+        ok: true,
+        farmRole: result.farmRole,
+        scope: scope.data,
+        assignments: result.assignments,
+        selectedAssignment: selected,
+        authority: actual,
+        finalObservedAt: result.observedAt,
+        aggregateAuthorityBudget: signallingReadBudget({
+          start,
+          end: signallingClockSample(this.clock),
+          observedAt: result.observedAt,
+          validUntil: actual.validUntil,
+        }),
+      }
+    } catch {
+      return { ok: false, reason: 'denied' }
+    }
+  }
+  private async authorizeScope(
+    input: unknown,
+    expandedSpoolRead: boolean,
+  ): Promise<LockedFactsDecision> {
     const parsed = Scope.safeParse(input)
     if (!parsed.success) return { ok: false, reason: 'invalid-input' }
     const scope = parsed.data
@@ -218,7 +323,13 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
           this.config,
         )
         const candidate = initial.ok
-          ? await this.snapshot(tx, scope, initial.accountId, first)
+          ? await this.snapshot(
+              tx,
+              scope,
+              initial.accountId,
+              first,
+              expandedSpoolRead,
+            )
           : null
         // Even a denied snapshot may have waited for a row. Expiry observed after that wait commits.
         const final = await this.observe(tx, scope.sessionRecordId)
@@ -249,12 +360,19 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
             ok: false,
             reason: 'denied',
           } satisfies SignallingReadDecision
-        const { credentialExpiresAt: _, ...authority } = candidate
+        const {
+          credentialExpiresAt: _,
+          farmRole,
+          assignments,
+          ...authority
+        } = candidate
         return {
           ok: true,
           authority: { ...authority, validUntil },
           observedAt: final,
-        } satisfies SignallingReadDecision
+          farmRole,
+          assignments,
+        } satisfies LockedFactsDecision
       })
     } catch {
       return { ok: false, reason: 'storage-unavailable' }
@@ -273,9 +391,12 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
     scope: SignallingScope,
     accountId: string,
     observedAt: number,
+    expandedSpoolRead: boolean,
   ): Promise<
     | (Omit<SignallingAuthority, 'validUntil'> & {
         credentialExpiresAt: number
+        farmRole: 'viewer' | 'operator' | 'admin' | 'owner'
+        assignments: RtcAssignmentRef[]
       })
     | null
   > {
@@ -284,9 +405,16 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
     if (
       !members[0] ||
       members[0].revoked_at !== null ||
-      !['owner', 'admin', 'operator', 'viewer'].includes(members[0].role)
+      !(
+        expandedSpoolRead
+          ? ['owner', 'admin', 'operator']
+          : ['owner', 'admin', 'operator', 'viewer']
+      ).includes(members[0].role)
     )
       return null
+    const farmRole = z
+      .enum(['owner', 'admin', 'operator', 'viewer'])
+      .parse(members[0].role)
     const keys =
       await tx`SELECT public_key, thumbprint, status, revoked_at, approved_at FROM farm.browser_device_keys WHERE key_id = ${scope.keyId}::uuid AND farm_id = ${scope.farmId}::uuid AND account_id = ${accountId} FOR SHARE`
     const key = keys[0]
@@ -321,15 +449,18 @@ export class PostgresSignallingAuthorization implements SignallingAuthoritySourc
       !assignments.data.some((row) => row.id === scope.cameraPrinterId)
     )
       return null
+    const refs = assignments.data.map((row) => ({
+      assignmentId: row.id,
+      agentId: row.agent_id,
+      printerKey: row.printer_key,
+    }))
     const assignmentSet = await assignmentSetDigest(
       { farmId: scope.farmId, agentId: scope.agentId },
-      assignments.data.map((row) => ({
-        assignmentId: row.id,
-        agentId: row.agent_id,
-        printerKey: row.printer_key,
-      })),
+      refs,
     )
     return {
+      farmRole,
+      assignments: refs,
       assignment_count: assignmentSet.count,
       assignment_digest: assignmentSet.digest,
       farm_id: scope.farmId,

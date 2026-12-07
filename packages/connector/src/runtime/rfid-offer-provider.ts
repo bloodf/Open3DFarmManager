@@ -31,6 +31,22 @@ export type RfidMaterialObservation = Readonly<{
   moonrakerManaged: boolean
   explicitSpoolId: number | null
 }>
+/**
+ * What the actual collector saw in one manufacturer report, before any merge
+ * with previously known slots. Printer-keyed on purpose: the collector asserts
+ * no assignment, agent, farm, service, role or grant authority, and a cached
+ * slot is never re-reported as current here.
+ */
+export type RfidReportObservation = Readonly<{
+  printerKey: string
+  epoch: number
+  observedAt: number
+  observedAtMonoMs: number
+  printerValidUntilMonoMs: number
+  materials: NonNullable<PrinterState['materials']>
+  moonrakerManaged: boolean
+  explicitSpoolId: number | null
+}>
 export type RfidOfferProposal = Readonly<{
   offerId: string
   result: Extract<OfferResult, { kind: 'offer' }>
@@ -393,5 +409,64 @@ export function createRfidOfferProvider(input: {
     const time = clock()
     if (time !== null) syncInventory(time)
   }
-  return { snapshot, callbacks, replace, close }
+  /**
+   * Local read-only view for an already qualified consumer. It transports
+   * nothing and grants no access; `generation` is read live, so a consumer
+   * that observed an older generation fails its own comparison.
+   */
+  function view() {
+    return {
+      get generation() {
+        return generation
+      },
+      isCurrent: () => !closed,
+      snapshot,
+    }
+  }
+  return { snapshot, callbacks, replace, close, view }
+}
+
+/**
+ * The actual collector's producer. It maps one printer-keyed report to the
+ * exact admitted assignment ref and calls the provider's session-bound
+ * callback, so an old callback stays inert after a replace or close. A printer
+ * outside the admitted refs is dropped: it never widens scope, and it invents
+ * no role, grant, farm, service or provenance.
+ */
+export function createRfidObservationProducer(input: {
+  refs: readonly Ref[]
+  callbacks: Pick<
+    ReturnType<ReturnType<typeof createRfidOfferProvider>['callbacks']>,
+    'observe' | 'invalidate'
+  >
+}) {
+  const refs = input.refs.map((ref) => RtcAssignmentRef.parse(ref))
+  const admitted = (printerKey: string) =>
+    refs.find((ref) => ref.printerKey === printerKey)
+  return Object.freeze({
+    report(value: RfidReportObservation) {
+      const ref = admitted(value.printerKey)
+      if (!ref) return
+      input.callbacks.observe({
+        ref: {
+          assignmentId: ref.assignmentId,
+          agentId: ref.agentId,
+          printerKey: ref.printerKey,
+        },
+        epoch: value.epoch,
+        observedAt: value.observedAt,
+        observedAtMonoMs: value.observedAtMonoMs,
+        printerValidUntilMonoMs: value.printerValidUntilMonoMs,
+        materials: value.materials,
+        moonrakerManaged: value.moonrakerManaged,
+        explicitSpoolId: value.explicitSpoolId,
+      })
+    },
+    /** Retires every observation of a printer epoch that ended. */
+    unavailable(printerKey: string, epoch: number) {
+      const ref = admitted(printerKey)
+      if (!ref) return
+      input.callbacks.invalidate(ref.assignmentId, epoch)
+    },
+  })
 }

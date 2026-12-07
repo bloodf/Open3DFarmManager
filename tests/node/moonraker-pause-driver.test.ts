@@ -98,6 +98,8 @@ test('fixed one-shot WS pause and complete-query evidence preserve exact scope a
     assert.equal(paused.printState, 'paused')
     assert.ok(paused.printStateObservedMono > sentMono)
     assert.equal(guards, 1)
+    assert.equal(typeof f.driver.driver.guardedExecute, 'function')
+    assert.equal(typeof f.driver.driver.guardedPauseOnce, 'function')
     assert.deepEqual(
       f.remote.requests.map((r) => r.method),
       ['printer.objects.query', 'printer.print.pause', 'printer.objects.query'],

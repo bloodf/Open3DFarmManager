@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from 'vitest'
+import { integrationPolicy } from '../../apps/farm/server/utils/integration-auth-http.ts'
 import type {
   IntegrationPrincipal,
   IntegrationPrinterRow,
@@ -66,6 +67,17 @@ function makeRequest(printerId = PRINTER_A1, query = ''): Request {
     { method: 'GET' },
   )
 }
+
+describe('integrationPolicy camera snapshot routing', () => {
+  test('registers GET /camera/:id/snapshot with camera:view scope', () => {
+    const policy = integrationPolicy(`/camera/${PRINTER_A1}/snapshot`, 'GET')
+    expect(policy).toBeDefined()
+    expect(policy?.scopes).toEqual(['camera:view'])
+    expect(
+      integrationPolicy(`/camera/${PRINTER_A1}/snapshot`, 'POST'),
+    ).toBeUndefined()
+  })
+})
 
 describe('validateJpegSnapshot', () => {
   test('accepts valid JPEG bytes within the size cap', () => {

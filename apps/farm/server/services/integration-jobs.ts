@@ -23,6 +23,11 @@ import {
   uuidPattern,
   type IntegrationPrincipal,
 } from '../utils/integration-auth.ts'
+import {
+  INTEGRATION_JOB_MAPPING_KEYS,
+  validateIntegrationJobMapping,
+  type IntegrationJobMapping,
+} from '../utils/integration-job-mapping.ts'
 
 /**
  * `POST /printers/{id}/jobs`: stores a job and hands it to the delivery path,
@@ -53,7 +58,7 @@ export type JobStatus =
   | 'failed'
   | 'outcome-unknown'
 
-export interface JobFile {
+export interface JobFile extends IntegrationJobMapping {
   fileUrl: string
   sha256: string
   sizeBytes: number
@@ -113,13 +118,14 @@ export interface JobEnvelopes {
 }
 
 export type JobProblem =
+  | 'invalid-request'
   | 'validation-failed'
   | 'insufficient-scope'
   | 'not-found'
   | 'idempotency-key-reused'
   | 'service-unavailable'
 
-export interface JobView {
+export interface JobView extends IntegrationJobMapping {
   id: string
   farmId: string
   printerId: string
@@ -190,6 +196,15 @@ export function jobView(
     ...(record.plate !== undefined ? { plate: record.plate } : {}),
     ...(record.storageMode ? { storageMode: record.storageMode } : {}),
     ...(record.resinProfile ? { resinProfile: record.resinProfile } : {}),
+    ...(record.amsMapping !== undefined
+      ? { amsMapping: record.amsMapping }
+      : {}),
+    ...(record.toolheadMap !== undefined
+      ? { toolheadMap: record.toolheadMap }
+      : {}),
+    ...(record.bedEmptyConfirmed !== undefined
+      ? { bedEmptyConfirmed: record.bedEmptyConfirmed }
+      : {}),
     createdAt: record.createdAt,
     updatedAt: Math.max(record.updatedAt, envelope?.updatedAt ?? 0),
   }
@@ -211,9 +226,18 @@ export function parseJobRequest(
 ): JobFile | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null
   const keys = Object.keys(body)
-  const allowed = ['fileUrl', 'sha256', 'sizeBytes', 'displayName']
-  if (keys.length !== allowed.length || keys.some((k) => !allowed.includes(k)))
+  const required = ['fileUrl', 'sha256', 'sizeBytes', 'displayName']
+  const allowed: readonly string[] = [
+    ...required,
+    ...INTEGRATION_JOB_MAPPING_KEYS,
+  ]
+  if (
+    required.some((k) => !keys.includes(k)) ||
+    keys.some((k) => !allowed.includes(k))
+  )
     return null
+  const mappingResult = validateIntegrationJobMapping(body)
+  if (!mappingResult.ok) return null
   const input = body as Record<string, unknown>
   const parsed = ApiEnvelopeJob.safeParse({
     file_url: input.fileUrl,
@@ -229,26 +253,37 @@ export function parseJobRequest(
     sha256: job.sha256,
     sizeBytes: job.size_bytes,
     displayName: job.display_name,
+    ...mappingResult.mapping,
   }
 }
 
 /** A library replay: `libraryVersionId` (or `library_version_id`) and optional `plate`. */
 export function parseLibraryJobRequest(
   body: unknown,
-): { libraryVersionId: string; plate?: number } | null {
+):
+  | ({ libraryVersionId: string; plate?: number } & IntegrationJobMapping)
+  | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null
   const input = body as Record<string, unknown>
   const keys = Object.keys(input)
-  const allowed = ['libraryVersionId', 'library_version_id', 'plate']
+  const allowed: readonly string[] = [
+    'libraryVersionId',
+    'library_version_id',
+    'plate',
+    ...INTEGRATION_JOB_MAPPING_KEYS,
+  ]
   if (
     keys.length === 0 ||
     keys.some((key) => !allowed.includes(key)) ||
     keys.includes('libraryVersionId') === keys.includes('library_version_id')
   )
     return null
+  const mappingResult = validateIntegrationJobMapping(input)
+  if (!mappingResult.ok) return null
   const id = input.libraryVersionId ?? input.library_version_id
   if (typeof id !== 'string' || !uuidPattern.test(id.toLowerCase())) return null
-  if (!('plate' in input)) return { libraryVersionId: id.toLowerCase() }
+  if (!('plate' in input))
+    return { libraryVersionId: id.toLowerCase(), ...mappingResult.mapping }
   if (
     typeof input.plate !== 'number' ||
     !Number.isInteger(input.plate) ||
@@ -256,7 +291,11 @@ export function parseLibraryJobRequest(
     input.plate > 1000
   )
     return null
-  return { libraryVersionId: id.toLowerCase(), plate: input.plate }
+  return {
+    libraryVersionId: id.toLowerCase(),
+    plate: input.plate,
+    ...mappingResult.mapping,
+  }
 }
 
 /** What starts a library version: the Connector fetches it by hash only. */
@@ -284,30 +323,31 @@ export function resinReplayAction(file: JobFile) {
 }
 
 export function jobRequestHash(printerId: string, file: JobFile) {
-  return createHash('sha256')
-    .update(
-      JSON.stringify(
-        file.libraryVersionId
-          ? [
-              printerId,
-              file.fileUrl,
-              file.sha256,
-              file.sizeBytes,
-              file.displayName,
-              file.libraryVersionId,
-              file.plate ?? null,
-              file.storageMode ?? null,
-            ]
-          : [
-              printerId,
-              file.fileUrl,
-              file.sha256,
-              file.sizeBytes,
-              file.displayName,
-            ],
-      ),
-    )
-    .digest('hex')
+  const hasMapping =
+    file.amsMapping !== undefined ||
+    file.toolheadMap !== undefined ||
+    file.bedEmptyConfirmed !== undefined
+  const base = file.libraryVersionId
+    ? [
+        printerId,
+        file.fileUrl,
+        file.sha256,
+        file.sizeBytes,
+        file.displayName,
+        file.libraryVersionId,
+        file.plate ?? null,
+        file.storageMode ?? null,
+      ]
+    : [printerId, file.fileUrl, file.sha256, file.sizeBytes, file.displayName]
+  const payload = hasMapping
+    ? [
+        ...base,
+        file.amsMapping ?? null,
+        file.toolheadMap ?? null,
+        file.bedEmptyConfirmed ?? null,
+      ]
+    : base
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex')
 }
 
 export type IntegrationJobsOptions = Readonly<{
@@ -409,6 +449,18 @@ export class IntegrationJobsService {
       return { ok: false, problem: 'insufficient-scope' }
     if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey))
       return { ok: false, problem: 'validation-failed' }
+    if (body && typeof body === 'object' && !Array.isArray(body)) {
+      const mappingResult = validateIntegrationJobMapping(body)
+      if (!mappingResult.ok)
+        return {
+          ok: false,
+          problem: 'invalid-request',
+          reason: {
+            pointer: mappingResult.error.pointer,
+            detail: mappingResult.error.detail,
+          },
+        }
+    }
     const libraryRequest = parseLibraryJobRequest(body)
     const parsed = libraryRequest
       ? null
@@ -434,6 +486,9 @@ export class IntegrationJobsService {
       if (!authorized) return { ok: false, problem: 'not-found' }
       const comparisonFile = { ...original }
       delete comparisonFile.plate
+      delete comparisonFile.amsMapping
+      delete comparisonFile.toolheadMap
+      delete comparisonFile.bedEmptyConfirmed
       const requestedPlate =
         libraryRequest?.plate ??
         (original.resinProfile !== undefined ? 1 : undefined)
@@ -443,6 +498,15 @@ export class IntegrationJobsService {
               ...comparisonFile,
               ...(requestedPlate !== undefined
                 ? { plate: requestedPlate }
+                : {}),
+              ...(libraryRequest.amsMapping !== undefined
+                ? { amsMapping: libraryRequest.amsMapping }
+                : {}),
+              ...(libraryRequest.toolheadMap !== undefined
+                ? { toolheadMap: libraryRequest.toolheadMap }
+                : {}),
+              ...(libraryRequest.bedEmptyConfirmed !== undefined
+                ? { bedEmptyConfirmed: libraryRequest.bedEmptyConfirmed }
                 : {}),
             }
           : null
@@ -551,6 +615,15 @@ export class IntegrationJobsService {
           : libraryRequest.plate !== undefined
             ? { plate: libraryRequest.plate }
             : {}),
+        ...(libraryRequest.amsMapping !== undefined
+          ? { amsMapping: libraryRequest.amsMapping }
+          : {}),
+        ...(libraryRequest.toolheadMap !== undefined
+          ? { toolheadMap: libraryRequest.toolheadMap }
+          : {}),
+        ...(libraryRequest.bedEmptyConfirmed !== undefined
+          ? { bedEmptyConfirmed: libraryRequest.bedEmptyConfirmed }
+          : {}),
       }
     }
     if (!file) return { ok: false, problem: 'validation-failed' }

@@ -586,6 +586,10 @@ paths:
         the job; the Connector prints the stored file and refuses an
         incompatible printer. A retry with the same `Idempotency-Key` and body
         returns the same job. A library replay also needs `jobs:write` on that grant.
+        Optional v1.2 fields (`amsMapping`, `toolheadMap`, `bedEmptyConfirmed`)
+        may be supplied on either request form; omitting them preserves v1.1
+        behavior, while `bedEmptyConfirmed: false` is rejected with HTTP 400
+        (`BED_NOT_CONFIRMED_EMPTY`).
       security:
         - clientCredentials: ['jobs:start']
       parameters:
@@ -5189,10 +5193,34 @@ components:
           $ref: '#/components/schemas/StorageMode'
         deduplicated:
           type: boolean
+    AmsMapping:
+      type: array
+      minItems: 1
+      maxItems: 16
+      description: |
+        Optional v1.2 filament-to-AMS/multi-ACE slot mapping. Each entry is
+        `-1` (unmapped) or `0..15` (slot index).
+      items:
+        type: integer
+        minimum: -1
+        maximum: 15
+    ToolheadMap:
+      type: object
+      description: |
+        Optional v1.2 map from filament slot index (`"0"`..`"15"`) to toolhead
+        index (`0`..`7`) for multi-toolhead printers.
+      propertyNames:
+        pattern: '^(?:[0-9]|1[0-5])$'
+      additionalProperties:
+        type: integer
+        minimum: 0
+        maximum: 7
     JobRequest:
       description: |
         Either an HTTPS file reference or a library replay (`libraryVersionId`,
         optional `plate`). `library_version_id` is accepted as an alias.
+        Optional v1.2 mapping and safety fields (`amsMapping`, `toolheadMap`,
+        `bedEmptyConfirmed`) are accepted on both forms.
       properties:
         fileUrl:
           type: string
@@ -5235,6 +5263,16 @@ components:
               type: string
               minLength: 1
               maxLength: 255
+            amsMapping:
+              $ref: '#/components/schemas/AmsMapping'
+            toolheadMap:
+              $ref: '#/components/schemas/ToolheadMap'
+            bedEmptyConfirmed:
+              type: boolean
+              description: |
+                Optional v1.2 explicit confirmation that the build plate is empty.
+                Omitting preserves v1.1 compatibility; sending `false` is rejected
+                with HTTP 400 (`BED_NOT_CONFIRMED_EMPTY`).
         - type: object
           required: [libraryVersionId]
           additionalProperties: false
@@ -5247,6 +5285,16 @@ components:
               minimum: 1
               maximum: 1000
               description: Plate index. For resin, only plate 1 is supported and omission defaults to 1. Omit for G-code and for the first plate of a 3MF project.
+            amsMapping:
+              $ref: '#/components/schemas/AmsMapping'
+            toolheadMap:
+              $ref: '#/components/schemas/ToolheadMap'
+            bedEmptyConfirmed:
+              type: boolean
+              description: |
+                Optional v1.2 explicit confirmation that the build plate is empty.
+                Omitting preserves v1.1 compatibility; sending `false` is rejected
+                with HTTP 400 (`BED_NOT_CONFIRMED_EMPTY`).
     RefusalCode:
       type: string
       description: |
@@ -5348,6 +5396,13 @@ components:
           description: Where the replayed file is stored.
         resinProfile:
           $ref: '#/components/schemas/ResinPrinterProfile'
+        amsMapping:
+          $ref: '#/components/schemas/AmsMapping'
+        toolheadMap:
+          $ref: '#/components/schemas/ToolheadMap'
+        bedEmptyConfirmed:
+          type: boolean
+          description: Present as `true` when the caller explicitly confirmed the build plate is empty.
         historyEntryId:
           type: string
           pattern: '^[0-9]{1,19}$'

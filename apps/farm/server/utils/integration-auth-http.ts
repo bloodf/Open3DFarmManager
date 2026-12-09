@@ -299,6 +299,11 @@ const policies: RoutePolicy[] = [
   { method: 'GET', path: /^\/camera\/[^/]+$/, scopes: ['camera:view'] },
   {
     method: 'GET',
+    path: /^\/camera\/[^/]+\/snapshot$/,
+    scopes: ['camera:view'],
+  },
+  {
+    method: 'GET',
     path: /^\/inventory(?:\/spools(?:\/(?:search|usage))?)?$/,
     scopes: ['inventory:read'],
   },

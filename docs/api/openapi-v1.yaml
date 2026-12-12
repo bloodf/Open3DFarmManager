@@ -966,6 +966,55 @@ paths:
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /camera/{printerId}/snapshot:
+    get:
+      operationId: getPrinterCameraSnapshot
+      summary: Read a camera snapshot for a granted printer
+      description: |
+        Requires a camera:view grant for the printer. Query parameters are not
+        accepted. Disabled cameras and unavailable frames return 503. The
+        current provider has no snapshot source and returns 503 even when the
+        camera is enabled. A successful response is limited to 2 MiB.
+      security:
+        - clientCredentials: ['camera:view']
+      parameters:
+        - in: path
+          name: printerId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: JPEG snapshot
+          headers:
+            Cache-Control: { schema: { type: string }, description: no-store }
+            X-Content-Type-Options:
+              { schema: { type: string }, description: nosniff }
+            X-Snapshot-Captured-At:
+              {
+                schema: { type: string, format: date-time },
+                description: Capture time in UTC,
+              }
+            Content-Length:
+              { schema: { type: integer }, description: JPEG size in bytes }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining:
+              { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '502':
+          description: The camera provider returned invalid JPEG bytes, an oversized image or an invalid capture time.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /environment/controls:
     get:
       operationId: listEnvironmentControls
@@ -3809,6 +3858,7 @@ components:
         - service-unavailable
         - connector-unavailable
         - connector-timeout
+        - camera-snapshot-invalid
         - device-stale
         - device-not-ready
         - metadata-revision-stale

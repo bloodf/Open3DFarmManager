@@ -145,6 +145,7 @@ describe('integration API v1 OpenAPI spec', () => {
         '/alerts/{printerId}',
         '/alerts/{printerId}/{alertId}',
         '/camera/{printerId}',
+        '/camera/{printerId}/snapshot',
         '/notification-channels/{farmId}',
         '/notification-channels/{farmId}/test',
         '/resin/lots',

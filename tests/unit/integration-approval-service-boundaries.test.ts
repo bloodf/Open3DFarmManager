@@ -42,6 +42,7 @@ const common = {
   expiresAt: NOW + 1_000,
 }
 const jobItem: HeldItem = {
+  bedEmptyConfirmed: true,
   ...common,
   kind: 'job',
   summary: 'peca.gcode',

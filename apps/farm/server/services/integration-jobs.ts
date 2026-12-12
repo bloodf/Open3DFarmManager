@@ -689,6 +689,15 @@ export class IntegrationJobsService {
       // A replay needs no signer: report what is stored.
       return { ok: true, created, job: jobView(record, null) }
     }
+    if (record.bedEmptyConfirmed !== true)
+      return {
+        ok: false,
+        problem: 'invalid-request',
+        reason: {
+          pointer: '/bedEmptyConfirmed',
+          detail: 'BED_NOT_CONFIRMED_EMPTY',
+        },
+      }
     let envelope: EnvelopeRecord | null = null
     let deliver = false
     if (!created && outcome.cmdId) {

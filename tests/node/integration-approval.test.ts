@@ -252,6 +252,9 @@ class World {
 
   private itemOf(job: JobRecord): HeldItem {
     return {
+      ...(job.bedEmptyConfirmed === true
+        ? { bedEmptyConfirmed: true as const }
+        : {}),
       kind: 'job',
       id: job.id,
       farmId: job.farmId,

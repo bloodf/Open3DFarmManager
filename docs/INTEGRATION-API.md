@@ -432,6 +432,17 @@ created without confirmation. Older clients must update; clients must never
 infer or automatically fill this field. Read-only APIs and legacy stored jobs
 remain available. AMS and toolhead mapping remain optional.
 
+Confirmation is stored as immutable evidence on each new job. Approving a hold
+is not a new bed-empty confirmation: an older held job without recorded evidence
+cannot be released. Approval returns HTTP 409 `bed-not-confirmed-empty` and leaves
+that job held so it can still be read or rejected. Submit a new explicitly
+confirmed job instead. This applies to URL jobs and library replays, including
+replays whose signed envelope carries an action. Unrelated held actions keep
+their existing approval behavior. Migration 0137 adds a nullable column without
+a historical backfill or default; apply it through the normal authorized migration
+process before using this storage code. Its rollback is blocked to retain safety
+evidence and enforcement.
+
 Submit `POST /printers/{printerId}/jobs` with `jobs:start` and a unique
 `Idempotency-Key`. The JSON body contains an HTTPS `fileUrl`, lowercase SHA-256,
 exact `sizeBytes` and `displayName`. The Connector fetches the file, verifies

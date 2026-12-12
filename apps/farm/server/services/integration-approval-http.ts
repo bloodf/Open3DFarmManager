@@ -47,6 +47,11 @@ const PROBLEMS: Record<ApprovalProblem, { status: number; message: string }> = {
     message:
       'O arquivo foi removido da biblioteca; a solicitação foi rejeitada.',
   },
+  'bed-not-confirmed-empty': {
+    status: 409,
+    message:
+      'Envie uma nova solicitação com confirmação explícita de mesa vazia antes de aprovar.',
+  },
   'service-unavailable': {
     status: 503,
     message: 'Entrega de comandos indisponível. Tente novamente mais tarde.',

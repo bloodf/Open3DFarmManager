@@ -43,6 +43,8 @@ export interface HeldItem {
   agentId: string
   /** The job's display name, or the action's name. */
   summary: string
+  /** Explicit persisted evidence for jobs; approval itself is not confirmation. */
+  bedEmptyConfirmed?: true
   createdAt: number
   expiresAt: number
   /** The payload of the signed envelope, never shown in a listing. */
@@ -62,6 +64,8 @@ export type DecideOutcome =
   | { kind: 'authority-lost'; item: HeldItem }
   /** The library version was removed while held: the item is now `rejected`. */
   | { kind: 'version-unavailable'; item: HeldItem }
+  /** The job stays held: historical rows cannot gain confirmation by approval. */
+  | { kind: 'bed-not-confirmed-empty'; item: HeldItem }
   /** Someone else already decided it, or it was not held. */
   | { kind: 'conflict' }
   | { kind: 'forbidden' }
@@ -109,6 +113,7 @@ export type ApprovalProblem =
   | 'expired'
   | 'authority-lost'
   | 'version-unavailable'
+  | 'bed-not-confirmed-empty'
   | 'service-unavailable'
 export interface DecisionView {
   kind: ApprovalKind
@@ -191,6 +196,8 @@ export class IntegrationApprovalService {
         return { ok: false, problem: 'authority-lost' }
       case 'version-unavailable':
         return { ok: false, problem: 'version-unavailable' }
+      case 'bed-not-confirmed-empty':
+        return { ok: false, problem: 'bed-not-confirmed-empty' }
     }
     const item = outcome.item
     if (decision === 'reject')
@@ -219,6 +226,16 @@ export class IntegrationApprovalService {
    * resource, so a retry after a crash can never produce a second command.
    */
   private async release(item: HeldItem): Promise<JobStatus> {
+    // Library replays are jobs even though their envelope carries an action.
+    if (item.kind === 'job' && item.bedEmptyConfirmed !== true) {
+      await this.o.store.rejectApproved({
+        kind: item.kind,
+        id: item.id,
+        now: this.now(),
+        reason: 'invalid',
+      })
+      return 'rejected'
+    }
     const envelopes = this.o.envelopes
     if (!envelopes) return 'queued'
     const issued = await envelopes.issue({

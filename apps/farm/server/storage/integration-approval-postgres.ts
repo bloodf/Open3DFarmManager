@@ -27,6 +27,7 @@ interface HeldRow {
   createdAt: number
   status: string
   // Job columns.
+  bedEmptyConfirmed?: boolean | null
   fileUrl?: string
   sha256?: string
   sizeBytes?: number
@@ -59,6 +60,9 @@ function toItem(kind: ApprovalKind, row: HeldRow): HeldItem {
       ...base,
       kind,
       summary: row.displayName!,
+      ...(row.bedEmptyConfirmed === true
+        ? { bedEmptyConfirmed: true as const }
+        : {}),
       command:
         row.resinProfile != null
           ? {
@@ -127,7 +131,7 @@ export class PostgresIntegrationApprovals implements IntegrationApprovalStore {
   ) {
     const extra =
       kind === 'job'
-        ? sql`x.file_url AS "fileUrl", x.sha256, x.size_bytes::float8 AS "sizeBytes", x.display_name AS "displayName", x.library_version_id::text AS "libraryVersionId", x.plate, (SELECT v.metadata->>'resinProfile' FROM farm.library_versions v
+        ? sql`x.file_url AS "fileUrl", x.sha256, x.size_bytes::float8 AS "sizeBytes", x.display_name AS "displayName", x.bed_empty_confirmed AS "bedEmptyConfirmed", x.library_version_id::text AS "libraryVersionId", x.plate, (SELECT v.metadata->>'resinProfile' FROM farm.library_versions v
               WHERE v.id = x.library_version_id AND v.farm_id = x.farm_id AND v.sha256 = x.sha256) AS "resinProfile"`
         : sql`x.action`
     return sql<HeldRow[]>`
@@ -196,7 +200,7 @@ export class PostgresIntegrationApprovals implements IntegrationApprovalStore {
       for (const kind of ['job', 'action'] as const) {
         const extra =
           kind === 'job'
-            ? tx`x.file_url AS "fileUrl", x.sha256, x.size_bytes::float8 AS "sizeBytes", x.display_name AS "displayName", x.library_version_id::text AS "libraryVersionId", x.plate, (SELECT v.metadata->>'resinProfile' FROM farm.library_versions v
+            ? tx`x.file_url AS "fileUrl", x.sha256, x.size_bytes::float8 AS "sizeBytes", x.display_name AS "displayName", x.bed_empty_confirmed AS "bedEmptyConfirmed", x.library_version_id::text AS "libraryVersionId", x.plate, (SELECT v.metadata->>'resinProfile' FROM farm.library_versions v
               WHERE v.id = x.library_version_id AND v.farm_id = x.farm_id AND v.sha256 = x.sha256) AS "resinProfile"`
             : tx`x.action`
         const found = await tx<HeldRow[]>`
@@ -291,6 +295,8 @@ export class PostgresIntegrationApprovals implements IntegrationApprovalStore {
             return { kind: 'version-unavailable', item }
           }
         }
+        if (kind === 'job' && row.bedEmptyConfirmed !== true)
+          return { kind: 'bed-not-confirmed-empty', item }
         await settle('submitted')
         await this.audit(
           tx,

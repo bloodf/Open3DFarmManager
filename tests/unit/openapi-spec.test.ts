@@ -114,6 +114,7 @@ describe('integration API v1 OpenAPI spec', () => {
         '/printers/{printerId}/macros',
         '/printers/{printerId}/mode',
         '/printers/{printerId}/jobs',
+        '/printers/{printerId}/queue',
         '/printers/{printerId}/actions',
         '/environment/controls',
         '/environment/controls/{printerId}/actions',

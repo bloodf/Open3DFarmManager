@@ -519,6 +519,64 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /printers/{printerId}/files/validate:
+    post:
+      operationId: validatePrinterFile
+      tags: [Printers]
+      summary: Validate printer file metadata
+      description: Validates supplied metadata only. No file is transferred, checksum verified, or print started.
+      security:
+        - clientCredentials: ['files:read']
+      parameters:
+        - $ref: '#/components/parameters/PrinterId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [path, sizeBytes, sha256]
+              properties:
+                path: { type: string, maxLength: 512 }
+                sizeBytes: { type: integer, minimum: 1, maximum: 268435456 }
+                sha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+                autoStart: { type: boolean, enum: [false] }
+                storeOnly: { type: boolean, enum: [true] }
+      responses:
+        '200':
+          description: Metadata passed validation; no transfer or print was performed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [valid, file]
+                properties:
+                  valid: { type: boolean, enum: [true] }
+                  file:
+                    type: object
+                    required:
+                      [path, extension, sizeBytes, sha256, autoStart, storeOnly]
+                    properties:
+                      path: { type: string }
+                      extension:
+                        {
+                          type: string,
+                          enum:
+                            ['.gcode.3mf', '.bgcode', '.gcode', '.gco', '.3mf'],
+                        }
+                      sizeBytes: { type: integer }
+                      sha256: { type: string }
+                      autoStart: { type: boolean, enum: [false] }
+                      storeOnly: { type: boolean, enum: [true] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413': { description: Request body exceeds 16 KiB. }
+        '415': { description: Content type or encoding is unsupported. }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /printers/{printerId}/macros:
     get:
       operationId: listPrinterMacros

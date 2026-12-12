@@ -254,6 +254,11 @@ const policies: RoutePolicy[] = [
   { method: 'POST', path: /^\/printers\/mode$/, scopes: ['control:extended'] },
   { method: 'GET', path: /^\/printers\/[^/]+\/files$/, scopes: ['files:read'] },
   {
+    method: 'POST',
+    path: /^\/printers\/[^/]+\/files\/validate$/,
+    scopes: ['files:read'],
+  },
+  {
     method: 'GET',
     path: /^\/printers\/[^/]+\/macros$/,
     scopes: ['control:extended'],

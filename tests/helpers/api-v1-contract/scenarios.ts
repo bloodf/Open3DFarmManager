@@ -583,7 +583,10 @@ export const fixtures: Record<string, Fixture> = {
           asApp(world, farm(['jobs:start', 'jobs:write']), () => ({
             method: 'POST',
             path: `/printers/${P}/jobs`,
-            ...json({ libraryVersionId: ids.versionA }),
+            ...json({
+              libraryVersionId: ids.versionA,
+              bedEmptyConfirmed: true,
+            }),
           })),
       },
       {
@@ -592,7 +595,11 @@ export const fixtures: Record<string, Fixture> = {
           asApp(world, farm(['jobs:start', 'jobs:write']), () => ({
             method: 'POST',
             path: `/printers/${P}/jobs`,
-            ...json({ libraryVersionId: ids.versionServer, plate: 1 }),
+            ...json({
+              libraryVersionId: ids.versionServer,
+              plate: 1,
+              bedEmptyConfirmed: true,
+            }),
           })),
       },
       {

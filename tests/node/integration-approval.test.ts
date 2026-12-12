@@ -50,6 +50,7 @@ const operator = 'account-operator'
 const viewer = 'account-viewer'
 const sha = 'ab'.repeat(32)
 const body = {
+  bedEmptyConfirmed: true,
   fileUrl: 'https://files.example.invalid/parts/benchy.gcode',
   sha256: sha,
   sizeBytes: 123456,

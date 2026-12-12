@@ -449,6 +449,8 @@ export class IntegrationJobsService {
       return { ok: false, problem: 'insufficient-scope' }
     if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey))
       return { ok: false, problem: 'validation-failed' }
+    // Validate operator confirmation before replay, placement, storage or delivery,
+    // for both direct and held submissions. Legacy records remain readable.
     if (body && typeof body === 'object' && !Array.isArray(body)) {
       const mappingResult = validateIntegrationJobMapping(body)
       if (!mappingResult.ok)

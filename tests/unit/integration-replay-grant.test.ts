@@ -83,6 +83,7 @@ describe('integration replay grant and actions', () => {
 
     const result = await service.submit(principal, printerId, 'replay-1', {
       libraryVersionId: versionId,
+      bedEmptyConfirmed: true,
     })
 
     expect(result).toMatchObject({ ok: true, job: { status: 'held' } })

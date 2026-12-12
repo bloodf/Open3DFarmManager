@@ -90,6 +90,7 @@ export const ALL_CONTROLS = [
 
 const sha = 'ab'.repeat(32)
 export const jobBody = {
+  bedEmptyConfirmed: true as const,
   fileUrl: 'https://files.example.invalid/parts/benchy.gcode',
   sha256: sha,
   sizeBytes: 123456,

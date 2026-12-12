@@ -131,6 +131,7 @@ test('reference client starts, pauses and cancels a simulated print', async ({
     const job = await client.startPrint(
       journey.assignmentId,
       {
+        bedEmptyConfirmed: true,
         fileUrl: files.url,
         sha256: files.sha256,
         sizeBytes: files.sizeBytes,
@@ -328,6 +329,7 @@ test('a jobs:start grant without approval directly starts on a cleared simulator
     const clearanceJob = await heldClient.startPrint(
       journey.assignmentId,
       {
+        bedEmptyConfirmed: true,
         fileUrl: files.url,
         sha256: files.sha256,
         sizeBytes: files.sizeBytes,
@@ -383,6 +385,7 @@ test('a jobs:start grant without approval directly starts on a cleared simulator
     const job = await directClient.startPrint(
       journey.assignmentId,
       {
+        bedEmptyConfirmed: true,
         fileUrl: files.url,
         sha256: files.sha256,
         sizeBytes: files.sizeBytes,

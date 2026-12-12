@@ -420,8 +420,19 @@ request answers 503 `service-unavailable` and sends nothing.
 ## Start and track a job
 
 Before submitting, fetch printer status and decide from current state whether
-the operation is appropriate. Submit
-`POST /printers/{printerId}/jobs` with `jobs:start` and a unique
+the operation is appropriate.
+
+Every new submission requires an explicit operator Start action and
+`bedEmptyConfirmed: true` (a real boolean) after the operator checks that the
+bed is empty. This applies to HTTPS files, library replays and jobs held for
+approval. Missing or false confirmation returns HTTP 400 with
+`BED_NOT_CONFIRMED_EMPTY` at `/bedEmptyConfirmed`; other types return
+`INVALID_BED_EMPTY_CONFIRMED`. No job, placement, replay audit or envelope is
+created without confirmation. Older clients must update; clients must never
+infer or automatically fill this field. Read-only APIs and legacy stored jobs
+remain available. AMS and toolhead mapping remain optional.
+
+Submit `POST /printers/{printerId}/jobs` with `jobs:start` and a unique
 `Idempotency-Key`. The JSON body contains an HTTPS `fileUrl`, lowercase SHA-256,
 exact `sizeBytes` and `displayName`. The Connector fetches the file, verifies
 its digest and size, then uploads and starts it. The server does not host the

@@ -1,7 +1,7 @@
 /**
- * Integration API v1.2 optional job-start mapping and bed-empty safety validation.
+ * Integration API job-start mapping and required bed-empty safety validation.
  * Pure helper wired into `POST /api/integrations/v1/printers/{id}/jobs` while
- * preserving 100% v1.1 backward compatibility when these fields are omitted.
+ * requiring explicit operator confirmation for every new submission.
  */
 
 export const INTEGRATION_JOB_MAPPING_KEYS = [
@@ -118,20 +118,16 @@ export function validateIntegrationJobMapping(
     mapping.toolheadMap = normalized
   }
 
-  if ('bedEmptyConfirmed' in input && input.bedEmptyConfirmed !== undefined) {
-    const raw = input.bedEmptyConfirmed
-    if (typeof raw !== 'boolean') {
-      return invalid('INVALID_BED_EMPTY_CONFIRMED', '/bedEmptyConfirmed')
-    }
-    if (raw === false) {
-      return invalid(
-        BED_NOT_CONFIRMED_EMPTY,
-        '/bedEmptyConfirmed',
-        BED_NOT_CONFIRMED_EMPTY,
-      )
-    }
-    mapping.bedEmptyConfirmed = true
+  const raw = input.bedEmptyConfirmed
+  if (raw !== true) {
+    return invalid(
+      raw === undefined || raw === false
+        ? BED_NOT_CONFIRMED_EMPTY
+        : 'INVALID_BED_EMPTY_CONFIRMED',
+      '/bedEmptyConfirmed',
+    )
   }
+  mapping.bedEmptyConfirmed = true
 
   return { ok: true, mapping }
 }

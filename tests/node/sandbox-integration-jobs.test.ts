@@ -349,6 +349,7 @@ test(
           'idempotency-key': 'sandbox-start',
         },
         body: JSON.stringify({
+          bedEmptyConfirmed: true,
           fileUrl: `https://127.0.0.1:${filePort}/part.gcode`,
           sha256: createHash('sha256').update(bytes).digest('hex'),
           sizeBytes: bytes.length,
@@ -401,6 +402,7 @@ test(
           'idempotency-key': 'bambu-start',
         },
         body: JSON.stringify({
+          bedEmptyConfirmed: true,
           fileUrl: `https://127.0.0.1:${filePort}/part.3mf`,
           sha256: createHash('sha256').update(bytes).digest('hex'),
           sizeBytes: bytes.length,

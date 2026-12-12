@@ -118,6 +118,7 @@ if (journeyEnabled())
       const job = await client.startPrint(
         assignmentId,
         {
+          bedEmptyConfirmed: true,
           fileUrl: printFile.url,
           sha256: printFile.sha256,
           sizeBytes: printFile.sizeBytes,

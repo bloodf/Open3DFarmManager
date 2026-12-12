@@ -116,6 +116,8 @@ export class IntegrationClient {
   submitJob(
     printerId: string,
     job: {
+      /** Set only after the operator explicitly starts and confirms an empty bed. */
+      bedEmptyConfirmed: true
       fileUrl: string
       sha256: string
       sizeBytes: number
@@ -146,6 +148,8 @@ export class IntegrationClient {
   startPrint(
     printerId: string,
     job: {
+      /** Set only after the operator explicitly starts and confirms an empty bed. */
+      bedEmptyConfirmed: true
       fileUrl: string
       sha256: string
       sizeBytes: number

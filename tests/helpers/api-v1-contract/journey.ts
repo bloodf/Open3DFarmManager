@@ -307,6 +307,7 @@ export async function openJourney(
     apiOrigin,
     deliver,
     job: {
+      bedEmptyConfirmed: true as const,
       fileUrl: `https://${source}/journey.gcode`,
       sha256: createHash('sha256').update(file).digest('hex'),
       sizeBytes: Buffer.byteLength(file),

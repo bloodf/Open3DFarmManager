@@ -41,12 +41,16 @@ describe('maintenance availability', () => {
     })
     for (const body of [
       {
+        bedEmptyConfirmed: true,
         fileUrl: 'https://example.invalid/part.gcode',
         sha256: 'ab'.repeat(32),
         sizeBytes: 12,
         displayName: 'part.gcode',
       },
-      { libraryVersionId: '55555555-5555-4555-8555-555555555555' },
+      {
+        libraryVersionId: '55555555-5555-4555-8555-555555555555',
+        bedEmptyConfirmed: true,
+      },
     ]) {
       expect(
         await service.submit(principal, printerId, 'test-key', body),

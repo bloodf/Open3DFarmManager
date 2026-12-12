@@ -57,6 +57,7 @@ function makeServiceFixture() {
   const issuedEnvelopes: unknown[] = []
 
   const store: IntegrationJobsStore = {
+    supportsJobMapping: true,
     async existing(appId, key) {
       const record = recordsByKey.get(`${appId}:${key}`)
       return record ? { record, envelope: null } : null
@@ -126,7 +127,7 @@ function makeServiceFixture() {
     now: () => 1_700_000_000_000,
   })
 
-  return { service, createdJobs, issuedEnvelopes }
+  return { service, store, envelopes, createdJobs, issuedEnvelopes }
 }
 
 function makeJobRequest(body: unknown, key = 'idem-1') {
@@ -461,4 +462,106 @@ describe('required confirmation at the submission boundary', () => {
       })
     }
   }
+})
+
+describe('unqualified mapping delivery', () => {
+  for (const requiresApproval of [false, true]) {
+    for (const source of [
+      baseUrlJob,
+      { libraryVersionId: VERSION_ID },
+      { library_version_id: VERSION_ID },
+    ]) {
+      for (const mapping of [
+        { amsMapping: [0, -1] },
+        { toolheadMap: { '0': 1 } },
+        { amsMapping: [0], toolheadMap: { '0': 0 } },
+      ]) {
+        it(`refuses mapping before effects (${requiresApproval}, ${Object.keys(source)[0]}, ${Object.keys(mapping)})`, async () => {
+          const effect = vi.fn(() => {
+            throw new Error('unsupported mapping reached a write or delivery')
+          })
+          const service = new IntegrationJobsService({
+            store: {
+              target: async () => ({ farmId: FARM_ID, agentId: AGENT_ID }),
+              create: effect,
+              get: effect,
+            },
+            library: { version: effect, placeOn: effect, recordReplay: effect },
+            envelopes: { issue: effect, deliver: effect, get: effect },
+          })
+          const principal = makePrincipal()
+          principal.grants[0]!.requiresApproval = requiresApproval
+          const body = { ...source, ...mapping, bedEmptyConfirmed: true }
+          const response = await submitIntegrationJobRequest(
+            makeJobRequest(body),
+            principal,
+            PRINTER_ID,
+            service,
+          )
+          expect(response.status).toBe(422)
+          expect(await response.json()).toMatchObject({
+            type: expect.stringContaining('unsupported'),
+            errors: [
+              {
+                detail: 'JOB_MAPPING_UNSUPPORTED',
+                pointer: Object.hasOwn(mapping, 'amsMapping')
+                  ? '/amsMapping'
+                  : '/toolheadMap',
+              },
+            ],
+          })
+          principal.grants = []
+          const denied = await service.submit(
+            principal,
+            PRINTER_ID,
+            'denied',
+            body,
+          )
+          expect(denied).toEqual({
+            ok: false,
+            problem: Object.hasOwn(source, 'fileUrl')
+              ? 'not-found'
+              : 'insufficient-scope',
+          })
+          expect(effect).not.toHaveBeenCalled()
+        })
+      }
+    }
+  }
+})
+
+it('keeps mapped replay hashes and histories without issuing a missing envelope', async () => {
+  const fixture = makeServiceFixture()
+  const principal = makePrincipal()
+  const body = { ...baseUrlJob, bedEmptyConfirmed: true, amsMapping: [0] }
+  const first = await fixture.service.submit(
+    principal,
+    PRINTER_ID,
+    'mapped-replay',
+    body,
+  )
+  expect(first.ok).toBe(true)
+  const { supportsJobMapping: _qualification, ...unqualifiedStore } =
+    fixture.store
+  const effect = vi.fn(() => {
+    throw new Error('replay reached delivery')
+  })
+  const create = vi.fn(unqualifiedStore.create)
+  const service = new IntegrationJobsService({
+    store: { ...unqualifiedStore, create },
+    envelopes: { issue: effect, deliver: effect, get: effect },
+  })
+  expect(
+    await service.submit(principal, PRINTER_ID, 'mapped-replay', body),
+  ).toMatchObject({ ok: false, problem: 'unsupported' })
+  expect(
+    await service.submit(principal, PRINTER_ID, 'mapped-replay', {
+      ...body,
+      amsMapping: [1],
+    }),
+  ).toEqual({ ok: false, problem: 'idempotency-key-reused' })
+  expect(create).not.toHaveBeenCalled()
+  expect(effect).not.toHaveBeenCalled()
+  expect(fixture.createdJobs).toHaveLength(1)
+  expect(fixture.createdJobs[0]?.amsMapping).toEqual([0])
 })

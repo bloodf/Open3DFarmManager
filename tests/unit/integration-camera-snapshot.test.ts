@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, test, vi } from 'vitest'
+import { parse } from 'yaml'
 import { integrationPolicy } from '../../apps/farm/server/utils/integration-auth-http.ts'
 import type {
   IntegrationPrincipal,
@@ -285,11 +287,19 @@ describe('createCameraSnapshotHandler', () => {
     )
     expect(response.headers.get('cache-control')).toBe('no-store')
     expect(response.headers.get('x-content-type-options')).toBe('nosniff')
-    await expect(response.json()).resolves.toMatchObject({
+    const problem = (await response.json()) as { code: string }
+    expect(problem).toMatchObject({
       type: 'https://openfarm.dev/problems/camera-snapshot-invalid',
       status: 502,
       code: 'camera-snapshot-invalid',
     })
+    const spec = parse(
+      readFileSync(
+        new URL('../../docs/api/openapi-v1.yaml', import.meta.url),
+        'utf8',
+      ),
+    ) as { components: { schemas: { ProblemCode: { enum: string[] } } } }
+    expect(spec.components.schemas.ProblemCode.enum).toContain(problem.code)
   })
 
   test('returns 502 RFC 9457 problem+json when provider returns oversized JPEG bytes', async () => {

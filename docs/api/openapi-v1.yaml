@@ -3858,6 +3858,7 @@ components:
         - service-unavailable
         - connector-unavailable
         - connector-timeout
+        - camera-snapshot-invalid
         - device-stale
         - device-not-ready
         - metadata-revision-stale

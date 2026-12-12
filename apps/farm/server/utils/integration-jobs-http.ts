@@ -118,7 +118,8 @@ export async function getPrinterHeldQueueRequest(
     return integrationProblem('invalid-request', headers)
   try {
     const result = await service.heldQueue(principal, printerId, Number(limit))
-    if ('error' in result) return integrationProblem(result.error, headers)
+    if ('error' in result && result.error !== undefined)
+      return integrationProblem(result.error, headers)
     return Response.json(result, {
       headers: {
         ...Object.fromEntries(new Headers(headers)),

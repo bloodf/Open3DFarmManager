@@ -263,6 +263,7 @@ const policies: RoutePolicy[] = [
     path: /^\/printers\/[^/]+\/macros$/,
     scopes: ['control:extended'],
   },
+  { method: 'GET', path: /^\/printers\/[^/]+\/queue$/, scopes: ['jobs:read'] },
   { method: 'POST', path: /^\/printers\/[^/]+\/jobs$/, scopes: ['jobs:start'] },
   {
     method: 'POST',

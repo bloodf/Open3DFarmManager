@@ -4,6 +4,7 @@ import type { Sql } from 'postgres'
 import { IntegrationAuditService } from '../../apps/farm/server/services/integration-audit.ts'
 import { IntegrationDeliveryService } from '../../apps/farm/server/services/integration-delivery.ts'
 import {
+  HELD_TTL_MS,
   IntegrationJobsService,
   jobRequestHash,
   type NewJob,
@@ -408,5 +409,72 @@ export async function testPostgresIntegrationJobs(admin: Sql, runtime: Sql) {
     ].sort(),
   )
   check('the job row holds a file reference and no file content')
+  // Deferred physical regression: exercise the real runtime-role SELECT and SQL predicates.
+  const queuePrinter = await assignment(farm, 'queue-printer')
+  const queueOtherPrinter = await assignment(farm, 'queue-other-printer')
+  const queueApp = await app(farm, false)
+  const queueOtherApp = await app(farm, false)
+  const queueGrant = await grant(queueApp, farm, ['jobs:start'], null, true)
+  const queueOpenGrant = await grant(
+    queueApp,
+    farm,
+    ['jobs:start'],
+    queuePrinter.id,
+  )
+  const queueOtherGrant = await grant(
+    queueOtherApp,
+    farm,
+    ['jobs:start'],
+    null,
+    true,
+  )
+  const queueNow = clock.now
+  const queueJob = async (createdAt: number, over: Partial<NewJob> = {}) => {
+    const job = base({
+      appId: queueApp,
+      grantId: queueGrant,
+      printerAssignmentId: queuePrinter.id,
+      status: 'held',
+      ...over,
+    })
+    const result = await store.create(job, createdAt)
+    assert.equal(result.kind, 'created')
+    return job.id
+  }
+  const early = await queueJob(queueNow - HELD_TTL_MS + 1)
+  const tied = [randomUUID(), randomUUID()].sort()
+  await queueJob(queueNow - 1, { id: tied[1]! })
+  await queueJob(queueNow - 1, { id: tied[0]! })
+  await queueJob(queueNow - HELD_TTL_MS)
+  await queueJob(queueNow - HELD_TTL_MS - 1)
+  await queueJob(queueNow - 2, { status: 'submitted', grantId: queueOpenGrant })
+  const rejected = await queueJob(queueNow - 2)
+  await admin`UPDATE farm.integration_jobs SET status = 'rejected' WHERE id = ${rejected}::uuid`
+  await queueJob(queueNow - 2, {
+    appId: queueOtherApp,
+    grantId: queueOtherGrant,
+  })
+  await queueJob(queueNow - 2, { printerAssignmentId: queueOtherPrinter.id })
+  assert.deepEqual(
+    (await store.listHeld(queueApp, queuePrinter.id, queueNow, 100)).map(
+      (job) => job.id,
+    ),
+    [early, ...tied],
+  )
+  assert.deepEqual(
+    (await store.listHeld(queueApp, queuePrinter.id, queueNow, 2)).map(
+      (job) => job.id,
+    ),
+    [early, tied[0]],
+  )
+  assert.deepEqual(
+    (await store.listHeld(queueApp, queuePrinter.id, queueNow + 1, 100)).map(
+      (job) => job.id,
+    ),
+    tied,
+  )
+  check(
+    'held queue is app/printer scoped, strictly unexpired, held-only, stable and bounded',
+  )
   return checks
 }

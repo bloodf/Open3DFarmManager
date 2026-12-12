@@ -98,3 +98,35 @@ export async function getIntegrationJobRequest(
     return integrationProblem('service-unavailable', headers)
   }
 }
+
+/** Only limit is accepted; authorization is performed by the integration middleware. */
+export async function getPrinterHeldQueueRequest(
+  request: Request,
+  principal: IntegrationPrincipal,
+  printerId: string,
+  service: IntegrationJobsService,
+  headers?: HeadersInit,
+) {
+  const query = new URL(request.url).searchParams
+  const limits = query.getAll('limit')
+  const limit = limits[0] ?? '50'
+  if (
+    [...query.keys()].some((key) => key !== 'limit') ||
+    limits.length > 1 ||
+    !/^(?:[1-9]\d?|100)$/.test(limit)
+  )
+    return integrationProblem('invalid-request', headers)
+  try {
+    const result = await service.heldQueue(principal, printerId, Number(limit))
+    if ('error' in result && result.error !== undefined)
+      return integrationProblem(result.error, headers)
+    return Response.json(result, {
+      headers: {
+        ...Object.fromEntries(new Headers(headers)),
+        'cache-control': 'no-store',
+      },
+    })
+  } catch {
+    return integrationProblem('service-unavailable', headers)
+  }
+}

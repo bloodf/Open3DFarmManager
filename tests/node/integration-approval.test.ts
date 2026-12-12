@@ -50,6 +50,7 @@ const operator = 'account-operator'
 const viewer = 'account-viewer'
 const sha = 'ab'.repeat(32)
 const body = {
+  bedEmptyConfirmed: true,
   fileUrl: 'https://files.example.invalid/parts/benchy.gcode',
   sha256: sha,
   sizeBytes: 123456,
@@ -251,6 +252,9 @@ class World {
 
   private itemOf(job: JobRecord): HeldItem {
     return {
+      ...(job.bedEmptyConfirmed === true
+        ? { bedEmptyConfirmed: true as const }
+        : {}),
       kind: 'job',
       id: job.id,
       farmId: job.farmId,

@@ -772,6 +772,7 @@ test('signed jobs verify HTTPS files before upload and start once', async (t) =>
   await client.authenticate(['jobs:start', 'control:basic'])
   const before = f.sent.length
   await client.submitJob(ASSIGNMENT, {
+    bedEmptyConfirmed: true,
     fileUrl: job.file_url,
     sha256: job.sha256,
     sizeBytes: job.size_bytes,

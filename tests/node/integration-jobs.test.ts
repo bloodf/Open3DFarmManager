@@ -44,6 +44,7 @@ const otherPrinter = randomUUID()
 const app = randomUUID()
 const sha = 'ab'.repeat(32)
 const goodBody = {
+  bedEmptyConfirmed: true,
   fileUrl: 'https://files.example.invalid/parts/benchy.gcode',
   sha256: sha,
   sizeBytes: 123456,
@@ -305,6 +306,7 @@ test('POST /printers/{id}/jobs stores the job and delivers a signed envelope', a
       `/api/integrations/v1/jobs/${job.id}`,
     )
     assert.deepEqual(Object.keys(job).sort(), [
+      'bedEmptyConfirmed',
       'createdAt',
       'displayName',
       'farmId',
@@ -509,7 +511,12 @@ test('input is validated: HTTPS only, checksum and size formats, and the body sh
       ['extra field', { ...goodBody, extra: true }],
       [
         'missing field',
-        { fileUrl: goodBody.fileUrl, sha256: sha, sizeBytes: 5 },
+        {
+          bedEmptyConfirmed: true,
+          fileUrl: goodBody.fileUrl,
+          sha256: sha,
+          sizeBytes: 5,
+        },
       ],
       ['array body', [goodBody]],
       ['null body', null],
@@ -736,6 +743,7 @@ test('the server never downloads or stores the file', async () => {
   // The stored job is the reference only.
   assert.deepEqual(Object.keys(f.jobs.jobs[0]!).sort(), [
     'appId',
+    'bedEmptyConfirmed',
     'createdAt',
     'displayName',
     'farmId',
@@ -906,7 +914,11 @@ test('library retries use immutable identity after version deletion and placemen
     [grant({ scopes: ['jobs:start', 'jobs:write'] })],
     ['jobs:start', 'jobs:write'],
   )
-  const body = { libraryVersionId: versionId, plate: 2 }
+  const body = {
+    libraryVersionId: versionId,
+    plate: 2,
+    bedEmptyConfirmed: true,
+  }
   const first = await f.service.submit(
     principal,
     printer,

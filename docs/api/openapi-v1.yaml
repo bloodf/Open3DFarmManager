@@ -586,10 +586,12 @@ paths:
         the job; the Connector prints the stored file and refuses an
         incompatible printer. A retry with the same `Idempotency-Key` and body
         returns the same job. A library replay also needs `jobs:write` on that grant.
-        Optional v1.2 fields (`amsMapping`, `toolheadMap`, `bedEmptyConfirmed`)
-        may be supplied on either request form; omitting them preserves v1.1
-        behavior, while `bedEmptyConfirmed: false` is rejected with HTTP 400
-        (`BED_NOT_CONFIRMED_EMPTY`).
+        Submit only after an explicit operator Start action and confirmation
+        that the bed is empty. Both request forms require `bedEmptyConfirmed: true`,
+        including jobs held for approval. Missing or false confirmation is rejected
+        with HTTP 400 (`BED_NOT_CONFIRMED_EMPTY`); other types are rejected with
+        `INVALID_BED_EMPTY_CONFIRMED`. Older clients must update before submitting.
+        `amsMapping` and `toolheadMap` remain optional.
       security:
         - clientCredentials: ['jobs:start']
       parameters:
@@ -5219,8 +5221,10 @@ components:
       description: |
         Either an HTTPS file reference or a library replay (`libraryVersionId`,
         optional `plate`). `library_version_id` is accepted as an alias.
-        Optional v1.2 mapping and safety fields (`amsMapping`, `toolheadMap`,
-        `bedEmptyConfirmed`) are accepted on both forms.
+        Both forms require `bedEmptyConfirmed: true` after an explicit operator
+        Start action, even when held for approval. Never infer confirmation or
+        automatically fill it in clients. Older clients must update.
+        `amsMapping` and `toolheadMap` remain optional.
       properties:
         fileUrl:
           type: string
@@ -5242,7 +5246,7 @@ components:
           maxLength: 255
       oneOf:
         - type: object
-          required: [fileUrl, sha256, sizeBytes, displayName]
+          required: [fileUrl, sha256, sizeBytes, displayName, bedEmptyConfirmed]
           additionalProperties: false
           properties:
             fileUrl:
@@ -5269,16 +5273,28 @@ components:
               $ref: '#/components/schemas/ToolheadMap'
             bedEmptyConfirmed:
               type: boolean
+              enum: [true]
               description: |
-                Optional v1.2 explicit confirmation that the build plate is empty.
-                Omitting preserves v1.1 compatibility; sending `false` is rejected
-                with HTTP 400 (`BED_NOT_CONFIRMED_EMPTY`).
+                Required explicit operator confirmation that the build plate is empty.
+                Missing or false confirmation is rejected with HTTP 400
+                (`BED_NOT_CONFIRMED_EMPTY`). No inferred default.
         - type: object
-          required: [libraryVersionId]
+          required: [bedEmptyConfirmed]
+          oneOf:
+            - required: [libraryVersionId]
+              properties:
+                libraryVersionId:
+                  $ref: '#/components/schemas/Uuid'
+            - required: [library_version_id]
+              properties:
+                library_version_id:
+                  $ref: '#/components/schemas/Uuid'
           additionalProperties: false
           description: Replay a library version. `library_version_id` is accepted as an alias of `libraryVersionId`.
           properties:
             libraryVersionId:
+              $ref: '#/components/schemas/Uuid'
+            library_version_id:
               $ref: '#/components/schemas/Uuid'
             plate:
               type: integer
@@ -5291,10 +5307,11 @@ components:
               $ref: '#/components/schemas/ToolheadMap'
             bedEmptyConfirmed:
               type: boolean
+              enum: [true]
               description: |
-                Optional v1.2 explicit confirmation that the build plate is empty.
-                Omitting preserves v1.1 compatibility; sending `false` is rejected
-                with HTTP 400 (`BED_NOT_CONFIRMED_EMPTY`).
+                Required explicit operator confirmation that the build plate is empty.
+                Missing or false confirmation is rejected with HTTP 400
+                (`BED_NOT_CONFIRMED_EMPTY`). No inferred default.
     RefusalCode:
       type: string
       description: |

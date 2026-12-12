@@ -311,6 +311,7 @@ describe.skipIf(!postgresReady)('with PostgreSQL', () => {
     const submit = (printer: string, versionId: string) =>
       jobs.submit(principal, printer, `rv-916-${randomUUID()}`, {
         libraryVersionId: versionId,
+        bedEmptyConfirmed: true,
       })
     const remove = (versionId: string) =>
       root`UPDATE farm.library_versions SET deleted_at = ${Date.now()} WHERE id = ${versionId}`

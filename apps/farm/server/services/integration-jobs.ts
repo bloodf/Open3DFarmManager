@@ -449,6 +449,8 @@ export class IntegrationJobsService {
       return { ok: false, problem: 'insufficient-scope' }
     if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey))
       return { ok: false, problem: 'validation-failed' }
+    // Validate operator confirmation before replay, placement, storage or delivery,
+    // for both direct and held submissions. Legacy records remain readable.
     if (body && typeof body === 'object' && !Array.isArray(body)) {
       const mappingResult = validateIntegrationJobMapping(body)
       if (!mappingResult.ok)
@@ -687,6 +689,15 @@ export class IntegrationJobsService {
       // A replay needs no signer: report what is stored.
       return { ok: true, created, job: jobView(record, null) }
     }
+    if (record.bedEmptyConfirmed !== true)
+      return {
+        ok: false,
+        problem: 'invalid-request',
+        reason: {
+          pointer: '/bedEmptyConfirmed',
+          detail: 'BED_NOT_CONFIRMED_EMPTY',
+        },
+      }
     let envelope: EnvelopeRecord | null = null
     let deliver = false
     if (!created && outcome.cmdId) {

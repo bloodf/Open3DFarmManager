@@ -46,6 +46,30 @@ const served = async () => {
 }
 
 describe('integration API v1 OpenAPI spec', () => {
+  it('requires literal true bed confirmation on both submission forms', () => {
+    const schema = committed.components.schemas.JobRequest as unknown as {
+      oneOf: Array<{
+        required: string[]
+        properties: {
+          bedEmptyConfirmed: {
+            type: string
+            enum: boolean[]
+            default?: unknown
+          }
+        }
+      }>
+    }
+    expect(schema.oneOf).toHaveLength(2)
+    for (const variant of schema.oneOf) {
+      expect(variant.required).toContain('bedEmptyConfirmed')
+      expect(variant.properties.bedEmptyConfirmed).toMatchObject({
+        type: 'boolean',
+        enum: [true],
+      })
+      expect(variant.properties.bedEmptyConfirmed).not.toHaveProperty('default')
+    }
+  })
+
   it('passes the Redocly recommended-strict ruleset with no problems', async () => {
     const config = await createConfig({ extends: ['recommended-strict'] })
     const problems = await lint({ ref: specPath, config })

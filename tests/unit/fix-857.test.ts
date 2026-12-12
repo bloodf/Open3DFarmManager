@@ -283,6 +283,7 @@ it.skipIf(!postgresReady)(
     })
     const submitted = await jobs.submit(principal, printer, 'fix-857-replay', {
       libraryVersionId: version.id,
+      bedEmptyConfirmed: true,
     })
     if (!submitted.ok) throw new Error(submitted.problem)
     expect(submitted.job).toMatchObject({ status: 'held' })

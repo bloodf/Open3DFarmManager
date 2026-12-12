@@ -1460,7 +1460,7 @@ describe('resin artifacts on the existing library and job routes', () => {
     }
     const wrongPlate = await call({
       ...submit,
-      body: { libraryVersionId: version.id, plate: 2 },
+      body: { libraryVersionId: version.id, plate: 2, bedEmptyConfirmed: true },
     })
     expect(wrongPlate.status).toBe(422)
     expect(wrongPlate.json).toMatchObject({
@@ -1468,7 +1468,7 @@ describe('resin artifacts on the existing library and job routes', () => {
     })
     const replay = await call({
       ...submit,
-      body: { libraryVersionId: version.id },
+      body: { libraryVersionId: version.id, bedEmptyConfirmed: true },
     })
     expect(replay.status).toBe(202)
     expect(replay.json).toMatchObject({

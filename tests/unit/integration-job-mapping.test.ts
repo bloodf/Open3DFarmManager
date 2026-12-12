@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   BED_NOT_CONFIRMED_EMPTY,
   validateIntegrationJobMapping,
@@ -144,9 +144,17 @@ function makeJobRequest(body: unknown, key = 'idem-1') {
 }
 
 describe('validateIntegrationJobMapping', () => {
-  it('accepts v1.1 payload with no mapping or bedEmptyConfirmed fields', () => {
+  it('requires older clients to supply explicit bed confirmation', () => {
     const result = validateIntegrationJobMapping(baseUrlJob)
-    expect(result).toEqual({ ok: true, mapping: {} })
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        status: 400,
+        code: BED_NOT_CONFIRMED_EMPTY,
+        pointer: '/bedEmptyConfirmed',
+        detail: BED_NOT_CONFIRMED_EMPTY,
+      },
+    })
   })
 
   it('accepts and normalizes valid amsMapping, toolheadMap, and bedEmptyConfirmed: true', () => {
@@ -265,10 +273,13 @@ describe('validateIntegrationJobMapping', () => {
 })
 
 describe('POST /api/integrations/v1/printers/{id}/jobs v1.2 wiring', () => {
-  it('accepts v1.1 URL job unchanged and preserves v1.1 requestHash', async () => {
+  it('accepts a URL job after explicit operator confirmation without optional mapping', async () => {
     const { service, createdJobs, issuedEnvelopes } = makeServiceFixture()
     const res = await submitIntegrationJobRequest(
-      makeJobRequest(baseUrlJob, 'v11-key'),
+      makeJobRequest(
+        { ...baseUrlJob, bedEmptyConfirmed: true },
+        'confirmed-key',
+      ),
       makePrincipal(),
       PRINTER_ID,
       service,
@@ -277,7 +288,7 @@ describe('POST /api/integrations/v1/printers/{id}/jobs v1.2 wiring', () => {
     const body = (await res.json()) as Record<string, unknown>
     expect(body.amsMapping).toBeUndefined()
     expect(body.toolheadMap).toBeUndefined()
-    expect(body.bedEmptyConfirmed).toBeUndefined()
+    expect(body.bedEmptyConfirmed).toBe(true)
     expect(createdJobs).toHaveLength(1)
     expect(issuedEnvelopes).toHaveLength(1)
   })
@@ -393,4 +404,61 @@ describe('POST /api/integrations/v1/printers/{id}/jobs v1.2 wiring', () => {
     })
     expect(hashV12).not.toBe(hashV11)
   })
+})
+
+describe('required confirmation at the submission boundary', () => {
+  for (const requiresApproval of [false, true]) {
+    for (const source of [
+      baseUrlJob,
+      { libraryVersionId: VERSION_ID },
+      { library_version_id: VERSION_ID },
+    ]) {
+      it(`rejects missing and non-true confirmation without effects (${requiresApproval}, ${Object.keys(source)[0]})`, async () => {
+        const effect = vi.fn(() => {
+          throw new Error('unconfirmed request reached a dependency')
+        })
+        const service = new IntegrationJobsService({
+          store: {
+            existing: effect,
+            target: effect,
+            create: effect,
+            get: effect,
+          },
+          library: { version: effect, placeOn: effect, recordReplay: effect },
+          fleetMode: effect,
+          envelopes: { issue: effect, deliver: effect, get: effect },
+        })
+        const principal = makePrincipal()
+        principal.grants[0]!.requiresApproval = requiresApproval
+        for (const body of [
+          source,
+          ...[undefined, false, null, 'true', 1, 0, {}, []].map(
+            (bedEmptyConfirmed) => ({ ...source, bedEmptyConfirmed }),
+          ),
+        ]) {
+          const result = await service.submit(
+            principal,
+            PRINTER_ID,
+            'unconfirmed',
+            body,
+          )
+          expect(result).toMatchObject({
+            ok: false,
+            problem: 'invalid-request',
+            reason: { pointer: '/bedEmptyConfirmed' },
+          })
+          expect(parseJobRequest(body)).toBeNull()
+          expect(parseLibraryJobRequest(body)).toBeNull()
+          const response = await submitIntegrationJobRequest(
+            makeJobRequest(body),
+            principal,
+            PRINTER_ID,
+            service,
+          )
+          expect(response.status).toBe(400)
+        }
+        expect(effect).not.toHaveBeenCalled()
+      })
+    }
+  }
 })

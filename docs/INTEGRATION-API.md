@@ -430,7 +430,12 @@ approval. Missing or false confirmation returns HTTP 400 with
 `INVALID_BED_EMPTY_CONFIRMED`. No job, placement, replay audit or envelope is
 created without confirmation. Older clients must update; clients must never
 infer or automatically fill this field. Read-only APIs and legacy stored jobs
-remain available. AMS and toolhead mapping remain optional.
+remain available. AMS and toolhead mapping are parsed optional input, but production execution is
+unsupported. Well-formed `amsMapping` or `toolheadMap` submissions return HTTP
+422 `unsupported` with `JOB_MAPPING_UNSUPPORTED` after authorization, for both
+file and library jobs, held or immediate. No job, replay audit, placement or
+envelope is created. Omit mapping fields only when no assignment is needed;
+clients must not silently discard requested assignments.
 
 Confirmation is stored as immutable evidence on each new job. Approving a hold
 is not a new bed-empty confirmation: an older held job without recorded evidence

@@ -94,6 +94,10 @@ export type CreateJobOutcome =
   /** The grant, scope, assignment or sandbox rule no longer allows the job. */
   | { kind: 'refused' }
 export interface IntegrationJobsStore {
+  /** End-to-end mapping preservation and delivery qualification. Absent in production.
+   * Controlled in-memory adapters may qualify their own simulated delivery only.
+   */
+  readonly supportsJobMapping?: true
   /** Optional for read-only/legacy adapters; production stores support early replay. */
   existing?(
     appId: string,
@@ -120,6 +124,7 @@ export interface JobEnvelopes {
 export type JobProblem =
   | 'invalid-request'
   | 'validation-failed'
+  | 'unsupported'
   | 'insufficient-scope'
   | 'not-found'
   | 'idempotency-key-reused'
@@ -518,6 +523,22 @@ export class IntegrationJobsService {
         original.requestHash !== jobRequestHash(printer, requested)
       )
         return { ok: false, problem: 'idempotency-key-reused' }
+      if (
+        (requested.amsMapping !== undefined ||
+          requested.toolheadMap !== undefined) &&
+        this.o.store.supportsJobMapping !== true
+      )
+        return {
+          ok: false,
+          problem: 'unsupported',
+          reason: {
+            pointer:
+              requested.amsMapping !== undefined
+                ? '/amsMapping'
+                : '/toolheadMap',
+            detail: 'JOB_MAPPING_UNSUPPORTED',
+          },
+        }
       if (original.status !== 'submitted' || prior.envelope)
         return {
           ok: true,
@@ -555,6 +576,23 @@ export class IntegrationJobsService {
       return {
         ok: false,
         problem: libraryRequest ? 'insufficient-scope' : 'not-found',
+      }
+
+    // Parsing records intent; it does not qualify storage or signed delivery.
+    const mapping = libraryRequest ?? parsed
+    if (
+      (mapping?.amsMapping !== undefined ||
+        mapping?.toolheadMap !== undefined) &&
+      this.o.store.supportsJobMapping !== true
+    )
+      return {
+        ok: false,
+        problem: 'unsupported',
+        reason: {
+          pointer:
+            mapping?.amsMapping !== undefined ? '/amsMapping' : '/toolheadMap',
+          detail: 'JOB_MAPPING_UNSUPPORTED',
+        },
       }
 
     if ((await this.o.fleetMode?.(printer)) === 'maintenance')

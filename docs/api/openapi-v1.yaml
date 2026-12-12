@@ -591,7 +591,10 @@ paths:
         including jobs held for approval. Missing or false confirmation is rejected
         with HTTP 400 (`BED_NOT_CONFIRMED_EMPTY`); other types are rejected with
         `INVALID_BED_EMPTY_CONFIRMED`. Older clients must update before submitting.
-        `amsMapping` and `toolheadMap` remain optional.
+        `amsMapping` and `toolheadMap` are parsed optional input, not supported
+        production execution. Supplying either returns HTTP 422 `unsupported`
+        (`JOB_MAPPING_UNSUPPORTED`) after authorization, before job creation or
+        delivery, including held jobs. Clients must not silently omit requested mappings.
       security:
         - clientCredentials: ['jobs:start']
       parameters:
@@ -5224,7 +5227,10 @@ components:
         Both forms require `bedEmptyConfirmed: true` after an explicit operator
         Start action, even when held for approval. Never infer confirmation or
         automatically fill it in clients. Older clients must update.
-        `amsMapping` and `toolheadMap` remain optional.
+        `amsMapping` and `toolheadMap` are parsed optional input, not supported
+        production execution. Supplying either returns HTTP 422 `unsupported`
+        (`JOB_MAPPING_UNSUPPORTED`) after authorization, before job creation or
+        delivery, including held jobs. Clients must not silently omit requested mappings.
       properties:
         fileUrl:
           type: string

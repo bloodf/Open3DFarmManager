@@ -94,6 +94,13 @@ export interface IntegrationJobsStore {
     appId: string,
     key: string,
   ): Promise<{ record: JobRecord; envelope: EnvelopeRecord | null } | null>
+  /** Active approval holds, ordered by createdAt then id; limit includes lookahead. */
+  listHeld?(
+    appId: string,
+    printerAssignmentId: string,
+    now: number,
+    limit: number,
+  ): Promise<JobRecord[]>
   /** The active printer's farm and Connector agent. */
   target(printerAssignmentId: string): Promise<JobTarget | null>
   /**
@@ -348,6 +355,50 @@ export class IntegrationJobsService {
 
   get maxFileBytes() {
     return this.o.maxFileBytes ?? DEFAULT_MAX_JOB_BYTES
+  }
+
+  /** This app's server approval holds, not the printer's own queue. */
+  async heldQueue(
+    principal: IntegrationPrincipal,
+    printerId: string,
+    limit: number,
+  ) {
+    const printer = printerId.toLowerCase()
+    if (!uuidPattern.test(printer)) return { error: 'not-found' as const }
+    if (!principal.scopes.includes('jobs:read'))
+      return { error: 'insufficient-scope' as const }
+    const target = await this.o.store.target(printer)
+    if (
+      !target ||
+      !integrationGrantFor(principal, 'jobs:read', target.farmId, printer)
+    )
+      return { error: 'not-found' as const }
+    if (!this.o.store.listHeld) return { error: 'service-unavailable' as const }
+    const now = this.now()
+    const rows = await this.o.store.listHeld(
+      principal.appId,
+      printer,
+      now,
+      limit + 1,
+    )
+    return {
+      printerId: printer,
+      items: rows.slice(0, limit).map((record, position) => ({
+        id: record.id,
+        status: 'held' as const,
+        position,
+        displayName: record.displayName,
+        sha256: record.sha256,
+        sizeBytes: record.sizeBytes,
+        ...(record.libraryVersionId
+          ? { libraryVersionId: record.libraryVersionId }
+          : {}),
+        ...(record.plate !== undefined ? { plate: record.plate } : {}),
+        createdAt: record.createdAt,
+        expiresAt: record.createdAt + HELD_TTL_MS,
+      })),
+      truncated: rows.length > limit,
+    }
   }
 
   async actionTarget(principal: IntegrationPrincipal, jobId: string) {

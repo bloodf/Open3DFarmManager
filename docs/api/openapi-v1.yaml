@@ -628,6 +628,52 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /printers/{printerId}/queue:
+    get:
+      operationId: getPrinterHeldQueue
+      tags: [Jobs]
+      summary: List this application's server approval holds
+      description: |
+        Read-only approval holds persisted by this server for the authenticated
+        application and active printer assignment. This is not the printer's own
+        queue or the completed history listed by GET /jobs. An empty list says
+        nothing about the machine or its bed. Positions are zero-based within
+        this response, not dispatch priority. Rows are ordered by creation time
+        then id, exclude holds at or beyond their 24-hour expiry, and are limited
+        to 50 by default (maximum 100). Only the limit query key is accepted;
+        unknown or repeated keys and invalid limits answer 400 invalid-request.
+        Missing target grants or an invalid printer UUID answer 404 not-found;
+        a token without jobs:read answers 403 insufficient-scope.
+        truncated indicates more active holds existed at selection time; there
+        is no cursor. This operation never dispatches or changes a job.
+      security:
+        - clientCredentials: ['jobs:read']
+      parameters:
+        - $ref: '#/components/parameters/PrinterId'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: This application's active server approval holds.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HeldQueue'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /printers/{printerId}/jobs:
     post:
       operationId: submitJob
@@ -3726,6 +3772,52 @@ components:
         10 seconds, is retried with exponential backoff until the retry window
         ends; the event is then dead and not delivered again.
   schemas:
+    HeldQueue:
+      type: object
+      additionalProperties: false
+      required: [printerId, items, truncated]
+      properties:
+        printerId: { type: string, format: uuid }
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/HeldQueueItem' }
+        truncated: { type: boolean }
+    HeldQueueItem:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          id,
+          status,
+          position,
+          displayName,
+          sha256,
+          sizeBytes,
+          createdAt,
+          expiresAt,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Job id accepted by GET /jobs/{jobId}.
+        status: { type: string, const: held }
+        position:
+          type: integer
+          minimum: 0
+          description: Index within this application's returned holds, not dispatch priority.
+        displayName: { type: string }
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        sizeBytes: { type: integer, minimum: 1 }
+        libraryVersionId: { type: string, format: uuid }
+        plate: { type: integer, minimum: 1 }
+        createdAt:
+          type: integer
+          description: Creation time in Unix milliseconds.
+        expiresAt:
+          type: integer
+          description: createdAt plus 86400000, in Unix milliseconds.
     FarmAlertRule:
       type: object
       required: [kind, label, enabled]

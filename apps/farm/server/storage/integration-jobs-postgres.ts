@@ -6,6 +6,7 @@ import type {
   JobTarget,
   NewJob,
 } from '../services/integration-jobs.ts'
+import { HELD_TTL_MS } from '../services/integration-jobs.ts'
 import type { EnvelopeRecord } from '../services/integration-delivery.ts'
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -69,6 +70,31 @@ export class PostgresIntegrationJobs implements IntegrationJobsStore {
       envelope: envelopes[0] ? { ...envelopes[0] } : null,
     }
   }
+  async listHeld(
+    appId: string,
+    printerAssignmentId: string,
+    now: number,
+    limit: number,
+  ) {
+    if (
+      !uuid.test(appId) ||
+      !uuid.test(printerAssignmentId) ||
+      !validTime(now) ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 101
+    )
+      throw new Error('Invalid held queue query')
+    const rows = await this.sql<JobRecord[]>`
+      SELECT ${columns(this.sql)} FROM farm.integration_jobs j
+      ${versionJoin(this.sql)}
+      WHERE j.app_id = ${appId}::uuid
+        AND j.printer_assignment_id = ${printerAssignmentId}::uuid
+        AND j.status = 'held' AND j.created_at > ${now - HELD_TTL_MS}
+      ORDER BY j.created_at, j.id LIMIT ${limit}`
+    return rows.map(present)
+  }
+
   async target(printerAssignmentId: string): Promise<JobTarget | null> {
     if (!uuid.test(printerAssignmentId)) return null
     const rows = await this.sql<JobTarget[]>`

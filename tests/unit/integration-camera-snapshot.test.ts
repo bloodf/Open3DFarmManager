@@ -400,3 +400,69 @@ describe('createCameraSnapshotHandler', () => {
     })
   })
 })
+
+describe('snapshot contract boundaries', () => {
+  test('rejects mismatched printer grants before checking camera or capturing', async () => {
+    const isCameraEnabled = vi.fn(async () => true)
+    const capture = vi.fn(async () => null)
+    const principal = makePrincipal()
+    principal.grants[0]!.printerAssignmentId = PRINTER_B1
+    const handler = createCameraSnapshotHandler({
+      readPrinter: async () => makePrinter(),
+      isCameraEnabled,
+      snapshotProvider: { capture },
+    })
+    const response = await handler({
+      request: makeRequest(),
+      principal,
+      printerId: PRINTER_A1,
+    })
+    expect(response.status).toBe(404)
+    expect(isCameraEnabled).not.toHaveBeenCalled()
+    expect(capture).not.toHaveBeenCalled()
+  })
+
+  test('maps dependency failures to 503 without leaking their details', async () => {
+    for (const failure of ['read', 'enabled', 'capture']) {
+      const fail = () => {
+        throw new Error('private camera address')
+      }
+      const handler = createCameraSnapshotHandler({
+        readPrinter: async () => (failure === 'read' ? fail() : makePrinter()),
+        isCameraEnabled: async () => (failure === 'enabled' ? fail() : true),
+        snapshotProvider: {
+          capture: async () => (failure === 'capture' ? fail() : null),
+        },
+      })
+      const response = await handler({
+        request: makeRequest(),
+        principal: makePrincipal(),
+        printerId: PRINTER_A1,
+      })
+      expect(response.status).toBe(503)
+      expect(await response.text()).not.toContain('private camera address')
+    }
+  })
+
+  test('rejects invalid capture timestamps and returns only the selected byte view', async () => {
+    const buffer = new Uint8Array([7, ...VALID_JPEG, 8])
+    const frame = { bytes: buffer.subarray(1, -1), capturedAt: 'bad' }
+    const handler = createCameraSnapshotHandler({
+      readPrinter: async () => makePrinter(),
+      isCameraEnabled: async () => true,
+      snapshotProvider: { capture: async () => frame },
+    })
+    const input = {
+      request: makeRequest(),
+      principal: makePrincipal(),
+      printerId: PRINTER_A1,
+    }
+    expect((await handler(input)).status).toBe(502)
+    frame.capturedAt = '2026-12-09T04:15:00Z'
+    const response = await handler(input)
+    expect(response.headers.get('content-length')).toBe(
+      String(VALID_JPEG.length),
+    )
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(VALID_JPEG)
+  })
+})

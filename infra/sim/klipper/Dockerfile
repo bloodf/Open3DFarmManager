@@ -10,7 +10,7 @@
 # load after the clock sync, which Klipper reports as "Timer too close".
 # See docs/SIMULATOR-READINESS-RESULT.md.
 
-FROM ghcr.io/mainsail-crew/virtual-klipper-printer@sha256:93eeeabc3f99c7181e920cc4f04ad094aa629951bd5866fd795c5266354eaba5 AS simulavr
+FROM ghcr.io/mainsail-crew/virtual-klipper-printer@sha256:4642bb5bdc5c8821ad4c350a38f99d03470b115fbede2cae3e1a39f970e4f419 AS simulavr
 USER root
 # Reproducible toolchain: Debian snapshot at a fixed timestamp, exact package
 # versions, and a hash-locked setuptools wheel. None of it reaches the runtime.
@@ -34,7 +34,7 @@ RUN rm -rf build \
   && cmake --build build \
   && grep -q -- '-O3' build/libsim/CMakeFiles/sim.dir/flags.make
 
-FROM ghcr.io/mainsail-crew/virtual-klipper-printer@sha256:93eeeabc3f99c7181e920cc4f04ad094aa629951bd5866fd795c5266354eaba5
+FROM ghcr.io/mainsail-crew/virtual-klipper-printer@sha256:4642bb5bdc5c8821ad4c350a38f99d03470b115fbede2cae3e1a39f970e4f419
 COPY --from=simulavr --chown=printer:printer /home/printer/simulavr/build /home/printer/simulavr/build
 # Real-time pacing caps emulated MCU time at this fraction of wall time. It
 # must stay below the slowest rate the emulator sustains under host load, so
